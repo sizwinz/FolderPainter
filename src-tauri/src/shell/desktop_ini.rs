@@ -18,6 +18,15 @@ use windows::core::{HSTRING, PCWSTR};
 static INI_WRITE: Mutex<()> = Mutex::new(());
 
 pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
+    read_icon_location(folder).map(|location| location.map(|icon| icon.path))
+}
+
+pub struct IconLocation {
+    pub path: String,
+    pub index: i32,
+}
+
+pub fn read_icon_location(folder: &Path) -> Result<Option<IconLocation>> {
     let ini = folder.join("desktop.ini");
     let Some(content) = retry_sharing(|| read_ini(&ini))? else {
         return Ok(None);
@@ -25,6 +34,7 @@ pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
 
     let mut in_shell = false;
     let mut legacy = None;
+    let mut legacy_index = None;
     for line in content.lines() {
         if let Some(section) = section_name(line) {
             in_shell = is_shell_section(section);
@@ -32,18 +42,25 @@ pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
             if let Some((key, value)) = setting(line) {
                 if key.eq_ignore_ascii_case("IconResource") {
                     // The final comma separates the index. Earlier commas can be part of the filename.
-                    let path = value.rsplit_once(',')
-                        .filter(|(_, index)| index.trim().parse::<i32>().is_ok())
-                        .map_or(value, |(path, _)| path);
-                    return Ok(Some(path.trim().trim_matches('"').to_owned()));
+                    let (path, index) = value.rsplit_once(',')
+                        .and_then(|(path, index)| index.trim().parse().ok().map(|index| (path, index)))
+                        .unwrap_or((value, 0));
+                    return Ok(Some(IconLocation { path: path.trim().trim_matches('"').to_owned(), index }));
                 }
                 if key.eq_ignore_ascii_case("IconFile") && legacy.is_none() {
                     legacy = Some(value.trim_matches('"').to_owned());
                 }
+                if key.eq_ignore_ascii_case("IconIndex") && legacy_index.is_none() {
+                    legacy_index = value.parse().ok();
+                }
             }
         }
     }
-    Ok(legacy)
+    Ok(legacy.map(|path| IconLocation { path, index: legacy_index.unwrap_or_default() }))
+}
+
+pub fn repair_attributes(folder: &Path) -> Result<()> {
+    retry_sharing(|| mark_hidden_system(&folder.join("desktop.ini")))
 }
 
 pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {

@@ -90,8 +90,10 @@ function loadSystemFonts() {
   return systemFonts;
 }
 
-export function IconDesignerTab({ onSelectDesignedIcon }: {
+export function IconDesignerTab({ onSelectDesignedIcon, generating, onGeneratingChange }: {
   onSelectDesignedIcon: (iconPath: string, previewUrl: string) => void;
+  generating: boolean;
+  onGeneratingChange: (generating: boolean) => void;
 }) {
   const { t } = useLanguage();
   const [tab, setTab] = useState<StudioTab>("color");
@@ -111,7 +113,6 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const [fontError, setFontError] = useState(false);
   const [importing, setImporting] = useState(false);
   const [onlineUrl, setOnlineUrl] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
   const [stageStatus, setStageStatus] = useState<"staged" | "error" | "image" | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const badgeSvg = useRef<SVGSVGElement>(null);
@@ -189,9 +190,9 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
 
   const edit = useCallback(() => {
     stageRequest.current++;
-    setGenerating(false);
+    onGeneratingChange(false);
     setStageStatus(null);
-  }, []);
+  }, [onGeneratingChange]);
 
   const updateText = useCallback((value: string) => {
     request.current++;
@@ -270,7 +271,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const stage = async () => {
     if (!canvas.current || !canStage || importing || generating) return;
     const token = ++stageRequest.current;
-    setGenerating(true);
+    onGeneratingChange(true);
     try {
       const png = canvas.current.toDataURL("image/png");
       const path = await saveDesignedIcon(png);
@@ -280,7 +281,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
     } catch {
       if (stageRequest.current === token) setStageStatus("error");
     } finally {
-      if (stageRequest.current === token) setGenerating(false);
+      if (stageRequest.current === token) onGeneratingChange(false);
     }
   };
 

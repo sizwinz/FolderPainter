@@ -25,7 +25,9 @@ pub fn apply_icon(folder_path: String, icon_path: String) -> Result<(), String> 
         return Err(format!("Icon file does not exist: {}", icon_path));
     }
 
-    apply_to_folder(folder, &icon_path)
+    apply_to_folder(folder, &icon_path)?;
+    notify::refresh_folders(&[folder.to_path_buf()]);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -35,7 +37,9 @@ pub fn restore_icon(folder_path: String) -> Result<(), String> {
         return Err(format!("Folder does not exist: {}", folder_path));
     }
 
-    restore_folder(folder)
+    restore_folder(folder)?;
+    notify::refresh_folders(&[folder.to_path_buf()]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -113,30 +117,21 @@ fn collect_directories(dir: &Path, recursive: bool) -> Vec<PathBuf> {
 }
 
 pub fn apply_icon_tree(folder: &Path, icon_path: &str, recursive: bool) -> Result<u32, String> {
-    if !folder.is_dir() {
-        return Err(format!("The path is not a folder: {}", folder.display()));
-    }
-    let all_dirs = collect_directories(folder, recursive);
-    let mut count = 0;
-
-    for dir in &all_dirs {
-        apply_to_folder(dir, icon_path)?;
-        count += 1;
-    }
-
-    Ok(count)
+    update_icon_tree(folder, recursive, |dir| apply_to_folder(dir, icon_path))
 }
 
 fn apply_to_folder(folder: &Path, icon_path: &str) -> Result<(), String> {
+    let ini = folder.join("desktop.ini");
+    let existed = ini.is_file();
     let marked = attributes::set_folder_system(folder)
         .map_err(|e| format!("Could not set folder attributes for {}: {e}", folder.display()))?;
     if let Err(error) = desktop_ini::write_icon_resource(folder, icon_path) {
-        if marked && !folder.join("desktop.ini").exists() {
+        if marked && !ini.exists() {
             let _ = attributes::clear_folder_system(folder);
         }
-        return Err(format!("Could not update {}: {error}", folder.join("desktop.ini").display()));
+        return Err(format!("Could not update {}: {error}", ini.display()));
     }
-    notify::refresh_folder(folder);
+    notify::notify_ini(folder, existed, true);
     Ok(())
 }
 
@@ -144,27 +139,34 @@ fn restore_folder(folder: &Path) -> Result<(), String> {
     let ini = folder.join("desktop.ini");
     let removed = desktop_ini::remove_icon_resource(folder)
         .map_err(|e| format!("Could not update {}: {e}", ini.display()))?;
-    if removed && !ini.exists() {
+    let exists = ini.exists();
+    if removed && !exists {
         attributes::clear_folder_system(folder)
             .map_err(|e| format!("Could not reset folder attributes for {}: {e}", folder.display()))?;
     }
-    notify::refresh_folder(folder);
+    if removed {
+        notify::notify_ini(folder, true, exists);
+    }
     Ok(())
 }
 
 pub fn restore_icon_tree(folder: &Path, recursive: bool) -> Result<u32, String> {
+    update_icon_tree(folder, recursive, restore_folder)
+}
+
+fn update_icon_tree(folder: &Path, recursive: bool, update: impl Fn(&Path) -> Result<(), String>) -> Result<u32, String> {
     if !folder.is_dir() {
         return Err(format!("The path is not a folder: {}", folder.display()));
     }
     let all_dirs = collect_directories(folder, recursive);
     let mut count = 0;
-
-    for dir in &all_dirs {
-        restore_folder(dir)?;
+    let result = all_dirs.iter().try_for_each(|dir| {
+        update(dir)?;
         count += 1;
-    }
-
-    Ok(count)
+        Ok(())
+    });
+    notify::refresh_folders(&all_dirs[..count]);
+    result.map(|()| count as u32)
 }
 
 #[cfg(test)]

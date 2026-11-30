@@ -50,6 +50,7 @@ export default function App() {
   const folderDropZone = useRef<HTMLDivElement>(null);
   const onFolderDrop = useRef<(paths: string[]) => void>(null);
   const [isRepairing, setIsRepairing] = useState(false);
+  const [isStagingDesign, setIsStagingDesign] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
   // Silent auto-check for updates on application launch
@@ -93,15 +94,20 @@ export default function App() {
   const handleRepairIcons = async () => {
     setIsRepairing(true);
     try {
-      await repairIconCache();
+      const result = await repairIconCache(selectedFolder ?? undefined);
       showStatus({
-        text: "Windows icon cache rebuilt successfully.",
-        type: "success",
+        text: {
+          refresh_requested: "Windows was notified to refresh folder icons.",
+          folder_verified: "Windows recognized the saved folder icon.",
+          no_custom_icon: "The selected folder has no saved custom icon.",
+        }[result],
+        type: result === "folder_verified" ? "success" : "info",
       });
     } catch (err: unknown) {
       console.error(err);
       showStatus({
-        text: "Failed to repair icon cache.",
+        text: "Could not repair the folder icon.",
+        detail: String(err),
         type: "error",
       });
     } finally {
@@ -155,11 +161,13 @@ export default function App() {
     selectedFolder &&
       selectedIconPath &&
       !isApplying &&
+      !isRepairing &&
       !isSelectingFolder &&
       !isPreparingIcon &&
+      !isStagingDesign &&
       !showingFolderCurrentIcon
   );
-  const canRestore = Boolean(selectedFolder && !isApplying && !isSelectingFolder);
+  const canRestore = Boolean(selectedFolder && !isApplying && !isRepairing && !isSelectingFolder);
 
   const formatTimestamp = (timestamp?: number) => {
     if (!timestamp) return t("Recent");
@@ -205,9 +213,9 @@ export default function App() {
 
           {/* Big Folder Preview Box */}
           <div className="w-full h-34 lg:h-40 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col items-center justify-center p-2.5 shadow-xs relative overflow-hidden">
-            {isPreparingIcon && (
+            {(isPreparingIcon || isStagingDesign) && (
               <div
-                title={t("Converting icon...")}
+                title={t(isStagingDesign ? "Preparing design…" : "Converting icon...")}
                 className="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50/80 dark:bg-blue-950/80 border border-blue-200/60 dark:border-blue-900/60 text-blue-600 dark:text-blue-400 text-[10px] font-medium z-10"
               >
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -244,7 +252,7 @@ export default function App() {
             )}
 
             <div className="mt-1 flex items-center justify-center">
-              {showingFolderCurrentIcon ? (
+              {isStagingDesign ? null : showingFolderCurrentIcon ? (
                 currentFolderIcon ? (
                   <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-900">
                     {t("Active Custom Icon")}
@@ -554,7 +562,7 @@ export default function App() {
             {/* Shell Icon Repair Button */}
             <button
               onClick={handleRepairIcons}
-              disabled={isRepairing}
+              disabled={isRepairing || isApplying || isSelectingFolder}
               title={t("Rebuild Windows icon cache and refresh shell")}
               className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
             >
@@ -712,7 +720,8 @@ export default function App() {
           )}
 
           <div hidden={currentTab !== "designer"} className="h-full">
-            <IconDesignerTab onSelectDesignedIcon={selectCustomImagePath} />
+            <IconDesignerTab onSelectDesignedIcon={selectCustomImagePath}
+              generating={isStagingDesign} onGeneratingChange={setIsStagingDesign} />
           </div>
 
           {currentTab === "import_image" && (

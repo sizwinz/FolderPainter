@@ -121,8 +121,8 @@ export async function clearIconCache(): Promise<void> {
   await invoke("clear_icon_cache");
 }
 
-export async function repairIconCache(): Promise<string> {
-  return await invoke<string>("repair_icon_cache");
+export async function repairIconCache(folderPath?: string) {
+  return await invoke<"refresh_requested" | "folder_verified" | "no_custom_icon">("repair_icon_cache", { folderPath });
 }
 
 export async function applyIcon(

@@ -1,52 +1,87 @@
-use crate::shell::notify;
-use std::fs;
-use std::path::Path;
+use crate::shell::{attributes, desktop_ini, notify};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
 
-fn remove_cache_files(local_app_data: &Path) -> usize {
-    let legacy = usize::from(fs::remove_file(local_app_data.join("IconCache.db")).is_ok());
-    let modern = local_app_data.join("Microsoft").join("Windows").join("Explorer");
-    let Ok(entries) = fs::read_dir(modern) else { return legacy };
-    legacy + entries.flatten().filter(|entry| {
-        let name = entry.file_name();
-        let matches = name.to_str().is_some_and(|name| {
-            name.starts_with("iconcache") || name.starts_with("thumbcache")
-        });
-        matches && fs::remove_file(entry.path()).is_ok()
-    }).count()
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairResult {
+    RefreshRequested,
+    FolderVerified,
+    NoCustomIcon,
 }
 
 #[tauri::command(async)]
-pub fn repair_icon_cache() -> Result<String, String> {
-    let cleaned_files = dirs::data_local_dir().as_deref().map_or(0, remove_cache_files);
-    notify::broadcast_icon_repair();
-
-    Ok(format!(
-        "Shell icon cache successfully rebuilt (cleaned {} cache databases).",
-        cleaned_files
-    ))
+pub fn repair_icon_cache(folder_path: Option<String>) -> Result<RepairResult, String> {
+    let Some(folder_path) = folder_path else {
+        notify::broadcast_icon_repair();
+        return Ok(RepairResult::RefreshRequested);
+    };
+    repair_folder_icon(Path::new(&folder_path))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn repair_folder_icon(folder: &Path) -> Result<RepairResult, String> {
+    if !folder.is_dir() {
+        return Err(format!("Folder does not exist: {}", folder.display()));
+    }
+    let ini = folder.join("desktop.ini");
+    let Some(icon) = desktop_ini::read_icon_location(folder)
+        .map_err(|error| format!("Could not read {}: {error}", ini.display()))? else {
+        notify::refresh_folders(&[folder.to_path_buf()]);
+        return Ok(RepairResult::NoCustomIcon);
+    };
+    let resource = folder.join(expand_icon_path(&icon.path));
+    if !resource.is_file() {
+        return Err(format!("Saved icon file is missing: {}", resource.display()));
+    }
+    desktop_ini::repair_attributes(folder)
+        .map_err(|error| format!("Could not repair {}: {error}", ini.display()))?;
+    attributes::set_folder_system(folder)
+        .map_err(|error| format!("Could not repair folder attributes for {}: {error}", folder.display()))?;
+    notify::notify_ini(folder, true, true);
+    notify::refresh_folders(&[folder.to_path_buf()]);
 
-    #[test]
-    fn test_repair_only_removes_icon_and_thumbnail_caches() {
-        let root = std::env::temp_dir().join(format!("folderpainter-icon-repair-{}", std::process::id()));
-        let explorer = root.join("Microsoft").join("Windows").join("Explorer");
-        fs::create_dir_all(&explorer).unwrap();
-        let keep = explorer.join("settings.db");
-        fs::write(root.join("IconCache.db"), []).unwrap();
-        fs::write(explorer.join("iconcache_32.db"), []).unwrap();
-        fs::write(explorer.join("thumbcache_32.db"), []).unwrap();
-        fs::write(&keep, []).unwrap();
-        assert_eq!(remove_cache_files(&root), 3);
-        assert!(keep.is_file());
-        assert_eq!(remove_cache_files(&root), 0);
-        fs::remove_file(keep).unwrap();
-        fs::remove_dir(&explorer).unwrap();
-        fs::remove_dir(explorer.parent().unwrap()).unwrap();
-        fs::remove_dir(root.join("Microsoft")).unwrap();
-        fs::remove_dir(root).unwrap();
+    #[cfg(windows)]
+    {
+        let (actual, index) = notify::icon_location(folder)
+            .map_err(|error| format!("Could not check the Windows icon for {}: {error}", folder.display()))?;
+        if icon.index != index || !same_file_path(&resource, &actual) {
+            return Err(format!(
+                "Windows is using {},{} instead of the saved icon {},{}.",
+                actual.display(), index, resource.display(), icon.index
+            ));
+        }
+    }
+    Ok(RepairResult::FolderVerified)
+}
+
+fn expand_icon_path(resource: &str) -> PathBuf {
+    #[cfg(windows)]
+    if resource.contains('%') {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+        use windows::core::HSTRING;
+
+        let resource = HSTRING::from(resource);
+        let length = unsafe { ExpandEnvironmentStringsW(&resource, None) };
+        if length > 0 {
+            let mut expanded = vec![0; length as usize];
+            let written = unsafe { ExpandEnvironmentStringsW(&resource, Some(&mut expanded)) };
+            if written > 0 && written <= length {
+                return PathBuf::from(OsString::from_wide(&expanded[..written as usize - 1]));
+            }
+        }
+    }
+    PathBuf::from(resource)
+}
+
+#[cfg(windows)]
+fn same_file_path(expected: &Path, actual: &Path) -> bool {
+    if expected.as_os_str().eq_ignore_ascii_case(actual.as_os_str()) {
+        return true;
+    }
+    match (expected.canonicalize(), actual.canonicalize()) {
+        (Ok(expected), Ok(actual)) => expected.as_os_str().eq_ignore_ascii_case(actual.as_os_str()),
+        _ => false,
     }
 }

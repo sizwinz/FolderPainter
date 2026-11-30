@@ -24,6 +24,7 @@ if not exist "node_modules\.bin\tauri.cmd" (
 
 set "FOLDERPAINTER_DEV_DATA_DIR=%~dp0src-tauri\target\dev-data\app"
 set "WEBVIEW2_USER_DATA_FOLDER=%~dp0src-tauri\target\dev-data\webview"
+if not defined CARGO_INCREMENTAL set "CARGO_INCREMENTAL=0"
 echo Starting FolderPainter in development mode...
 call npm.cmd run tauri dev
 set "launch_status=%errorlevel%"

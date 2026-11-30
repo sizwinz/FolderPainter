@@ -1,14 +1,16 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { chromium, expect, test as base } from "@playwright/test";
 import axe from "axe-core";
 
 const EXE = path.resolve(process.env.FOLDERPAINTER_BIN ?? "src-tauri/target/debug/folderpainter.exe");
 const LOCALHOST = "127.0.0.1";
+const runFile = promisify(execFile);
 
 async function listen(server) {
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, LOCALHOST, resolve));
@@ -109,6 +111,61 @@ async function dropTestFolder(page, directory) {
 async function readDesktopIni(directory) {
   const data = await readFile(path.join(directory, "desktop.ini"));
   return data[0] === 0xff && data[1] === 0xfe ? data.toString("utf16le", 2) : data.toString("utf8");
+}
+
+async function shellIcon(folder, expectedIcon) {
+  const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class FolderIconProbe {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FileInfo {
+        public IntPtr icon;
+        public int index;
+        public uint attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string displayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string typeName;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfo(string path, uint attributes, out FileInfo info, uint length, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr icon);
+    private static FileInfo GetInfo(string path, uint flags) {
+        FileInfo info;
+        if (SHGetFileInfo(path, 0, out info, (uint)Marshal.SizeOf(typeof(FileInfo)), flags) == IntPtr.Zero)
+            throw new InvalidOperationException("Could not resolve the Windows Shell icon");
+        return info;
+    }
+    public static string GetLocation(string path) { return GetInfo(path, 0x1000).displayName; }
+    public static string GetBitmap(string path) {
+        var info = GetInfo(path, 0x100);
+        try {
+            using (var icon = Icon.FromHandle(info.icon))
+            using (var bitmap = icon.ToBitmap())
+            using (var stream = new MemoryStream()) {
+                bitmap.Save(stream, ImageFormat.Png);
+                return Convert.ToBase64String(stream.ToArray());
+            }
+        } finally { DestroyIcon(info.icon); }
+    }
+}
+'@
+$folder = $env:FOLDERPAINTER_TEST_FOLDER
+$expected = $env:FOLDERPAINTER_TEST_EXPECTED_ICON
+@{
+  location = [FolderIconProbe]::GetLocation($folder).ToLowerInvariant()
+  matches = ([FolderIconProbe]::GetBitmap($folder) -ceq [FolderIconProbe]::GetBitmap($expected))
+} | ConvertTo-Json -Compress`;
+  const { stdout } = await runFile("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+  ], { env: { ...process.env, FOLDERPAINTER_TEST_FOLDER: folder, FOLDERPAINTER_TEST_EXPECTED_ICON: expectedIcon }, windowsHide: true });
+  return JSON.parse(stdout);
 }
 
 function canvasPng(page) {
@@ -257,6 +314,67 @@ test("one staged icon applies to three different folders dropped into the target
     }
     expect(await readDesktopIni(second)).toContain("LocalizedResourceName=保留名称");
     expect(await readDesktopIni(backing)).toContain("IconResource=" + appliedIcon);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Windows picks up successive icons and repair restores missing folder customization attributes", async ({ scratch }) => {
+  const target = path.join(scratch, "图标修复 & 更新");
+  await mkdir(target);
+  const ini = path.join(target, "desktop.ini");
+  await writeFile(ini, "\uFEFF[.ShellClassInfo]\r\nInfoTip=Keep this setting\r\n", "utf16le");
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await dropTestFolder(page, target);
+    await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
+    const stage = page.getByRole("button", { name: "Stage design" });
+    const apply = page.getByRole("button", { name: "Apply to Folder" });
+    const repair = page.getByRole("button", { name: "Repair Icons" });
+    let previous;
+    for (const color of ["Sky Blue", "Ruby Red", "Emerald"]) {
+      await page.getByRole("button", { name: color, exact: true }).click();
+      if (color === "Ruby Red") {
+        let releaseSave;
+        const saving = new Promise((resolve) => { releaseSave = resolve; });
+        await page.route("**/save_designed_icon", async (route) => {
+          await saving;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          await stage.click();
+          await expect(page.getByRole("button", { name: "Preparing design…" })).toBeVisible();
+          await expect(apply).toBeDisabled();
+        } finally {
+          releaseSave();
+        }
+      } else {
+        await stage.click();
+      }
+      await expect(page.getByRole("button", { name: "Design staged" })).toBeVisible();
+      await apply.click();
+      await expect(page.getByText("Custom icon applied successfully to folder.")).toBeVisible();
+      const icon = (await readDesktopIni(target)).match(/IconResource=(.+),0/)?.[1];
+      expect(icon).toBeTruthy();
+      expect(icon).not.toBe(previous);
+      expect(await shellIcon(target, icon)).toEqual({ location: icon.toLowerCase(), matches: true });
+      previous = icon;
+    }
+
+    await runFile("attrib.exe", ["-r", "-s", target], { windowsHide: true });
+    await runFile("attrib.exe", ["-h", "-s", ini], { windowsHide: true });
+    expect((await shellIcon(target, previous)).matches).toBe(false);
+    await repair.click();
+    await expect(page.getByText("Windows recognized the saved folder icon.", { exact: true })).toBeVisible();
+    expect(await shellIcon(target, previous)).toEqual({ location: previous.toLowerCase(), matches: true });
+    expect(await readDesktopIni(target)).toContain("InfoTip=Keep this setting");
+
+    await rm(previous);
+    await repair.click();
+    await expect(page.getByRole("alert")).toContainText("Could not repair the folder icon.");
+    await expect(page.getByText(/Saved icon file is missing:/)).toBeAttached();
   } finally {
     await app.close();
   }

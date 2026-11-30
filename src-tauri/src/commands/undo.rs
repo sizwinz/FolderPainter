@@ -267,8 +267,6 @@ pub fn undo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>
             } else {
                 let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
             }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
         }
         Ok(Some(entry))
     } else {
@@ -287,8 +285,6 @@ pub fn redo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>
             } else {
                 let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
             }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
         }
         Ok(Some(entry))
     } else {
@@ -310,8 +306,6 @@ pub fn undo_specific(
             } else {
                 let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
             }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
         }
         Ok(Some(entry))
     } else {
