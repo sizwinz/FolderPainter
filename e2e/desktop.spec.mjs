@@ -282,11 +282,22 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     const results = page.getByLabel("贴纸结果");
     const cat = results.getByRole("button", { name: "猫", exact: true });
     await expect(cat).toBeVisible();
-    const category = page.getByRole("combobox", { name: "贴纸类别" });
-    await category.selectOption({ label: "食物与饮品" });
+    const category = page.getByRole("radiogroup", { name: "贴纸类别" });
+    const searchBox = await search.boundingBox();
+    const categoryBox = await category.boundingBox();
+    expect(categoryBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+    const selected = category.getByRole("radio", { name: "所有类别" });
+    await search.press("Tab");
+    await expect(selected).toBeFocused();
+    const food = category.getByRole("radio", { name: "食物与饮品" });
+    await food.click();
+    await expect(food).toBeChecked();
     await expect(cat).toHaveCount(0);
     await expect(page.getByText("没有符合筛选条件的贴纸。")).toBeVisible();
-    await category.selectOption({ label: "动物与自然" });
+    await food.press("ArrowLeft");
+    const animals = category.getByRole("radio", { name: "动物与自然" });
+    await expect(animals).toBeFocused();
+    await expect(animals).toBeChecked();
     await expect(cat).toBeVisible();
     const input = page.getByRole("textbox", { name: "文字与 Emoji" });
     await input.fill("甲乙");
@@ -299,6 +310,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await page.setViewportSize({ width: 720, height: 520 });
     await expect(page.getByRole("img", { name: "设计预览" })).toBeVisible();
     await expect(page.getByRole("button", { name: "暂存设计" })).toBeVisible();
+    await category.evaluate((element) => element.scrollIntoView({ block: "center" }));
     await page.screenshot({ path: info.outputPath("studio-zh-narrow.png"), animations: "disabled" });
     const audit = await page.evaluate(async (source) => {
       window.eval(source);
@@ -398,12 +410,12 @@ test("online sticker filters read real collection IDs across catalog pages", asy
     await setEnglish(page);
     await openStickerStudio(page);
     await page.getByRole("button", { name: "Online stickers" }).click();
-    const category = page.getByRole("combobox", { name: "Sticker category" });
-    await category.selectOption({ label: "Animals & Nature" });
+    const category = page.getByRole("radiogroup", { name: "Sticker category" });
+    await category.getByRole("radio", { name: "Animals & Nature" }).click();
     const items = page.getByLabel("Sticker results");
     await expect(items.getByRole("button")).toHaveCount(1);
     await expect(items.getByRole("button", { name: "Cat face" })).toBeVisible();
-    await category.selectOption({ label: "Food & Drink" });
+    await category.getByRole("radio", { name: "Food & Drink" }).click();
     await expect(items.getByRole("button")).toHaveCount(1);
     await expect(items.getByRole("button", { name: "Green apple" })).toBeVisible();
     await page.getByRole("searchbox", { name: "Search stickers" }).fill("cat");
@@ -413,7 +425,7 @@ test("online sticker filters read real collection IDs across catalog pages", asy
   }
 });
 
-test("badges support category and bilingual search and match the staged preview", async ({ scratch }) => {
+test("badges support category, bilingual search and weights that match the staged preview", async ({ scratch }) => {
   const app = await startApp(scratch);
   try {
     const { page } = app;
@@ -423,15 +435,15 @@ test("badges support category and bilingual search and match the staged preview"
     await expect(stage).toBeEnabled();
     const base = await canvasPng(page);
     await page.getByRole("button", { name: "Badges", exact: true }).click();
-    const category = page.getByRole("combobox", { name: "Badge category" });
+    const category = page.getByRole("radiogroup", { name: "Badge category" });
     const search = page.getByRole("searchbox", { name: "Search badges" });
     const results = page.getByLabel("Sticker results");
-    await category.selectOption("work");
+    await category.getByRole("radio", { name: "Files & Work" }).click();
     await expect(results.getByRole("button", { name: "Document", exact: true })).toBeVisible();
     await expect(results.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
     await search.fill("代码");
     await expect(page.getByText("No stickers match these filters.")).toBeVisible();
-    await category.selectOption("development");
+    await category.getByRole("radio", { name: "Development" }).click();
     await expect(results.getByRole("button", { name: "Code", exact: true })).toBeVisible();
     await search.fill("git.branch");
     await expect(results.getByRole("button")).toHaveCount(1);
@@ -444,6 +456,22 @@ test("badges support category and bilingual search and match the staged preview"
     expect(untinted).not.toBe(base);
     await page.getByLabel("Badge color").fill("#23203f");
     await expect.poll(() => canvasPng(page)).not.toBe(untinted);
+    const regular = await canvasPng(page);
+    const weight = page.getByRole("group", { name: "Badge weight" });
+    await expect(weight.getByRole("button", { name: "Regular" })).toHaveAttribute("aria-pressed", "true");
+    const thin = weight.getByRole("button", { name: "Thin" });
+    await thin.click();
+    await expect(thin).toHaveAttribute("aria-pressed", "true");
+    await expect(stage).toBeEnabled();
+    const thinCanvas = await canvasPng(page);
+    expect(thinCanvas).not.toBe(regular);
+    const thick = weight.getByRole("button", { name: "Thick" });
+    await thick.click();
+    await expect(thick).toHaveAttribute("aria-pressed", "true");
+    await expect(stage).toBeEnabled();
+    const thickCanvas = await canvasPng(page);
+    expect(thickCanvas).not.toBe(thinCanvas);
+    expect(thickCanvas).not.toBe(regular);
     await page.getByLabel("Position Y").fill("-14");
     const canvas = await canvasPng(page);
     await stage.click();
@@ -464,7 +492,7 @@ test("the local SF Symbols pack can be browsed, searched, and staged offline", a
     await page.getByRole("button", { name: "Badges", exact: true }).click();
     await page.getByRole("button", { name: "SF Symbols", exact: true }).click();
     const results = page.getByLabel("SF Symbols results");
-    const category = page.getByRole("combobox", { name: "SF Symbols category" });
+    const category = page.getByRole("radiogroup", { name: "SF Symbols category" });
     const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
     await expect(results.getByRole("button")).toHaveCount(72);
     const firstPageName = await results.getByRole("button").first().getAttribute("aria-label");
@@ -474,9 +502,9 @@ test("the local SF Symbols pack can be browsed, searched, and staged offline", a
     await search.fill("folder.fill");
     const folder = results.getByRole("button", { name: "folder.fill", exact: true });
     await expect(folder).toBeEnabled();
-    await category.selectOption("arrows");
+    await category.getByRole("radio", { name: "Arrows" }).click();
     await expect(folder).toHaveCount(0);
-    await category.selectOption("objectsandtools");
+    await category.getByRole("radio", { name: "Objects & Tools" }).click();
     await expect(folder).toBeEnabled();
     await search.fill("文件夹 fill");
     await expect(folder).toBeEnabled();
@@ -489,6 +517,7 @@ test("the local SF Symbols pack can be browsed, searched, and staged offline", a
     await expect(stage).toBeEnabled();
     const symbol = await canvasPng(page);
     expect(symbol).not.toBe(before);
+    await expect(page.getByRole("group", { name: "Badge weight" })).toHaveCount(0);
     await page.getByLabel("Badge color").fill("#23426a");
     await expect.poll(() => canvasPng(page)).not.toBe(symbol);
     const tinted = await canvasPng(page);

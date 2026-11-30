@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolBlock, loadSfSymbolIndex, type SfSymbolIndex } from "../lib/sfSymbols";
+import { StickerCategoryTags } from "./StickerCategoryTags";
 
 const PAGE_SIZE = 72;
 const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
@@ -73,20 +74,18 @@ export function SfSymbolPicker({ selected, onSelect }: {
 
   return (
     <div className="space-y-2.5">
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,0.65fr)] gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500 @max-[510px]:hidden" aria-hidden />
-          <input type="search" value={query} aria-label={t("Search SF Symbols")} placeholder={t("Search SF Symbols")}
-            className={FIELD + " pl-8 @max-[510px]:pl-2.5"}
-            onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
-        </div>
-        <select className={FIELD + " pr-1"} value={category} aria-label={t("SF Symbols category")}
-          onChange={(event) => { setCategory(event.target.value); setPage(0); }}>
-          <option value="all">{t("All categories")}</option>
-          {index?.categories.map(([id, english, chinese]) =>
-            <option key={id} value={id}>{language === "zh-CN" ? chinese : english}</option>)}
-        </select>
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500" aria-hidden />
+        <input type="search" value={query} aria-label={t("Search SF Symbols")} placeholder={t("Search SF Symbols")}
+          className={FIELD + " pl-8"}
+          onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
       </div>
+      <StickerCategoryTags label={t("SF Symbols category")} value={category}
+        onChange={(id) => { setCategory(id); setPage(0); }}
+        categories={[
+          { id: "all", label: t("All categories") },
+          ...(index?.categories ?? []).map(([id, english, chinese]) => ({ id, label: language === "zh-CN" ? chinese : english })),
+        ]} />
       {!index ? (
         <p className="flex flex-wrap items-center gap-2 py-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
           {t(indexFailed ? "The local SF Symbols pack could not be loaded." : "Loading SF Symbols…")}

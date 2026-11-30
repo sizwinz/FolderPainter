@@ -16,6 +16,7 @@ const INITIAL_COLOR = { hue: 44, sat: 1, lit: 0.73 };
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
 const DEFAULT_TEXT_STYLE = { font: "", color: "#242424", bold: false, italic: false };
+const BADGE_WEIGHTS = [[1.25, "Thin"], [2, "Regular"], [3, "Thick"]] as const;
 const TABS = [
   ["color", "Base color"], ["cover", "Cover image"], ["sticker", "Stickers & emoji"],
 ] as const;
@@ -101,6 +102,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const [text, setText] = useState("");
   const [textStyle, setTextStyle] = useState<TextStyle>(DEFAULT_TEXT_STYLE);
   const [badgeColor, setBadgeColor] = useState("#FFFFFF");
+  const [badgeWeight, setBadgeWeight] = useState(2);
   const [fonts, setFonts] = useState<string[]>([]);
   const [fontError, setFontError] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -109,7 +111,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const [stageStatus, setStageStatus] = useState<"staged" | "error" | "image" | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const badgeSvg = useRef<SVGSVGElement>(null);
-  const [badgePreview, setBadgePreview] = useState<{ id: string; url: string }>();
+  const [badgePreview, setBadgePreview] = useState<{ id: string; strokeWidth?: number; url: string }>();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const drag = useRef<Drag | null>(null);
   const request = useRef(0);
@@ -121,7 +123,9 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const badgeId = sticker?.kind === "badge" ? sticker.id : null;
   const badgeOutline = sticker?.kind === "badge" ? sticker.outline : undefined;
   const BadgeIcon = BADGES.find((badge) => badge.id === badgeId)?.icon;
-  const badgeBitmap = badgePreview?.id === badgeId ? badgePreview.url : undefined;
+  const badgeStrokeWidth = BadgeIcon ? badgeWeight : undefined;
+  const badgeBitmap = badgePreview?.id === badgeId && badgePreview.strokeWidth === badgeStrokeWidth
+    ? badgePreview.url : undefined;
   const stickerUrl = sticker?.kind === "image" ? sticker.url : badgeBitmap;
   const stickerImage = useBitmap(stickerUrl);
   const hasSticker = Boolean(stickerUrl || (sticker?.kind === "text" && text.trim()));
@@ -149,8 +153,8 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   useLayoutEffect(() => {
     if (!badgeId || !badgeSvg.current) return;
     const svg = new XMLSerializer().serializeToString(badgeSvg.current);
-    setBadgePreview({ id: badgeId, url: "data:image/svg+xml," + encodeURIComponent(svg) });
-  }, [badgeId, badgeOutline]);
+    setBadgePreview({ id: badgeId, strokeWidth: badgeStrokeWidth, url: "data:image/svg+xml," + encodeURIComponent(svg) });
+  }, [badgeId, badgeOutline, badgeStrokeWidth]);
 
   useLayoutEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -310,7 +314,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
 
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
-      {BadgeIcon && <span hidden><BadgeIcon ref={badgeSvg} size={192} color="#FFFFFF" /></span>}
+      {BadgeIcon && <span hidden><BadgeIcon ref={badgeSvg} size={192} color="#FFFFFF" strokeWidth={badgeStrokeWidth} /></span>}
       {badgeOutline && (
         <span hidden>
           <svg ref={badgeSvg} xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 24 24">
@@ -454,10 +458,26 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
                 </button>
               </div>
               {importing && <p role="status" className="text-xs text-zinc-600 dark:text-zinc-400">{t("Loading image…")}</p>}
-              {badgeId && <label className="flex items-center gap-2 text-xs font-medium">{t("Badge color")}
-                <input type="color" className="h-8 w-10 cursor-pointer rounded-md border border-zinc-300 bg-transparent p-0.5 dark:border-zinc-700"
-                  value={badgeColor} onChange={(event) => { setBadgeColor(event.target.value); edit(); }} />
-              </label>}
+              {badgeId && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <label className="flex items-center gap-2 text-xs font-medium">{t("Badge color")}
+                    <input type="color" className="h-8 w-10 cursor-pointer rounded-md border border-zinc-300 bg-transparent p-0.5 dark:border-zinc-700"
+                      value={badgeColor} onChange={(event) => { setBadgeColor(event.target.value); edit(); }} />
+                  </label>
+                  {BadgeIcon && (
+                    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Badge weight")}>
+                      <span className="text-xs font-medium">{t("Badge weight")}</span>
+                      <div className="flex gap-1">
+                        {BADGE_WEIGHTS.map(([width, label]) => (
+                          <button type="button" key={width} aria-pressed={width === badgeWeight}
+                            className={BUTTON + " aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300"}
+                            onClick={() => { setBadgeWeight(width); edit(); }}>{t(label)}</button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <StickerPicker badge={badgeId} onlineUrl={onlineUrl} onEmoji={insertEmoji} onBadge={selectBadge}
                 onSfSymbol={selectSfSymbol} onOnline={selectOnline} />
             </section>

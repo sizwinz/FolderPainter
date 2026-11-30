@@ -7,6 +7,7 @@ import { fetchStickers } from "../lib/invoke";
 import type { IconItem } from "../lib/types";
 import { CachedIconImage } from "./CachedIconImage";
 import { SfSymbolPicker } from "./SfSymbolPicker";
+import { StickerCategoryTags } from "./StickerCategoryTags";
 
 const GROUPS = [
   [0, "Smileys & Emotion", "smileys-emotion"], [1, "People & Body", "people-body"],
@@ -140,6 +141,11 @@ export const StickerPicker = memo(function StickerPicker({
   const categoryLabel = t(mode === "badges" ? "Badge category" : "Sticker category");
   const searchLabel = t({ emoji: "Search emoji", badges: "Search badges", online: "Search stickers" }[mode]);
   const sfSymbols = mode === "badges" && badgeSource === "sf";
+  const categories = mode === "badges"
+    ? Object.entries(BADGE_CATEGORIES).map(([id, label]) => ({ id, label: t(label) }))
+    : GROUPS.map(([id, label, onlineId]) => ({
+      id: mode === "online" ? onlineId : String(id), label: t(label), iconId: onlineId,
+    }));
 
   return (
     <div className="space-y-2.5">
@@ -166,23 +172,14 @@ export const StickerPicker = memo(function StickerPicker({
       {sfSymbols ? (
         <SfSymbolPicker selected={badge?.startsWith("sf:") ? badge.slice(3) : null} onSelect={onSfSymbol} />
       ) : <>
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,0.65fr)] gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500 @max-[510px]:hidden" aria-hidden />
-          <input type="search" aria-label={searchLabel} placeholder={searchLabel}
-            className={FIELD + " pl-8 @max-[510px]:pl-2.5"} value={query}
-            onChange={(event) => { setQuery(event.target.value); setLimit(PAGE); }} />
-        </div>
-        <select value={group} aria-label={categoryLabel} className={FIELD + " pr-1"}
-          onChange={(event) => { setGroup(event.target.value); setLimit(PAGE); }}>
-          <option value="all">{t("All categories")}</option>
-          {mode === "badges" ? Object.entries(BADGE_CATEGORIES).map(([id, label]) => (
-            <option key={id} value={id}>{t(label)}</option>
-          )) : GROUPS.map(([id, label, onlineId]) => (
-              <option key={id} value={mode === "online" ? onlineId : String(id)}>{t(label)}</option>
-          ))}
-        </select>
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500" aria-hidden />
+        <input type="search" aria-label={searchLabel} placeholder={searchLabel}
+          className={FIELD + " pl-8"} value={query}
+          onChange={(event) => { setQuery(event.target.value); setLimit(PAGE); }} />
       </div>
+      <StickerCategoryTags label={categoryLabel} categories={[{ id: "all", label: t("All categories") }, ...categories]}
+        value={group} onChange={(id) => { setGroup(id); setLimit(PAGE); }} />
       {failed ? (
         <div className="flex items-center gap-2 py-2 text-xs" role="status">
           {t("Could not load stickers.")}
