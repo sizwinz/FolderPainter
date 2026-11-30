@@ -2,6 +2,10 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+}
+
 :root {
   color-scheme: light dark;
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);
@@ -22,6 +26,11 @@ html.dark, .dark {
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  :focus-visible {
+    outline: 2px solid #3683fa;
+    outline-offset: 2px;
   }
 
   body {

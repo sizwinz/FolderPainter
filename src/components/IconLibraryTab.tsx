@@ -1,592 +1,263 @@
-import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
-import { Search, Globe, Loader2, Layers, RotateCcw, Database, X } from "lucide-react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Database, Globe, Loader2, Search, X } from "lucide-react";
 import { fetchCollections, fetchIcons, clearIconCache } from "../lib/invoke";
+import { useLanguage } from "../lib/i18n";
+import type { CatalogResponse, CollectionItem, IconItem } from "../lib/types";
 import { CachedIconImage } from "./CachedIconImage";
-import type { CollectionItem, IconItem } from "../lib/types";
 
-interface IconLibraryTabProps {
+const PAGE = 100;
+const DISPLAY_PAGE = 72;
+const FIELD = "min-h-9 w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
+const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
+type SearchPage = { query: string; offset: number; total: number; items: IconItem[] };
+type IndexedIcon = { item: IconItem; search: string };
+
+const inFlight = new Map<string, Promise<CatalogResponse>>();
+function requestPage(offset: number, query: string) {
+  const key = offset + ":" + query;
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const request = fetchIcons(offset, PAGE, query || undefined).finally(() => {
+    if (inFlight.get(key) === request) inFlight.delete(key);
+  });
+  inFlight.set(key, request);
+  return request;
+}
+
+export function IconLibraryTab({ selectedImageUrl, onSelectIcon }: {
   selectedImageUrl: string | null;
   onSelectIcon: (assetUrl: string, name: string) => void;
-}
-
-function filterIconsByQuery(
-  iconList: IconItem[],
-  query: string,
-  collectionId: string
-): IconItem[] {
-  let list = iconList;
-  if (collectionId !== "all") {
-    list = list.filter((item) => item.collectionId === collectionId);
-  }
-
-  const cleanQuery = query.trim().toLowerCase();
-  if (!cleanQuery) {
-    return list;
-  }
-
-  const tokens = cleanQuery.split(/\s+/).filter(Boolean);
-
-  const matched = list.filter((item) => {
-    const name = item.name.toLowerCase();
-    const lib = (item.library || "").toLowerCase();
-    const coll = item.collectionId.toLowerCase();
-    const tags = item.tags ? item.tags.map((t) => t.toLowerCase()) : [];
-
-    return tokens.every(
-      (token) =>
-        name.includes(token) ||
-        lib.includes(token) ||
-        coll.includes(token) ||
-        tags.some((t) => t.includes(token))
-    );
-  });
-
-  // Relevance ranking: exact prefix match on name comes first
-  const primaryToken = tokens[0];
-  matched.sort((a, b) => {
-    const aName = a.name.toLowerCase();
-    const bName = b.name.toLowerCase();
-    const aStarts = aName.startsWith(primaryToken);
-    const bStarts = bName.startsWith(primaryToken);
-    if (aStarts && !bStarts) return -1;
-    if (!aStarts && bStarts) return 1;
-    return aName.localeCompare(bName);
-  });
-
-  return matched;
-}
-
-export const IconLibraryTab: React.FC<IconLibraryTabProps> = ({
-  selectedImageUrl,
-  onSelectIcon,
-}) => {
+}) {
+  const { t } = useLanguage();
   const [collections, setCollections] = useState<CollectionItem[]>([]);
-  const [selectedCollectionId, setSelectedCollectionId] = useState<string>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [items, setItems] = useState<IconItem[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [isSearchingRemote, setIsSearchingRemote] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [isRefreshingCache, setIsRefreshingCache] = useState(false);
-  const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const [totalCount, setTotalCount] = useState(0);
+  const [category, setCategory] = useState("all");
+  const [search, setSearch] = useState("");
+  const [composing, setComposing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [page, setPage] = useState<SearchPage>();
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [displayLimit, setDisplayLimit] = useState(DISPLAY_PAGE);
+  const [clearing, setClearing] = useState(false);
+  const [clearFailed, setClearFailed] = useState(false);
+  const known = useRef(new Map<string, IndexedIcon>());
+  const generation = useRef(0);
+  const running = useRef(false);
+  const modal = useRef<HTMLDialogElement>(null);
+  const cacheButton = useRef<HTMLButtonElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const query = search.trim();
+  const deferred = useDeferredValue(query.toLowerCase());
 
-  // High-performance icon storage & race-condition token
-  const allKnownIconsMap = useRef<Map<string, IconItem>>(new Map());
-  const defaultCatalogItems = useRef<IconItem[]>([]);
-  const searchRequestIdRef = useRef<number>(0);
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-
-  // Fast debounce (200ms) for background remote search
   useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedQuery(searchQuery.trim());
-    }, 200);
-    return () => clearTimeout(handler);
-  }, [searchQuery]);
+    let active = true;
+    fetchCollections().then((response) => { if (active) setCollections(response.collections); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [revision]);
 
-  // Load collections catalog list once
-  useEffect(() => {
-    fetchCollections()
-      .then((res) => {
-        setCollections(res.collections);
-      })
-      .catch((err) => {
-        console.warn("Failed to load collections:", err);
-      });
-  }, []);
-
-  // Initial catalog load
-  useEffect(() => {
-    setIsLoading(true);
-    fetchIcons(0, 100)
-      .then((res) => {
-        for (const item of res.items) {
-          allKnownIconsMap.current.set(item.id, item);
-        }
-        defaultCatalogItems.current = res.items;
-        setItems(res.items);
-        setTotalCount(res.total);
-      })
-      .catch((err) => {
-        console.warn("Failed to fetch initial icons:", err);
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
-  }, []);
-
-  // Instant local filtering on every single keystroke (0ms latency)
-  const handleSearchChange = (val: string) => {
-    setSearchQuery(val);
-    const clean = val.trim();
-
-    if (!clean) {
-      const base =
-        selectedCollectionId === "all"
-          ? defaultCatalogItems.current
-          : defaultCatalogItems.current.filter((i) => i.collectionId === selectedCollectionId);
-      setItems(base);
-      return;
-    }
-
-    const localMatches = filterIconsByQuery(
-      Array.from(allKnownIconsMap.current.values()),
-      clean,
-      selectedCollectionId
-    );
-    setItems(localMatches);
-  };
-
-  const handleClearSearch = () => {
-    setSearchQuery("");
-    setDebouncedQuery("");
-    const base =
-      selectedCollectionId === "all"
-        ? defaultCatalogItems.current
-        : defaultCatalogItems.current.filter((i) => i.collectionId === selectedCollectionId);
-    setItems(base);
-  };
-
-  // Background remote search with race-condition prevention
-  useEffect(() => {
-    const query = debouncedQuery.trim();
-    if (!query) return;
-
-    const currentReqId = ++searchRequestIdRef.current;
-    setIsSearchingRemote(true);
-    setOffset(0);
-
-    fetchIcons(0, 100, query)
-      .then((res) => {
-        // Drop stale responses if a newer search request was triggered
-        if (currentReqId !== searchRequestIdRef.current) return;
-
-        for (const item of res.items) {
-          allKnownIconsMap.current.set(item.id, item);
-        }
-
-        const updatedMatches = filterIconsByQuery(
-          Array.from(allKnownIconsMap.current.values()),
-          query,
-          selectedCollectionId
-        );
-
-        setItems(updatedMatches);
-        if (res.total) {
-          setTotalCount(res.total);
-        }
-      })
-      .catch((err) => {
-        console.warn("Background remote icon search:", err);
-      })
-      .finally(() => {
-        if (currentReqId === searchRequestIdRef.current) {
-          setIsSearchingRemote(false);
-        }
-      });
-  }, [debouncedQuery, selectedCollectionId]);
-
-  // Handle collection dropdown change
-  const handleCollectionChange = (newColId: string) => {
-    setSelectedCollectionId(newColId);
-    const clean = searchQuery.trim();
-    if (clean) {
-      const filtered = filterIconsByQuery(
-        Array.from(allKnownIconsMap.current.values()),
-        clean,
-        newColId
-      );
-      setItems(filtered);
-    } else {
-      const base =
-        newColId === "all"
-          ? defaultCatalogItems.current
-          : defaultCatalogItems.current.filter((i) => i.collectionId === newColId);
-      setItems(base);
-    }
-  };
-
-  // Load more icons on infinite scroll
-  const handleLoadMore = useCallback(async () => {
-    if (isLoading || isLoadingMore || items.length >= totalCount || items.length === 0) {
-      return;
-    }
-    const nextOffset = offset + 100;
-    setIsLoadingMore(true);
-
+  const load = useCallback(async (offset: number, token: number, append: boolean) => {
+    if (running.current) return;
+    running.current = true;
+    setLoading(true);
+    setFailed(false);
     try {
-      const res = await fetchIcons(nextOffset, 100, debouncedQuery || undefined);
-      for (const item of res.items) {
-        allKnownIconsMap.current.set(item.id, item);
+      const response = await requestPage(offset, query);
+      if (generation.current !== token) return;
+      for (const item of response.items) {
+        if (!known.current.has(item.id)) known.current.set(item.id, {
+          item, search: [item.name, item.library, item.collectionId, ...(item.tags ?? [])].join(" ").toLowerCase(),
+        });
       }
-
-      setItems((prev) => {
-        const existingIds = new Set(prev.map((i) => i.id));
-        const newItems = res.items.filter((i) => !existingIds.has(i.id));
-        return [...prev, ...newItems];
-      });
-
-      setOffset(nextOffset);
-      if (res.total) {
-        setTotalCount(res.total);
-      }
-    } catch (err) {
-      console.warn("Failed to load more icons on scroll:", err);
+      setPage((current) => ({
+        query: query.toLowerCase(),
+        offset: offset + response.items.length,
+        total: response.items.length ? response.total : offset,
+        items: append && current ? [...current.items, ...response.items] : response.items,
+      }));
+    } catch {
+      if (generation.current === token) setFailed(true);
     } finally {
-      setIsLoadingMore(false);
-    }
-  }, [isLoading, isLoadingMore, items.length, totalCount, offset, debouncedQuery]);
-
-  // Infinite scroll intersection observer
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const first = entries[0];
-        if (first?.isIntersecting) {
-          handleLoadMore();
-        }
-      },
-      {
-        root: containerRef.current,
-        rootMargin: "350px",
-        threshold: 0.1,
+      if (generation.current === token) {
+        setLoading(false);
+        running.current = false;
       }
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [handleLoadMore]);
-
-  // Fallback scroll handler for rapid mouse wheel scrolling
-  const handleContainerScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const target = e.currentTarget;
-    if (isLoading || isLoadingMore || items.length >= totalCount || items.length === 0) return;
-    if (target.scrollHeight - target.scrollTop - target.clientHeight < 300) {
-      handleLoadMore();
     }
+  }, [query]);
+
+  useEffect(() => {
+    const token = ++generation.current;
+    running.current = false;
+    if (composing || clearing) return;
+    setLoading(true);
+    setFailed(false);
+    const timer = setTimeout(() => { void load(0, token, false); }, query ? 220 : 0);
+    return () => {
+      clearTimeout(timer);
+      generation.current++;
+      running.current = false;
+    };
+  }, [load, query, revision, composing, clearing]);
+
+  const changeSearch = (value: string) => {
+    if (value.trim() !== query) {
+      generation.current++;
+      setPage(undefined);
+      setFailed(false);
+      setLoading(true);
+      setDisplayLimit(DISPLAY_PAGE);
+    }
+    setSearch(value);
   };
 
-  // Cache clear and refresh
-  const handleRefreshCache = async () => {
-    setIsRefreshingCache(true);
+  const groups = useMemo(() => {
+    const matches = new Map<string, IconItem>();
+    const tokens = deferred.split(/\s+/).filter(Boolean);
+    for (const { item, search: searchable } of known.current.values()) {
+      if ((category === "all" || item.collectionId === category) && tokens.every((token) => searchable.includes(token))) {
+        matches.set(item.id, item);
+      }
+    }
+    if (deferred === page?.query) {
+      for (const item of page.items) {
+        if (category === "all" || item.collectionId === category) matches.set(item.id, item);
+      }
+    }
+
+    const items = [...matches.values()];
+    if (deferred) items.sort((a, b) =>
+      Number(b.name.toLowerCase().startsWith(deferred)) - Number(a.name.toLowerCase().startsWith(deferred)),
+    );
+    const grouped = new Map<string, IconItem[]>();
+    for (const item of items.slice(0, displayLimit)) {
+      let list = grouped.get(item.collectionId);
+      if (!list) grouped.set(item.collectionId, list = []);
+      list.push(item);
+    }
+    return { grouped, count: items.length };
+  }, [category, deferred, displayLimit, page]);
+
+  const hasMore = Boolean(page && page.offset < page.total);
+  const showMore = useCallback(() => {
+    if (groups.count > displayLimit) {
+      setDisplayLimit((current) => current + DISPLAY_PAGE);
+    } else if (page && hasMore) {
+      setDisplayLimit((current) => current + DISPLAY_PAGE);
+      void load(page.offset, generation.current, true);
+    }
+  }, [groups.count, displayLimit, page, hasMore, load]);
+
+  useEffect(() => {
+    const target = sentinel.current;
+    if (!target || failed || loading || groups.count < DISPLAY_PAGE / 2) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) showMore();
+    }, { root: results.current, rootMargin: "160px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [failed, loading, groups.count, showMore]);
+
+  const clear = async () => {
+    modal.current?.close();
+    setClearFailed(false);
+    setClearing(true);
+    generation.current++;
     try {
       await clearIconCache();
-      if ("caches" in window) {
-        await caches.delete("folderpainter-icons-v1");
-      }
-      allKnownIconsMap.current.clear();
-      defaultCatalogItems.current = [];
-      setOffset(0);
-      setIsLoading(true);
-
-      const res = await fetchIcons(0, 100, debouncedQuery || undefined);
-      for (const item of res.items) {
-        allKnownIconsMap.current.set(item.id, item);
-      }
-      defaultCatalogItems.current = res.items;
-      setItems(res.items);
-      setTotalCount(res.total);
-    } catch (err) {
-      console.warn("Failed to refresh cache:", err);
+      if ("caches" in window) await caches.delete("folderpainter-icons-v1");
+      known.current.clear();
+      inFlight.clear();
+      setPage(undefined);
+      setDisplayLimit(DISPLAY_PAGE);
+      setRevision((current) => current + 1);
+    } catch {
+      setClearFailed(true);
     } finally {
-      setIsLoading(false);
-      setIsRefreshingCache(false);
+      setClearing(false);
     }
   };
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && showClearConfirm) {
-        setShowClearConfirm(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showClearConfirm]);
-
-  // Filter items by collection if selected
-  const filteredItems = useMemo(() => {
-    if (selectedCollectionId === "all") {
-      return items;
-    }
-    return items.filter((item) => item.collectionId === selectedCollectionId);
-  }, [items, selectedCollectionId]);
-
-  // Group items by collection for display
-  const groupedCollections = useMemo(() => {
-    const map = new Map<string, IconItem[]>();
-    for (const item of filteredItems) {
-      const collId = item.collectionId;
-      if (!map.has(collId)) {
-        map.set(collId, []);
-      }
-      map.get(collId)!.push(item);
-    }
-
-    const collMetaMap = new Map<string, CollectionItem>();
-    for (const c of collections) {
-      collMetaMap.set(c.id, c);
-    }
-
-    const result: {
-      id: string;
-      title: string;
-      author?: string;
-      authorUrl?: string;
-      items: IconItem[];
-    }[] = [];
-
-    for (const [collId, groupItems] of map.entries()) {
-      const meta = collMetaMap.get(collId);
-      result.push({
-        id: collId,
-        title: meta?.title || groupItems[0]?.library || collId,
-        author: meta?.author?.name,
-        authorUrl: meta?.author?.url,
-        items: groupItems,
-      });
-    }
-    return result;
-  }, [filteredItems, collections]);
-
   return (
-    <div className="flex flex-col h-full space-y-3.5">
-      {/* Search and Collection Filter Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-        {/* Collections Dropdown */}
-        <div className="relative shrink-0 sm:w-56">
-          <select
-            value={selectedCollectionId}
-            onChange={(e) => handleCollectionChange(e.target.value)}
-            className="w-full appearance-none px-3 py-2 text-xs font-medium bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 pr-8 cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-blue-500"
-          >
-            <option value="all">
-              All Collections ({collections.length || "114"})
-            </option>
-            {collections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title} {c.author?.name ? `(${c.author.name})` : ""}
-              </option>
-            ))}
-          </select>
-          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-zinc-400">
-            <Layers className="w-3.5 h-3.5" />
-          </div>
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <select className={FIELD + " w-auto max-w-full sm:max-w-48"} aria-label={t("Icon collection")} value={category}
+          onChange={(event) => { setCategory(event.target.value); setDisplayLimit(DISPLAY_PAGE); }}>
+          <option value="all">{t("All collections")}</option>
+          {collections.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+        <div className="relative min-w-32 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-zinc-500" aria-hidden />
+          <input className={FIELD + " pl-9 pr-8 [&::-webkit-search-cancel-button]:hidden"} type="search"
+            value={search} aria-label={t("Search icons")} placeholder={t("Search icons")}
+            onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+            onChange={(event) => changeSearch(event.target.value)} />
+          {search && <button type="button" className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-zinc-600 dark:text-zinc-400"
+            title={t("Clear search")} aria-label={t("Clear search")} onClick={() => changeSearch("")}><X className="size-4" aria-hidden /></button>}
         </div>
-
-        {/* High Performance Search Input */}
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-          <input
-            type="text"
-            placeholder="Search icons (e.g. Adobe, AI, GitHub, Android, Games)..."
-            value={searchQuery}
-            onChange={(e) => handleSearchChange(e.target.value)}
-            className="w-full pl-9 pr-14 py-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden focus:ring-1 focus:ring-blue-500"
-          />
-
-          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-            {isSearchingRemote && (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-            )}
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                title="Clear search"
-                className="p-0.5 rounded text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Cache Refresh Action Button */}
-        <button
-          onClick={() => setShowClearConfirm(true)}
-          disabled={isRefreshingCache || isLoading}
-          title="Refresh cached icon catalog and thumbnails"
-          className="px-2.5 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 transition-colors flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-        >
-          {isRefreshingCache ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-          ) : (
-            <Database className="w-3.5 h-3.5 text-zinc-500" />
-          )}
-          <span className="hidden sm:inline">Cache</span>
-          <RotateCcw className={`w-3 h-3 ${isRefreshingCache ? "animate-spin" : ""}`} />
-        </button>
+        <button ref={cacheButton} type="button" className={BUTTON + " min-h-9"} disabled={clearing}
+          onClick={() => modal.current?.showModal()}><Database className="size-4" aria-hidden />{t("Cache")}</button>
       </div>
-
-      {/* Results Header / Match Counter */}
-      {searchQuery && (
-        <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 px-1">
-          <span>
-            Found <strong className="text-zinc-800 dark:text-zinc-200">{filteredItems.length}</strong> matching icon{filteredItems.length === 1 ? "" : "s"}
-          </span>
-          <button
-            onClick={handleClearSearch}
-            className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-          >
-            Clear filter
-          </button>
-        </div>
-      )}
-
-      {/* Clear Cache Confirmation Modal */}
-      {showClearConfirm && (
-        <div
-          onClick={() => setShowClearConfirm(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200/60 dark:border-amber-800/40 shrink-0">
-                <Database className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Clear Icon Cache?
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  This will purge locally cached catalog lists, icon thumbnails, and downloaded assets. Fresh data will be downloaded from the repository.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowClearConfirm(false)}
-                disabled={isRefreshingCache}
-                className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setShowClearConfirm(false);
-                  await handleRefreshCache();
-                }}
-                disabled={isRefreshingCache}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors shadow-xs"
-              >
-                Clear Cache
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Catalog Grid Area with Infinite Scroll */}
-      <div
-        ref={containerRef}
-        onScroll={handleContainerScroll}
-        className="flex-1 overflow-y-auto space-y-6 pr-2"
-      >
-        {groupedCollections.map((group) => (
-          <div key={group.id} className="space-y-2.5">
-            {/* Collection Group Header */}
-            <div className="flex items-center justify-between border-b border-zinc-200/80 dark:border-zinc-800 pb-1.5">
-              <div className="flex items-center gap-2">
-                <Globe className="w-3.5 h-3.5 text-zinc-400" />
-                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  {group.title}
-                </span>
-                {group.author && (
-                  <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                    by {group.author}
-                  </span>
+      <div className="flex min-h-4 items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
+        {(loading || clearing) && <><Loader2 className="size-3.5 animate-spin text-blue-600" aria-hidden />
+          {t(clearing ? "Clearing cache…" : query ? "Searching online…" : "Loading icons…")}</>}
+        {clearFailed && t("Could not clear icon cache.")}
+        {!loading && !failed && !clearing && query && t("{count} icons found", { count: groups.count })}
+      </div>
+      <div ref={results} className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1" aria-label={t("Icon results")}>
+        {[...groups.grouped].map(([id, entries]) => {
+          const collection = collections.find((item) => item.id === id);
+          return (
+            <section key={id}>
+              <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">{collection?.title || entries[0].library || id}</h2>
+                {collection?.author?.url?.startsWith("https://") ? (
+                  <a href={collection.author.url} target="_blank" rel="noreferrer"
+                    className="text-[11px] text-zinc-600 hover:underline dark:text-zinc-400">{collection.author.name}</a>
+                ) : collection?.author?.name && (
+                  <span className="text-[11px] text-zinc-600 dark:text-zinc-400">{collection.author.name}</span>
                 )}
               </div>
-              <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-medium">
-                {group.items.length} icons
-              </span>
-            </div>
-
-            {/* Icon Tiles Grid */}
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 2xl:grid-cols-12 gap-2">
-              {group.items.map((item) => {
-                const asset256 = item.assets.find((a) => a.size === 256) || item.assets[0];
-                const isSelected = selectedImageUrl === asset256?.url;
-
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => asset256 && onSelectIcon(asset256.url, item.name)}
-                    title={item.name}
-                    className={`group relative flex flex-col items-center justify-center p-2 rounded-lg border transition-all ${
-                      isSelected
-                        ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/30 ring-2 ring-blue-500 shadow-sm"
-                        : "border-zinc-200/70 dark:border-zinc-800/80 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/50 bg-white/60 dark:bg-zinc-900/40"
-                    }`}
-                  >
-                    <div className="w-11 h-11 flex items-center justify-center transition-transform group-hover:scale-108">
-                      {asset256 ? (
-                        <CachedIconImage
-                          src={asset256.url}
-                          alt={item.name}
-                          className="w-10 h-10 object-contain drop-shadow-xs"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 bg-zinc-200 dark:bg-zinc-800 rounded-md" />
-                      )}
-                    </div>
-                    <span className="text-[10px] text-zinc-600 dark:text-zinc-400 truncate w-full text-center mt-1 font-medium group-hover:text-zinc-900 dark:group-hover:text-zinc-200">
-                      {item.name}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-
-        {/* Infinite Scroll Sentinel & Loading Indicator */}
-        {items.length < totalCount && !searchQuery ? (
-          <div
-            ref={sentinelRef}
-            className="flex flex-col items-center justify-center py-5 gap-2 text-zinc-400 dark:text-zinc-500"
-          >
-            {isLoadingMore ? (
-              <div className="flex items-center gap-2 text-xs font-medium text-blue-500 bg-blue-50/60 dark:bg-blue-950/30 px-3 py-1.5 rounded-full border border-blue-200/50 dark:border-blue-900/50">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Loading more icons ({items.length} of {totalCount})...</span>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(4rem,1fr))] gap-2">
+                {entries.map((item) => {
+                  const thumb = item.assets.find((asset) => asset.size === 128) ?? item.assets[0];
+                  const full = item.assets.find((asset) => asset.size === 256) ?? thumb;
+                  if (!thumb || !full) return null;
+                  return <button key={item.id} type="button" title={item.name} aria-label={item.name}
+                    aria-pressed={selectedImageUrl === full.url} onClick={() => onSelectIcon(full.url, item.name)}
+                    className="flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-700 hover:border-blue-400 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 aria-pressed:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-blue-600 dark:hover:bg-blue-950">
+                    <CachedIconImage src={thumb.url} alt="" className="size-9 object-contain" />
+                    <span className="block w-full truncate text-[10px]">{item.name}</span>
+                  </button>;
+                })}
               </div>
-            ) : (
-              <button
-                onClick={handleLoadMore}
-                className="text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300 py-1 px-3 rounded-md transition-colors"
-              >
-                Scroll to load more ({items.length} of {totalCount})
-              </button>
-            )}
-          </div>
-        ) : items.length > 0 && !searchQuery ? (
-          <div className="text-center py-6 text-xs text-zinc-400 dark:text-zinc-600 font-medium border-t border-zinc-100 dark:border-zinc-900">
-            All {totalCount} icons loaded
-          </div>
-        ) : null}
-
-        {filteredItems.length === 0 && !isLoading && (
-          <div className="text-center py-12 text-zinc-400 dark:text-zinc-500 text-xs">
-            No icons found matching your search.
-          </div>
+            </section>
+          );
+        })}
+        {!loading && !clearing && !groups.count && !failed && (
+          <p className="flex items-center gap-2 px-1 py-3 text-sm text-zinc-600 dark:text-zinc-400">
+            <Globe className="size-4" aria-hidden />{t("No icons match these filters.")}
+          </p>
+        )}
+        {failed && <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">{t("Could not load online icons.")}
+          <button type="button" className={BUTTON} onClick={() => { void load(page?.offset ?? 0, generation.current, Boolean(page)); }}>{t("Retry")}</button>
+        </p>}
+        {!loading && (hasMore || groups.count > displayLimit) && (
+          <>
+            <button type="button" className={BUTTON} onClick={showMore}>{t("Show more")}</button>
+            <div ref={sentinel} aria-hidden />
+          </>
         )}
       </div>
+      <dialog ref={modal} aria-labelledby="clear-icon-cache-title" onClose={() => cacheButton.current?.focus()}
+        className="m-auto w-[min(90vw,26rem)] rounded-xl border border-zinc-200 bg-white p-5 text-zinc-900 shadow-lg backdrop:bg-black/45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
+        <h2 id="clear-icon-cache-title" className="text-sm font-semibold">{t("Clear icon cache?")}</h2>
+        <p className="mt-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{t("This clears cached catalog lists. The icon library will download fresh data.")}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className={BUTTON} autoFocus onClick={() => modal.current?.close()}>{t("Cancel")}</button>
+          <button type="button" className="rounded-md bg-red-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-800" onClick={clear}>{t("Clear cache")}</button>
+        </div>
+      </dialog>
     </div>
   );
-};
+}

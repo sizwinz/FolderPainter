@@ -157,7 +157,7 @@ impl UndoManager {
 
     #[cfg(not(test))]
     fn get_history_file() -> Option<PathBuf> {
-        let base = dirs::data_local_dir()?.join("FolderPainter");
+        let base = super::data_dir()?;
         if !base.exists() {
             let _ = fs::create_dir_all(&base);
         }
@@ -210,7 +210,7 @@ impl UndoManager {
 
 pub type UndoManagerState = Mutex<UndoManager>;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_icon_tracked(
     folder_path: String,
     icon_path: String,
@@ -231,7 +231,7 @@ pub fn apply_icon_tracked(
     Ok(count)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_icon_tracked(
     folder_path: String,
     recursive: Option<bool>,
@@ -251,7 +251,7 @@ pub fn restore_icon_tracked(
     Ok(count)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn undo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>, String> {
     let mut manager = state.lock().map_err(|e| e.to_string())?;
     if let Some(entry) = manager.undo() {
@@ -271,7 +271,7 @@ pub fn undo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn redo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>, String> {
     let mut manager = state.lock().map_err(|e| e.to_string())?;
     if let Some(entry) = manager.redo() {
@@ -291,7 +291,7 @@ pub fn redo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn undo_specific(
     entry_id: String,
     state: State<'_, UndoManagerState>,
@@ -314,7 +314,7 @@ pub fn undo_specific(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_undo_state(state: State<'_, UndoManagerState>) -> Result<UndoStateInfo, String> {
     let manager = state.lock().map_err(|e| e.to_string())?;
     Ok(manager.get_info())

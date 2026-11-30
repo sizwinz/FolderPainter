@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   applyIcon,
   downloadAndConvertIcon,
@@ -11,12 +11,12 @@ import {
   undoLast,
   undoSpecific,
 } from "../lib/invoke";
-import { memoryBlobCache, resolveIconUrl } from "../components/CachedIconImage";
 import type { UndoStateInfo } from "../lib/types";
 
 export interface StatusMessage {
   text: string;
   type: "success" | "error" | "info";
+  values?: Record<string, string | number>;
 }
 
 export function useFolderIcon() {
@@ -30,6 +30,10 @@ export function useFolderIcon() {
   const [applyToSubfolders, setApplyToSubfolders] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState(false);
   const [isPreparingIcon, setIsPreparingIcon] = useState(false);
+  const [remoteAssetUrl, setRemoteAssetUrl] = useState<string | null>(null);
+  const selectionVersion = useRef(0);
+  const folderVersion = useRef(0);
+  const targetFolder = useRef<string | null>(null);
   const [undoInfo, setUndoInfo] = useState<UndoStateInfo>({
     can_undo: false,
     can_redo: false,
@@ -42,6 +46,11 @@ export function useFolderIcon() {
   });
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
 
+  const setTargetFolder = (folder: string | null) => {
+    targetFolder.current = folder;
+    setSelectedFolder(folder);
+  };
+
   const refreshUndoState = async () => {
     try {
       const state = await getUndoState();
@@ -52,11 +61,16 @@ export function useFolderIcon() {
   };
 
   const loadFolderIcon = async (folder: string, setAsActivePreview = true) => {
+    if (targetFolder.current !== folder) return null;
+    const folderRequest = ++folderVersion.current;
+    const selection = selectionVersion.current;
     try {
       const preview = await getFolderCurrentIconPreview(folder);
+      if (folderVersion.current !== folderRequest) return null;
       setCurrentFolderIcon(preview.icon_path);
       setFolderCurrentPreviewUrl(preview.preview_data_url);
-      if (setAsActivePreview) {
+      if (setAsActivePreview && selectionVersion.current === selection) {
+        setRemoteAssetUrl(null);
         setPreviewImageUrl(preview.preview_data_url);
         setPreviewColorHex(null);
         setSelectedIconPath(null);
@@ -64,8 +78,10 @@ export function useFolderIcon() {
       }
       return preview;
     } catch {
-      setCurrentFolderIcon(null);
-      setFolderCurrentPreviewUrl(null);
+      if (folderVersion.current === folderRequest) {
+        setCurrentFolderIcon(null);
+        setFolderCurrentPreviewUrl(null);
+      }
       return null;
     }
   };
@@ -82,24 +98,29 @@ export function useFolderIcon() {
   const selectFolder = async (folder: string) => {
     setStatusMessage(null);
     if (!folder) {
-      setSelectedFolder(null);
+      folderVersion.current++;
+      setTargetFolder(null);
       setCurrentFolderIcon(null);
       setFolderCurrentPreviewUrl(null);
-      setSelectedIconPath(null);
-      setPreviewColorHex(null);
       setShowingFolderCurrentIcon(false);
+      if (selectedIconPath || isPreparingIcon) return;
+      const selection = ++selectionVersion.current;
       const defaultPreview = await getDefaultFolderPreview().catch(() => null);
-      if (defaultPreview) {
+      if (defaultPreview && selectionVersion.current === selection) {
         setPreviewImageUrl(defaultPreview);
       }
       return;
     }
 
-    setSelectedFolder(folder);
-    await loadFolderIcon(folder, true);
+    setTargetFolder(folder);
+    await loadFolderIcon(folder, !selectedIconPath && !isPreparingIcon);
   };
 
   const selectColorPreset = (iconPath: string, previewUrl: string, colorHex?: string) => {
+    selectionVersion.current++;
+    setIsPreparingIcon(false);
+    setRemoteAssetUrl(null);
+    setStatusMessage(null);
     setSelectedIconPath(iconPath);
     setPreviewImageUrl(previewUrl);
     setPreviewColorHex(colorHex || null);
@@ -107,50 +128,51 @@ export function useFolderIcon() {
   };
 
   const selectRemoteIcon = async (assetUrl: string) => {
-    const cachedBlob = memoryBlobCache.get(assetUrl);
-    setPreviewImageUrl(cachedBlob || assetUrl);
+    const selection = ++selectionVersion.current;
+    setStatusMessage(null);
+    setRemoteAssetUrl(assetUrl);
+    setSelectedIconPath(null);
+    setPreviewImageUrl(assetUrl);
     setPreviewColorHex(null);
     setShowingFolderCurrentIcon(false);
     setIsPreparingIcon(true);
 
-    if (!cachedBlob) {
-      resolveIconUrl(assetUrl).then((resolved) => {
-        setPreviewImageUrl((prev) => (prev === assetUrl ? resolved : prev));
-      });
-    }
-
     try {
       const localIcoPath = await downloadAndConvertIcon(assetUrl);
+      if (selectionVersion.current !== selection) return;
       setSelectedIconPath(localIcoPath);
       const previewDataUrl = await getIconPreviewDataUrl(localIcoPath).catch(() => null);
-      if (previewDataUrl) {
+      if (previewDataUrl && selectionVersion.current === selection) {
         setPreviewImageUrl(previewDataUrl);
       }
-    } catch (err: unknown) {
+    } catch (error) {
+      if (selectionVersion.current !== selection) return;
+      console.error(error);
+      setRemoteAssetUrl(null);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to prepare icon asset.",
+        text: "Failed to prepare icon asset.",
         type: "error",
       });
     } finally {
-      setIsPreparingIcon(false);
+      if (selectionVersion.current === selection) setIsPreparingIcon(false);
     }
   };
 
   const resetToDefaultIcon = async () => {
+    const selection = ++selectionVersion.current;
+    setIsPreparingIcon(false);
+    setRemoteAssetUrl(null);
     setSelectedIconPath(null);
     setPreviewColorHex(null);
     setShowingFolderCurrentIcon(Boolean(selectedFolder && !currentFolderIcon));
     const defaultPreview = await getDefaultFolderPreview().catch(() => null);
-    if (defaultPreview) {
+    if (defaultPreview && selectionVersion.current === selection) {
       setPreviewImageUrl(defaultPreview);
     }
   };
 
   const selectCustomImagePath = (iconPath: string, previewUrl: string) => {
-    setSelectedIconPath(iconPath);
-    setPreviewImageUrl(previewUrl);
-    setPreviewColorHex(null);
-    setShowingFolderCurrentIcon(false);
+    selectColorPreset(iconPath, previewUrl);
   };
 
   const apply = async () => {
@@ -173,13 +195,15 @@ export function useFolderIcon() {
       setStatusMessage({
         text:
           count > 1
-            ? `Applied custom icon to ${count} folders.`
+            ? "Applied custom icon to {count} folders."
             : "Custom icon applied successfully to folder.",
+        values: { count },
         type: "success",
       });
-    } catch (err: unknown) {
+    } catch (error) {
+      console.error(error);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to apply icon.",
+        text: "Failed to apply icon.",
         type: "error",
       });
     } finally {
@@ -198,26 +222,20 @@ export function useFolderIcon() {
 
     try {
       const count = await restoreIcon(selectedFolder, applyToSubfolders);
-      setSelectedIconPath(null);
-      setPreviewColorHex(null);
       await loadFolderIcon(selectedFolder, true);
-      const defaultPreview = await getDefaultFolderPreview().catch(() => null);
-      if (defaultPreview) {
-        setPreviewImageUrl(defaultPreview);
-        setFolderCurrentPreviewUrl(defaultPreview);
-      }
-      setShowingFolderCurrentIcon(true);
       await refreshUndoState();
       setStatusMessage({
         text:
           count > 1
-            ? `Default icon restored for ${count} folders.`
+            ? "Default icon restored for {count} folders."
             : "Default folder icon restored successfully.",
+        values: { count },
         type: "success",
       });
-    } catch (err: unknown) {
+    } catch (error) {
+      console.error(error);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to restore default icon.",
+        text: "Failed to restore default icon.",
         type: "error",
       });
     } finally {
@@ -232,19 +250,23 @@ export function useFolderIcon() {
     try {
       const entry = await undoLast();
       if (entry) {
-        setSelectedFolder(entry.folder_path);
+        setTargetFolder(entry.folder_path);
         await loadFolderIcon(entry.folder_path, true);
         await refreshUndoState();
 
         const folderName = entry.folder_name || entry.folder_path.split(/[\\/]/).pop() || entry.folder_path;
         setStatusMessage({
-          text: `Reverted icon change for "${folderName}".${entry.recursive ? " (Subfolders included)" : ""}`,
+          text: entry.recursive
+            ? "Reverted icon change for \"{folder}\" and its subfolders."
+            : "Reverted icon change for \"{folder}\".",
+          values: { folder: folderName },
           type: "info",
         });
       }
-    } catch (err: unknown) {
+    } catch (error) {
+      console.error(error);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to undo action.",
+        text: "Failed to undo action.",
         type: "error",
       });
     } finally {
@@ -259,19 +281,23 @@ export function useFolderIcon() {
     try {
       const entry = await redoLast();
       if (entry) {
-        setSelectedFolder(entry.folder_path);
+        setTargetFolder(entry.folder_path);
         await loadFolderIcon(entry.folder_path, true);
         await refreshUndoState();
 
         const folderName = entry.folder_name || entry.folder_path.split(/[\\/]/).pop() || entry.folder_path;
         setStatusMessage({
-          text: `Redid icon change for "${folderName}".${entry.recursive ? " (Subfolders included)" : ""}`,
+          text: entry.recursive
+            ? "Redid icon change for \"{folder}\" and its subfolders."
+            : "Redid icon change for \"{folder}\".",
+          values: { folder: folderName },
           type: "info",
         });
       }
-    } catch (err: unknown) {
+    } catch (error) {
+      console.error(error);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to redo action.",
+        text: "Failed to redo action.",
         type: "error",
       });
     } finally {
@@ -293,14 +319,18 @@ export function useFolderIcon() {
 
         const folderName = entry.folder_name || entry.folder_path.split(/[\\/]/).pop() || entry.folder_path;
         setStatusMessage({
-          text: `Reverted icon change for "${folderName}".${entry.recursive ? " (Subfolders included)" : ""}`,
+          text: entry.recursive
+            ? "Reverted icon change for \"{folder}\" and its subfolders."
+            : "Reverted icon change for \"{folder}\".",
+          values: { folder: folderName },
           type: "info",
         });
         return entry;
       }
-    } catch (err: unknown) {
+    } catch (error) {
+      console.error(error);
       setStatusMessage({
-        text: typeof err === "string" ? err : "Failed to undo action.",
+        text: "Failed to undo action.",
         type: "error",
       });
     } finally {
@@ -315,6 +345,7 @@ export function useFolderIcon() {
     folderCurrentPreviewUrl,
     showingFolderCurrentIcon,
     selectedIconPath,
+    remoteAssetUrl,
     previewColorHex,
     previewImageUrl,
     applyToSubfolders,

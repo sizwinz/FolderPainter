@@ -1,3 +1,4 @@
+import { useLanguage } from "../lib/i18n";
 import React, { useState } from "react";
 import { Upload, Loader2, CheckCircle2 } from "lucide-react";
 import { convertImageToIcon, selectImageDialog } from "../lib/invoke";
@@ -7,6 +8,7 @@ interface CustomIconTabProps {
 }
 
 export const CustomIconTab: React.FC<CustomIconTabProps> = ({ onSelectIcon }) => {
+  const { t } = useLanguage();
   const [isConverting, setIsConverting] = useState(false);
   const [convertedPath, setConvertedPath] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -25,7 +27,7 @@ export const CustomIconTab: React.FC<CustomIconTabProps> = ({ onSelectIcon }) =>
   };
 
   const handleBrowse = async () => {
-    const file = await selectImageDialog();
+    const file = await selectImageDialog(t("Select image"), t("Supported images"));
     if (file) {
       await processFile(file);
     }
@@ -58,10 +60,10 @@ export const CustomIconTab: React.FC<CustomIconTabProps> = ({ onSelectIcon }) =>
     <div className="space-y-4 max-w-xl">
       <div>
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-          Import Custom Image
+          {t("Import Custom Image")}
         </h2>
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Convert any PNG, JPG, BMP, or WebP picture directly into a multi-resolution Windows folder icon.
+          {t("Convert any PNG, JPG, BMP, or WebP picture directly into a multi-resolution Windows folder icon.")}
         </p>
       </div>
 
@@ -85,10 +87,10 @@ export const CustomIconTab: React.FC<CustomIconTabProps> = ({ onSelectIcon }) =>
         </div>
 
         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-          {isConverting ? "Converting image to Windows icon..." : "Drop image here or click to browse"}
+          {isConverting ? t("Converting image to Windows icon...") : t("Drop image here or click to browse")}
         </div>
         <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-          Supports transparent PNG, JPG, BMP, WebP (256x256 recommended)
+          {t("Supports transparent PNG, JPG, BMP, WebP (256x256 recommended)")}
         </p>
       </div>
 
@@ -99,7 +101,7 @@ export const CustomIconTab: React.FC<CustomIconTabProps> = ({ onSelectIcon }) =>
             <span className="truncate font-medium">{convertedPath}</span>
           </div>
           <span className="shrink-0 font-semibold text-[10px] uppercase tracking-wider bg-emerald-200/60 dark:bg-emerald-800/40 px-2 py-0.5 rounded">
-            Selected
+            {t("Selected")}
           </span>
         </div>
       )}

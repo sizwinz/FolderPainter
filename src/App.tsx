@@ -32,9 +32,11 @@ import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
 import { repairIconCache, selectFolderDialog } from "./lib/invoke";
+import { useLanguage } from "./lib/i18n";
 import type { MainTabType } from "./lib/types";
 
 export default function App() {
+  const { language, setLanguage, t } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const updater = useUpdater();
   const [currentTab, setCurrentTab] = useState<MainTabType>("library");
@@ -46,15 +48,6 @@ export default function App() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
-
-  // Disable default browser right-click context menu
-  useEffect(() => {
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener("contextmenu", handleContextMenu);
-    return () => window.removeEventListener("contextmenu", handleContextMenu);
-  }, []);
 
   // Silent auto-check for updates on application launch
   useEffect(() => {
@@ -70,6 +63,7 @@ export default function App() {
     folderCurrentPreviewUrl,
     showingFolderCurrentIcon,
     selectedIconPath,
+    remoteAssetUrl,
     previewColorHex,
     previewImageUrl,
     applyToSubfolders,
@@ -95,14 +89,15 @@ export default function App() {
   const handleRepairIcons = async () => {
     setIsRepairing(true);
     try {
-      const msg = await repairIconCache();
+      await repairIconCache();
       showStatus({
-        text: msg || "Windows icon cache rebuilt successfully.",
+        text: "Windows icon cache rebuilt successfully.",
         type: "success",
       });
     } catch (err: unknown) {
+      console.error(err);
       showStatus({
-        text: typeof err === "string" ? err : "Failed to repair icon cache.",
+        text: "Failed to repair icon cache.",
         type: "error",
       });
     } finally {
@@ -111,7 +106,7 @@ export default function App() {
   };
 
   const handleBrowseFolder = async () => {
-    const path = await selectFolderDialog();
+    const path = await selectFolderDialog(t("Select Folder to Customize"));
     if (path) {
       selectFolder(path);
     }
@@ -153,14 +148,16 @@ export default function App() {
   const canRestore = Boolean(selectedFolder && !isApplying);
 
   const formatTimestamp = (timestamp?: number) => {
-    if (!timestamp) return "Recent";
+    if (!timestamp) return t("Recent");
     const date = new Date(timestamp * 1000);
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
   };
 
   return (
     <div
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest("input, textarea, [contenteditable=true]")) event.preventDefault();
+      }}
       className="flex h-screen w-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 antialiased overflow-hidden select-none"
     >
       {/* Left Workspace Panel */}
@@ -173,25 +170,34 @@ export default function App() {
               alt="FolderPainter"
               className="w-8 h-8 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.30)] dark:drop-shadow-[0_4px_12px_rgba(0,0,0,0.60)] select-none transition-transform hover:scale-105"
             />
-            <div>
+            <div className="min-w-0 flex-1">
               <h1 className="font-bold text-sm tracking-tight text-zinc-900 dark:text-zinc-100 leading-tight">
                 FolderPainter
               </h1>
               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-medium">
-                Windows Icon Studio
+                {t("Icon Studio")}
               </p>
             </div>
+            <select
+              value={language}
+              aria-label={t("Language")}
+              onChange={(event) => setLanguage(event.target.value === "zh-CN" ? "zh-CN" : "en")}
+              className="max-w-24 rounded-md border border-zinc-300 bg-white px-1.5 py-1 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              <option value="en" lang="en">English</option>
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+            </select>
           </div>
 
           {/* Big Folder Preview Box */}
           <div className="w-full h-34 lg:h-40 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col items-center justify-center p-2.5 shadow-xs relative overflow-hidden">
             {isPreparingIcon && (
               <div
-                title="Converting icon..."
+                title={t("Converting icon...")}
                 className="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50/80 dark:bg-blue-950/80 border border-blue-200/60 dark:border-blue-900/60 text-blue-600 dark:text-blue-400 text-[10px] font-medium z-10"
               >
                 <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Preparing...</span>
+                <span>{t("Preparing...")}</span>
               </div>
             )}
 
@@ -199,7 +205,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={resetToDefaultIcon}
-                title="Reset preview to default Windows folder"
+                title={t("Reset preview to default Windows folder")}
                 className="absolute top-2 right-2 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors z-10"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -209,7 +215,7 @@ export default function App() {
             {previewImageUrl ? (
               <CachedIconImage
                 src={previewImageUrl}
-                alt="Selected folder preview"
+                alt={t("Selected folder preview")}
                 className="w-20 h-20 lg:w-24 lg:h-24 object-contain drop-shadow-md transition-transform hover:scale-105"
               />
             ) : previewColorHex ? (
@@ -227,20 +233,20 @@ export default function App() {
               {showingFolderCurrentIcon ? (
                 currentFolderIcon ? (
                   <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-900">
-                    Active Custom Icon
+                    {t("Active Custom Icon")}
                   </span>
                 ) : (
                   <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
-                    Active: Standard Folder
+                    {t("Active: Standard Folder")}
                   </span>
                 )
               ) : hasStagedSelection ? (
                 <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-900">
-                  New Icon Ready to Apply
+                  {t("New Icon Ready to Apply")}
                 </span>
               ) : (
                 <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
-                  Default Windows Folder
+                  {t("Default Windows Folder")}
                 </span>
               )}
             </div>
@@ -258,7 +264,7 @@ export default function App() {
             }`}
           >
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">
-              {selectedFolder ? "Target Folder" : "Choose folder or drop here"}
+              {selectedFolder ? t("Target Folder") : t("Choose folder or drop here")}
             </div>
 
             {selectedFolder ? (
@@ -268,7 +274,7 @@ export default function App() {
                   {folderCurrentPreviewUrl ? (
                     <img
                       src={folderCurrentPreviewUrl}
-                      alt="Folder icon"
+                      alt={t("Folder icon")}
                       className="w-full h-full object-contain"
                     />
                   ) : (
@@ -293,7 +299,7 @@ export default function App() {
 
                 <button
                   onClick={() => selectFolder("")}
-                  title="Deselect folder"
+                  title={t("Deselect folder")}
                   className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -306,7 +312,7 @@ export default function App() {
               className="mt-2 w-full py-1.5 px-3 text-xs font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 rounded-lg transition-opacity flex items-center justify-center gap-1.5 shadow-xs"
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              <span>{selectedFolder ? "Change Folder" : "+ Add Folder"}</span>
+              <span>{selectedFolder ? t("Change Folder") : t("+ Add Folder")}</span>
             </button>
 
             {/* Apply to subfolders toggle */}
@@ -318,7 +324,7 @@ export default function App() {
                   onChange={(e) => setApplyToSubfolders(e.target.checked)}
                   className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-700 text-blue-600 focus:ring-blue-500 focus:ring-offset-0 cursor-pointer"
                 />
-                <span>Apply to all subfolders</span>
+                <span>{t("Apply to all subfolders")}</span>
               </label>
             </div>
           </div>
@@ -335,16 +341,17 @@ export default function App() {
               ) : (
                 <Check className="w-4 h-4 stroke-[3]" />
               )}
-              <span>Apply to Folder</span>
+              <span>{t("Apply to Folder")}</span>
             </button>
 
             <button
               onClick={restore}
+              aria-label={t("Restore Default Icon")}
               disabled={!canRestore}
               className="w-full py-2 px-3 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
             >
               <WindowsFolderIcon className="w-4 h-4 shrink-0" />
-              <span>Restore Default Icon</span>
+              <span>{t("Restore Default Icon")}</span>
             </button>
           </div>
 
@@ -353,26 +360,26 @@ export default function App() {
             <button
               onClick={undo}
               disabled={!undoInfo.can_undo || isApplying}
-              title="Undo last icon change"
+              title={t("Undo last icon change")}
               className="flex-1 py-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
             >
               <Undo className="w-3.5 h-3.5" />
-              <span>Undo ({undoInfo.undo_count})</span>
+              <span>{t("Undo ({count})", { count: undoInfo.undo_count })}</span>
             </button>
 
             <button
               onClick={redo}
               disabled={!undoInfo.can_redo || isApplying}
-              title="Redo change"
+              title={t("Redo change")}
               className="flex-1 py-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
             >
               <Redo className="w-3.5 h-3.5" />
-              <span>Redo</span>
+              <span>{t("Redo")}</span>
             </button>
 
             <button
               onClick={() => setShowHistoryModal(true)}
-              title="View recent update history"
+              title={t("View recent update history")}
               className="p-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 rounded-lg transition-colors flex items-center justify-center"
             >
               <History className="w-3.5 h-3.5" />
@@ -383,9 +390,9 @@ export default function App() {
           {undoInfo.last_undo && (
             <div className="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xs">
               <div className="flex items-center justify-between text-[10px] text-zinc-400 dark:text-zinc-500 font-medium mb-1.5">
-                <span className="uppercase tracking-wider">Last Update</span>
+                <span className="uppercase tracking-wider">{t("Last Update")}</span>
                 <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">
-                  {undoInfo.last_undo.action_type === "restore" ? "Restored" : "Applied"}
+                  {undoInfo.last_undo.action_type === "restore" ? t("Restored") : t("Applied")}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -395,7 +402,7 @@ export default function App() {
                   ) : undoInfo.last_undo.preview_data_url ? (
                     <img
                       src={undoInfo.last_undo.preview_data_url}
-                      alt="Last updated icon"
+                      alt={t("Last updated icon")}
                       className="w-full h-full object-contain"
                     />
                   ) : (
@@ -411,7 +418,7 @@ export default function App() {
                       undoInfo.last_undo.folder_path.split(/[\\/]/).filter(Boolean).pop()}
                   </p>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {undoInfo.last_undo.recursive ? "Subfolders updated" : "Folder only"}
+                    {undoInfo.last_undo.recursive ? t("Subfolders updated") : t("Folder only")}
                   </p>
                 </div>
               </div>
@@ -440,15 +447,17 @@ export default function App() {
               <Info className="w-4 h-4 shrink-0 text-blue-600 mt-0.5" />
             )}
             <div className="flex-1 min-w-0">
-              <p className="leading-tight">{statusMessage.text}</p>
+              <p className="leading-tight" role={statusMessage.type === "error" ? "alert" : "status"}>
+                {t(statusMessage.text, statusMessage.values)}
+              </p>
             </div>
-            <button onClick={clearStatus} className="text-zinc-400 hover:text-zinc-600">
+            <button onClick={clearStatus} aria-label={t("Dismiss")} className="text-zinc-400 hover:text-zinc-600">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         ) : currentFolderIcon ? (
           <div className="mt-2 p-2 rounded-lg bg-zinc-100 dark:bg-zinc-800/80 text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-            Active: <span className="font-mono text-zinc-700 dark:text-zinc-300">{currentFolderIcon}</span>
+            {t("Active:")} <span className="font-mono text-zinc-700 dark:text-zinc-300">{currentFolderIcon}</span>
           </div>
         ) : null}
       </aside>
@@ -461,6 +470,8 @@ export default function App() {
           <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl border border-zinc-200/80 dark:border-zinc-800 overflow-x-auto no-scrollbar shrink min-w-0">
             <button
               onClick={() => setCurrentTab("library")}
+              aria-label={t("Icon Library")}
+              aria-pressed={currentTab === "library"}
               className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                 currentTab === "library"
                   ? "bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-xs"
@@ -468,12 +479,14 @@ export default function App() {
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Icon Library</span>
-              <span className="md:hidden">Icons</span>
+              <span className="hidden md:inline">{t("Icon Library")}</span>
+              <span className="md:hidden">{t("Icons")}</span>
             </button>
 
             <button
               onClick={() => setCurrentTab("presets")}
+              aria-label={t("Color & HSL")}
+              aria-pressed={currentTab === "presets"}
               className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                 currentTab === "presets"
                   ? "bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-xs"
@@ -481,12 +494,14 @@ export default function App() {
               }`}
             >
               <Palette className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Color &amp; HSL</span>
-              <span className="md:hidden">Colors</span>
+              <span className="hidden md:inline">{t("Color & HSL")}</span>
+              <span className="md:hidden">{t("Colors")}</span>
             </button>
 
             <button
               onClick={() => setCurrentTab("designer")}
+              aria-label={t("Icon Designer")}
+              aria-pressed={currentTab === "designer"}
               className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                 currentTab === "designer"
                   ? "bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-xs"
@@ -494,12 +509,14 @@ export default function App() {
               }`}
             >
               <Wand2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Icon Designer</span>
-              <span className="md:hidden">Designer</span>
+              <span className="hidden md:inline">{t("Icon Designer")}</span>
+              <span className="md:hidden">{t("Designer")}</span>
             </button>
 
             <button
               onClick={() => setCurrentTab("import_image")}
+              aria-label={t("Import Image")}
+              aria-pressed={currentTab === "import_image"}
               className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
                 currentTab === "import_image"
                   ? "bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-xs"
@@ -507,8 +524,8 @@ export default function App() {
               }`}
             >
               <Image className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Import Image</span>
-              <span className="md:hidden">Import</span>
+              <span className="hidden md:inline">{t("Import Image")}</span>
+              <span className="md:hidden">{t("Import")}</span>
             </button>
           </div>
 
@@ -518,18 +535,18 @@ export default function App() {
             <button
               onClick={handleRepairIcons}
               disabled={isRepairing}
-              title="Rebuild Windows icon cache and refresh shell"
+              title={t("Rebuild Windows icon cache and refresh shell")}
               className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
             >
               {isRepairing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden sm:inline">Repairing...</span>
+                  <span className="hidden sm:inline">{t("Repairing...")}</span>
                 </>
               ) : (
                 <>
                   <Wrench className="w-3.5 h-3.5 text-zinc-500" />
-                  <span className="hidden sm:inline">Repair Icons</span>
+                  <span className="hidden sm:inline">{t("Repair Icons")}</span>
                 </>
               )}
             </button>
@@ -537,18 +554,18 @@ export default function App() {
             <button
               onClick={() => updater.checkForUpdates(true)}
               disabled={updater.status.state === "checking" || updater.status.state === "downloading"}
-              title="Check for application updates"
+              title={t("Check for application updates")}
               className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
             >
               {updater.status.state === "checking" ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden sm:inline">Checking...</span>
+                  <span className="hidden sm:inline">{t("Checking...")}</span>
                 </>
               ) : (
                 <>
                   <ArrowDownCircle className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Updates</span>
+                  <span className="hidden sm:inline">{t("Updates")}</span>
                 </>
               )}
             </button>
@@ -557,7 +574,7 @@ export default function App() {
             <button
               onClick={toggleTheme}
               className="p-1.5 sm:p-2 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800"
-              title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              title={t(theme === "dark" ? "Switch to light theme" : "Switch to dark theme")}
             >
               {theme === "dark" ? (
                 <Sun className="w-4 h-4 text-amber-400" />
@@ -575,10 +592,10 @@ export default function App() {
               <Download className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <div>
                 <p className="text-xs font-semibold text-blue-900 dark:text-blue-200">
-                  FolderPainter v{updater.status.version} is ready
+                  {t("FolderPainter v{version} is ready", { version: updater.status.version ?? "" })}
                 </p>
                 <p className="text-[11px] text-blue-700 dark:text-blue-300">
-                  {updater.status.body || "New features and enhancements are ready. Update now and restart?"}
+                  {updater.status.body || t("New features and enhancements are ready. Update now and restart?")}
                 </p>
               </div>
             </div>
@@ -587,13 +604,13 @@ export default function App() {
                 onClick={updater.downloadAndInstallUpdate}
                 className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors shadow-xs"
               >
-                Update & Restart
+                {t("Update & Restart")}
               </button>
               <button
                 onClick={updater.dismiss}
                 className="px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-zinc-800 rounded-lg transition-colors"
               >
-                Later
+                {t("Later")}
               </button>
             </div>
           </div>
@@ -604,7 +621,7 @@ export default function App() {
             <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
             <div className="flex-1 min-w-0">
               <div className="flex justify-between text-xs font-medium text-blue-900 dark:text-blue-200 mb-1">
-                <span>Downloading update... The app will restart automatically once finished.</span>
+                <span>{t("Downloading update... The app will restart automatically once finished.")}</span>
                 {updater.status.total ? (
                   <span>
                     {Math.round(((updater.status.downloaded ?? 0) / updater.status.total) * 100)}%
@@ -629,7 +646,7 @@ export default function App() {
           <div className="mx-5 mt-3 p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-300">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>FolderPainter is up to date.</span>
+              <span>{t("FolderPainter is up to date.")}</span>
             </div>
             <button onClick={updater.dismiss} className="text-emerald-600 hover:text-emerald-800">
               <X className="w-3.5 h-3.5" />
@@ -641,7 +658,7 @@ export default function App() {
           <div className="mx-5 mt-3 p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl flex items-center justify-between text-xs text-rose-800 dark:text-rose-300">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>Update check: {updater.status.error || "Unable to reach release server"}</span>
+              <span title={updater.status.error}>{t("Update check failed.")}</span>
             </div>
             <button onClick={updater.dismiss} className="text-rose-600 hover:text-rose-800">
               <X className="w-3.5 h-3.5" />
@@ -653,7 +670,7 @@ export default function App() {
         <section className="flex-1 overflow-hidden p-5">
           {currentTab === "library" && (
             <IconLibraryTab
-              selectedImageUrl={previewImageUrl}
+              selectedImageUrl={remoteAssetUrl}
               onSelectIcon={selectRemoteIcon}
             />
           )}
@@ -674,13 +691,9 @@ export default function App() {
             </div>
           )}
 
-          {currentTab === "designer" && (
-            <IconDesignerTab
-              onSelectDesignedIcon={(iconPath, previewUrl) => {
-                selectCustomImagePath(iconPath, previewUrl);
-              }}
-            />
-          )}
+          <div hidden={currentTab !== "designer"} className="h-full">
+            <IconDesignerTab onSelectDesignedIcon={selectCustomImagePath} />
+          </div>
 
           {currentTab === "import_image" && (
             <div className="overflow-y-auto h-full pr-2">
@@ -697,10 +710,10 @@ export default function App() {
             <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                  Recent Icon Updates
+                  {t("Recent Icon Updates")}
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Visual history of folder customization changes.
+                  {t("Visual history of folder customization changes.")}
                 </p>
               </div>
               <button
@@ -727,7 +740,7 @@ export default function App() {
                         ) : entry.preview_data_url ? (
                           <img
                             src={entry.preview_data_url}
-                            alt="Entry icon"
+                            alt={t("Entry icon")}
                             className="w-full h-full object-contain"
                           />
                         ) : (
@@ -748,7 +761,7 @@ export default function App() {
                                 : "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300"
                             }`}
                           >
-                            {entry.action_type === "restore" ? "Restored" : "Applied"}
+                            {entry.action_type === "restore" ? t("Restored") : t("Applied")}
                           </span>
                         </div>
                         <p
@@ -772,11 +785,11 @@ export default function App() {
                             }
                           }}
                           disabled={isApplying}
-                          title={`Undo icon change for ${entry.folder_name || "this folder"}`}
+                          title={t("Undo icon change for {folder}", { folder: entry.folder_name || t("this folder") })}
                           className="px-2.5 py-1 text-[11px] font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 rounded-lg hover:opacity-90 disabled:opacity-40 transition-opacity flex items-center gap-1 shadow-2xs cursor-pointer"
                         >
                           <Undo className="w-3 h-3" />
-                          <span>Undo</span>
+                          <span>{t("Undo")}</span>
                         </button>
                       </div>
                     </div>
@@ -784,9 +797,9 @@ export default function App() {
               ) : (
                 <div className="text-center py-8 text-zinc-400 dark:text-zinc-500">
                   <History className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                  <p className="text-xs font-medium">No icon updates recorded yet</p>
+                  <p className="text-xs font-medium">{t("No icon updates recorded yet")}</p>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
-                    Changes you apply will appear in this history list.
+                    {t("Changes you apply will appear in this history list.")}
                   </p>
                 </div>
               )}
@@ -797,7 +810,7 @@ export default function App() {
                 onClick={() => setShowHistoryModal(false)}
                 className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-colors"
               >
-                Close
+                {t("Close")}
               </button>
             </div>
           </div>

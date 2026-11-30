@@ -1,3 +1,4 @@
+import { useLanguage } from "../lib/i18n";
 import React, { useEffect, useState } from "react";
 import { Loader2, RotateCcw, Sparkles } from "lucide-react";
 import { generateColorIcon } from "../lib/invoke";
@@ -29,6 +30,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
   onSelectIcon,
   syncedHsl,
 }) => {
+  const { t } = useLanguage();
   const [hue, setHue] = useState(DEFAULT_HUE);
   const [saturation, setSaturation] = useState(DEFAULT_SAT);
   const [lightness, setLightness] = useState(DEFAULT_LIT);
@@ -73,20 +75,20 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Custom HSL Color Engine
+            {t("Custom HSL Color Engine")}
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Tune hue, saturation, and lightness to create any custom folder shade.
+            {t("Tune hue, saturation, and lightness to create any custom folder shade.")}
           </p>
         </div>
         <button
           type="button"
           onClick={handleReset}
-          title="Reset HSL sliders to default Windows folder"
+          title={t("Reset HSL sliders to default Windows folder")}
           className="px-2.5 py-1 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg flex items-center gap-1 transition-colors"
         >
           <RotateCcw className="w-3 h-3" />
-          <span>Reset</span>
+          <span>{t("Reset")}</span>
         </button>
       </div>
 
@@ -113,7 +115,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-600 dark:text-zinc-400">
-                Hue
+                {t("Hue")}
               </span>
               <span className="font-mono text-zinc-500">{hue}°</span>
             </div>
@@ -135,7 +137,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-600 dark:text-zinc-400">
-                Saturation
+                {t("Saturation")}
               </span>
               <span className="font-mono text-zinc-500">{saturation}%</span>
             </div>
@@ -153,7 +155,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-zinc-600 dark:text-zinc-400">
-                Lightness
+                {t("Lightness")}
               </span>
               <span className="font-mono text-zinc-500">{lightness}%</span>
             </div>
@@ -177,12 +179,12 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
         {isGenerating ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Generating Icon...</span>
+            <span>{t("Generating Icon...")}</span>
           </>
         ) : (
           <>
             <Sparkles className="w-4 h-4" />
-            <span>Generate & Select Custom Icon</span>
+            <span>{t("Generate & Select Custom Icon")}</span>
           </>
         )}
       </button>

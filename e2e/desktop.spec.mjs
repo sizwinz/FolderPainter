@@ -1,0 +1,375 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { chromium, expect, test as base } from "@playwright/test";
+import axe from "axe-core";
+
+const EXE = path.resolve(process.env.FOLDERPAINTER_BIN ?? "src-tauri/target/debug/folderpainter.exe");
+const LOCALHOST = "127.0.0.1";
+
+async function listen(server) {
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, LOCALHOST, resolve));
+  return server.address().port;
+}
+
+async function startApp(root, extraEnv = {}) {
+  const portReservation = net.createServer();
+  const port = await listen(portReservation);
+  await new Promise((resolve) => portReservation.close(resolve));
+  const child = spawn(EXE, [], {
+    windowsHide: true,
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: path.join(root, "profile"),
+      FOLDERPAINTER_E2E_PORT: String(port),
+      FOLDERPAINTER_DEV_DATA_DIR: path.join(root, "data"),
+      ...extraEnv,
+    },
+  });
+  let errors = "";
+  let spawnFailed = false;
+  child.on("error", (error) => { spawnFailed = true; errors += error.message; });
+  child.stderr.on("data", (data) => { errors += data.toString(); });
+  const stopped = new Promise((resolve) => child.once("close", resolve));
+  let browser;
+  const close = async () => {
+    await browser?.close();
+    child.kill();
+    await stopped;
+  };
+  try {
+    const url = "http://" + LOCALHOST + ":" + port;
+    await expect.poll(async () => {
+      if (child.exitCode !== null || spawnFailed) throw new Error("FolderPainter failed to start: " + errors);
+      return fetch(url + "/json/version").then((response) => response.ok).catch(() => false);
+    }, { message: "WebView2 should expose the local test port", timeout: 15_000 }).toBe(true);
+    browser = await chromium.connectOverCDP(url);
+    const context = browser.contexts()[0];
+    await expect.poll(() => context.pages().length).toBeGreaterThan(0);
+    const page = context.pages()[0];
+    await page.waitForLoadState("domcontentloaded");
+    return { page, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+const test = base.extend({
+  scratch: async ({}, use) => {
+    const prefix = path.resolve(tmpdir()) + path.sep + "folderpainter-e2e-";
+    const root = await mkdtemp(prefix);
+    try {
+      await use(root);
+    } finally {
+      if (path.resolve(root).startsWith(prefix)) {
+        await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      }
+    }
+  },
+});
+
+async function setEnglish(page) {
+  await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("en");
+}
+
+async function openStickerStudio(page) {
+  await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
+  await page.getByRole("button", { name: "Stickers & emoji" }).click();
+}
+
+async function dropTestFolder(page, directory) {
+  const picker = page.getByText("Choose folder or drop here", { exact: true });
+  await picker.evaluate((label, folder) => {
+    const file = new File([], "target");
+    Object.defineProperty(file, "path", { value: folder });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    label.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
+  }, directory);
+  await expect(page.getByText("Target Folder", { exact: true })).toBeVisible();
+}
+
+function canvasPng(page) {
+  return page.getByRole("img", { name: "Design preview" }).evaluate((canvas) => canvas.toDataURL());
+}
+
+async function cachePage(root, catalog, offset, limit, key, total, items) {
+  const dir = path.join(root, "data", "cache");
+  await mkdir(dir, { recursive: true });
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(key)) hash = BigInt.asUintN(64, hash * 0x100000001b3n) ^ BigInt(byte);
+  const file = catalog + "_o" + offset + "_l" + limit + "_q" + hash.toString(16) + ".json";
+  await writeFile(path.join(dir, file), JSON.stringify({ offset, limit, total, items }));
+}
+
+function catalogEntry(id, name, collectionId) {
+  return { id, name, collectionId, assets: [{ size: 128, url: "https://static.folderico.com/emojis/v1/grinning/128.png" }] };
+}
+
+test("edits keyboard text and emoji, then writes the exact preview to a Windows folder", async ({ scratch }, info) => {
+  const target = path.join(scratch, "target");
+  await mkdir(target);
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await openStickerStudio(page);
+    const input = page.getByRole("textbox", { name: "Text & emoji" });
+    await input.pressSequentially("Plan ");
+    await page.keyboard.insertText("项目 👩‍💻");
+    await expect(input).toHaveValue("Plan 项目 👩‍💻");
+
+    const font = page.getByRole("combobox", { name: "Font", exact: true });
+    await expect(font.locator("option").filter({ hasText: /^Arial$/ })).toHaveCount(1);
+    await expect(font.locator("option").count()).resolves.toBeGreaterThan(5);
+    const plain = await canvasPng(page);
+    await font.selectOption("Arial");
+    await page.getByRole("button", { name: "Bold", exact: true }).click();
+    await page.getByRole("button", { name: "Italic", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Bold" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Italic" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByLabel("Text color", { exact: true }).fill("#2046d6");
+    const styled = await canvasPng(page);
+    expect(styled).not.toBe(plain);
+
+    const rect = await page.getByTestId("layer-move").boundingBox();
+    expect(rect).toBeTruthy();
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + rect.width / 2 + 22, rect.y + rect.height / 2 - 16, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.getByLabel("Position X")).not.toHaveValue("0");
+    await page.getByRole("slider", { name: /^Size/ }).focus();
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("slider", { name: /^Opacity/ }).press("ArrowLeft");
+    const designed = await canvasPng(page);
+    expect(designed).not.toBe(styled);
+
+    await page.getByRole("button", { name: "Stage design" }).click();
+    await expect(page.getByText("New Icon Ready to Apply")).toBeVisible();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", designed);
+    await dropTestFolder(page, target);
+    await page.screenshot({ path: info.outputPath("desktop-staged.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "Apply to Folder" }).click();
+    await expect(page.getByText("Custom icon applied successfully to folder.")).toBeVisible();
+
+    const ini = await readFile(path.join(target, "desktop.ini"), "utf8");
+    const icon = ini.match(/IconResource=(.+),0/)?.[1];
+    expect(icon).toBeTruthy();
+    const ico = await readFile(icon);
+    expect(ico.readUInt16LE(2)).toBe(1);
+    const count = ico.readUInt16LE(4);
+    expect(count).toBeGreaterThan(1);
+    const sizes = new Set();
+    let png;
+    for (let index = 0; index < count; index++) {
+      const entry = 6 + index * 16;
+      sizes.add(ico[entry] || 256);
+      if (ico[entry] === 0) {
+        const offset = ico.readUInt32LE(entry + 12);
+        png = ico.subarray(offset, offset + ico.readUInt32LE(entry + 8)).toString("base64");
+      }
+    }
+    expect([...sizes]).toEqual(expect.arrayContaining([16, 32, 48, 256]));
+    expect(png).toBeTruthy();
+    const pixelsMatch = await page.getByRole("img", { name: "Design preview" }).evaluate(async (canvas, data) => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + data;
+      await image.decode();
+      const other = document.createElement("canvas");
+      other.width = other.height = 256;
+      const context = other.getContext("2d");
+      context.drawImage(image, 0, 0);
+      const expected = canvas.getContext("2d").getImageData(0, 0, 256, 256).data;
+      return context.getImageData(0, 0, 256, 256).data.every((value, index) => value === expected[index]);
+    }, png);
+    expect(pixelsMatch).toBe(true);
+
+    await page.getByRole("button", { name: "Restore Default Icon" }).click();
+    await expect(page.getByText("Default folder icon restored successfully.")).toBeVisible();
+    const restored = await readFile(path.join(target, "desktop.ini"), "utf8").catch(() => "");
+    expect(restored).not.toContain("IconResource");
+  } finally {
+    await app.close();
+  }
+});
+
+test("offline Emoji search and category filters support Chinese and keep keyboard focus", async ({ scratch }, info) => {
+  let app = await startApp(scratch);
+  try {
+    let { page } = app;
+    const language = await page.evaluate(() => /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en");
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("zh-CN");
+    await app.close();
+    app = await startApp(scratch);
+    ({ page } = app);
+    await expect(page.getByRole("combobox", { name: "语言" })).toHaveValue("zh-CN");
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+    await page.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (route) => route.abort());
+    await page.getByRole("button", { name: "图标设计", exact: true }).click();
+    await page.getByRole("button", { name: "贴纸与 Emoji" }).click();
+    const search = page.getByRole("searchbox", { name: "搜索 Emoji" });
+    await search.fill("猫");
+    const results = page.getByLabel("贴纸结果");
+    const cat = results.getByRole("button", { name: "猫", exact: true });
+    await expect(cat).toBeVisible();
+    const category = page.getByRole("combobox", { name: "贴纸类别" });
+    await category.selectOption({ label: "食物与饮品" });
+    await expect(cat).toHaveCount(0);
+    await expect(page.getByText("没有符合筛选条件的贴纸。")).toBeVisible();
+    await category.selectOption({ label: "动物与自然" });
+    await expect(cat).toBeVisible();
+    const input = page.getByRole("textbox", { name: "文字与 Emoji" });
+    await input.fill("甲乙");
+    await input.press("ArrowLeft");
+    await cat.click();
+    await expect(input).toHaveValue("甲🐈乙");
+    await expect(input).toBeFocused();
+    await expect(page.getByRole("searchbox", { name: "搜索 Emoji" })).toHaveValue("猫");
+
+    await page.setViewportSize({ width: 720, height: 520 });
+    await expect(page.getByRole("img", { name: "设计预览" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "暂存设计" })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("studio-zh-narrow.png"), animations: "disabled" });
+    const audit = await page.evaluate(async (source) => {
+      window.eval(source);
+      return window.axe.run("main", { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+    }, axe.source);
+    expect(audit.violations.map((item) => ({ id: item.id, nodes: item.nodes.map((node) => node.target) }))).toEqual([]);
+
+    await page.setViewportSize({ width: 920, height: 640 });
+    const darkTheme = page.getByRole("button", { name: "切换到深色主题" });
+    if (await darkTheme.isVisible()) await darkTheme.click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.screenshot({ path: info.outputPath("studio-zh-dark.png"), animations: "disabled" });
+
+    await page.getByRole("button", { name: "图标库", exact: true }).click();
+    await page.getByRole("button", { name: "图标设计", exact: true }).click();
+    await expect(input).toHaveValue("甲🐈乙");
+  } finally {
+    await app.close();
+  }
+});
+
+test("catalog requests stalled at the network keep Windows font IPC and navigation responsive", async ({ scratch }, info) => {
+  await cachePage(scratch, "catalog", 0, 100, "", 1, [catalogEntry("home", "Source folder", "test")]);
+  await cachePage(scratch, "catalog", 0, 100, "paper", 1, [catalogEntry("paper", "Paper folder", "test")]);
+  const pending = new Set();
+  let requests = 0;
+  const proxy = net.createServer((socket) => {
+    pending.add(socket);
+    socket.once("close", () => pending.delete(socket));
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      requests++;
+      const timer = setTimeout(() => socket.end("HTTP/1.1 502 Test proxy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), 3500);
+      socket.once("close", () => clearTimeout(timer));
+    });
+  });
+  const port = await listen(proxy);
+  const proxyUrl = "http://" + LOCALHOST + ":" + port;
+  let app;
+  try {
+    app = await startApp(scratch, { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, ALL_PROXY: proxyUrl, NO_PROXY: "127.0.0.1,localhost" });
+    const { page } = app;
+    await setEnglish(page);
+    const search = page.getByRole("searchbox", { name: "Search icons" });
+    await search.pressSequentially("folder");
+    await expect(search).toHaveValue("folder");
+    const before = requests;
+    await search.fill("cat");
+    await expect.poll(() => requests, { timeout: 3000 }).toBeGreaterThan(before);
+    const start = performance.now();
+    const cache = page.getByRole("button", { name: "Cache", exact: true });
+    await cache.click();
+    await expect(page.getByRole("dialog", { name: "Clear icon cache?" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(cache).toBeFocused();
+    await openStickerStudio(page);
+    const font = page.getByRole("combobox", { name: "Font", exact: true });
+    await expect(font.locator("option").filter({ hasText: /^Arial$/ })).toHaveCount(1, { timeout: 2000 });
+    const duration = Math.round(performance.now() - start);
+    expect(duration).toBeLessThan(2200);
+    await info.attach("responsive-window", {
+      body: JSON.stringify({ blockedNetworkMs: 3500, controlsAndFontsMs: duration }),
+      contentType: "application/json",
+    });
+    expect(pending.size).toBeGreaterThan(0);
+    await page.getByRole("textbox", { name: "Text & emoji" }).pressSequentially("responsive");
+    await expect(page.getByRole("textbox", { name: "Text & emoji" })).toHaveValue("responsive");
+
+    await page.getByRole("button", { name: "Icon Library", exact: true }).click();
+    const previousRequests = requests;
+    await search.fill("slow");
+    await expect.poll(() => requests).toBeGreaterThan(previousRequests);
+    await search.fill("paper");
+    await expect(page.getByRole("button", { name: "Paper folder" })).toBeVisible({ timeout: 1500 });
+    await expect.poll(() => pending.size).toBe(0);
+    await expect(page.getByRole("button", { name: "Paper folder" })).toBeVisible();
+    await expect(page.getByText("Could not load online icons.")).toHaveCount(0);
+  } finally {
+    await app?.close();
+    for (const socket of pending) socket.destroy();
+    await new Promise((resolve) => proxy.close(resolve));
+  }
+});
+
+test("online sticker filters read real collection IDs across catalog pages", async ({ scratch }) => {
+  await cachePage(scratch, "stickers", 0, 500, ":", 4, [
+    catalogEntry("grin", "Happy face", "smileys-emotion"),
+    catalogEntry("wink", "Winking face", "smileys-emotion"),
+  ]);
+  await cachePage(scratch, "stickers", 2, 2, ":", 4, [
+    catalogEntry("cat", "Cat face", "animals-nature"),
+    catalogEntry("apple", "Green apple", "food-drink"),
+  ]);
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await openStickerStudio(page);
+    await page.getByRole("button", { name: "Online stickers" }).click();
+    const category = page.getByRole("combobox", { name: "Sticker category" });
+    await category.selectOption({ label: "Animals & Nature" });
+    const items = page.getByLabel("Sticker results");
+    await expect(items.getByRole("button")).toHaveCount(1);
+    await expect(items.getByRole("button", { name: "Cat face" })).toBeVisible();
+    await category.selectOption({ label: "Food & Drink" });
+    await expect(items.getByRole("button")).toHaveCount(1);
+    await expect(items.getByRole("button", { name: "Green apple" })).toBeVisible();
+    await page.getByRole("searchbox", { name: "Search stickers" }).fill("cat");
+    await expect(page.getByText("No stickers match these filters.")).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test("a badge uses the same position and tint in the canvas and staged preview", async ({ scratch }) => {
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await openStickerStudio(page);
+    const stage = page.getByRole("button", { name: "Stage design" });
+    await expect(stage).toBeEnabled();
+    const base = await canvasPng(page);
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await expect(page.getByLabel("Position Y")).toBeVisible();
+    await expect(stage).toBeEnabled();
+    const untinted = await canvasPng(page);
+    expect(untinted).not.toBe(base);
+    await page.getByLabel("Badge color").fill("#23203f");
+    await expect.poll(() => canvasPng(page)).not.toBe(untinted);
+    await page.getByLabel("Position Y").fill("-14");
+    const canvas = await canvasPng(page);
+    await stage.click();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", canvas);
+  } finally {
+    await app.close();
+  }
+});

@@ -11,7 +11,7 @@ pub struct ConvertedIconResult {
     pub preview_data_url: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, String> {
     let path = Path::new(&image_path);
     if !path.exists() {
@@ -81,7 +81,7 @@ pub fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, 
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
     let path = Path::new(&icon_path);
     if !path.exists() {
@@ -93,9 +93,7 @@ pub fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
 }
 
 pub fn get_custom_icons_dir() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("FolderPainter")
+    let base = super::data_dir().unwrap_or_else(|| std::env::temp_dir().join("FolderPainter"))
         .join("custom_icons");
 
     if !base.exists() {

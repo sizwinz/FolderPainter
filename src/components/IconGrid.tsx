@@ -1,3 +1,4 @@
+import { useLanguage } from "../lib/i18n";
 import React, { useEffect, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { generateColorIcon, listPresetColors } from "../lib/invoke";
@@ -115,6 +116,7 @@ export function WindowsFolderIcon({
   color?: string;
   className?: string;
 }) {
+  const { t } = useLanguage();
   const key = color?.toLowerCase().trim() || "default";
   const hasPreset = key in FOLDER_COLOR_MAP;
   const iconSrc = hasPreset ? FOLDER_COLOR_MAP[key] : defaultFolderPng;
@@ -123,7 +125,7 @@ export function WindowsFolderIcon({
   return (
     <img
       src={iconSrc}
-      alt="Windows Folder"
+      alt={t("Windows Folder")}
       style={filterStyle ? { filter: filterStyle } : undefined}
       className={`${className} object-contain select-none`}
       draggable={false}
@@ -136,6 +138,7 @@ export const IconGrid: React.FC<IconGridProps> = ({
   onSelectIcon,
   onSyncHsl,
 }) => {
+  const { t } = useLanguage();
   const [presets, setPresets] = useState<PresetColor[]>([]);
   const [loadingPreset, setLoadingPreset] = useState<string | null>(null);
 
@@ -168,10 +171,10 @@ export const IconGrid: React.FC<IconGridProps> = ({
     <div className="space-y-4">
       <div>
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-          Color Presets
+          {t("Color Presets")}
         </h2>
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Select a classic Windows folder preset or fine-tune any shade with the HSL sliders below.
+          {t("Select a classic Windows folder preset or fine-tune any shade with the HSL sliders below.")}
         </p>
       </div>
 
@@ -210,7 +213,7 @@ export const IconGrid: React.FC<IconGridProps> = ({
 
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                  {preset.name}
+                  {t(preset.name)}
                 </div>
                 <div className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
                   {preset.hex}

@@ -10,7 +10,7 @@ pub struct FolderIconPreview {
     pub preview_data_url: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_icon(folder_path: String, icon_path: String) -> Result<(), String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() || !folder.is_dir() {
@@ -36,7 +36,7 @@ pub fn apply_icon(folder_path: String, icon_path: String) -> Result<(), String> 
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_icon(folder_path: String) -> Result<(), String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() || !folder.is_dir() {
@@ -64,7 +64,7 @@ pub fn get_current_icon(folder_path: String) -> Result<Option<String>, String> {
         .map_err(|e| format!("Failed to read desktop.ini: {}", e))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_folder_current_icon_preview(folder_path: String) -> Result<FolderIconPreview, String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() {

@@ -223,7 +223,7 @@ pub fn get_default_folder_preview() -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn generate_color_icon(
     hue: f32,
     saturation: f32,
@@ -283,9 +283,7 @@ pub fn generate_color_icon(
 }
 
 pub fn get_icons_cache_dir() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("FolderPainter")
+    let base = super::data_dir().unwrap_or_else(|| std::env::temp_dir().join("FolderPainter"))
         .join("icons");
 
     if !base.exists() {

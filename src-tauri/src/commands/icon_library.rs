@@ -4,6 +4,8 @@ use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionAuthor {
@@ -51,16 +53,24 @@ pub struct CatalogResponse {
 }
 
 pub(crate) fn get_http_agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(
+    static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::new_with_config(
         ureq::config::Config::builder()
-            .timeout_global(Some(std::time::Duration::from_secs(6)))
+            .timeout_global(Some(Duration::from_secs(6)))
             .build(),
-    )
+    ));
+    HTTP.clone()
 }
 
 #[tauri::command]
-pub fn fetch_collections() -> Result<CollectionsResponse, String> {
+pub async fn fetch_collections() -> Result<CollectionsResponse, String> {
+    super::run_blocking(load_collections).await
+}
+
+fn load_collections() -> Result<CollectionsResponse, String> {
     let cache_file = get_cache_dir()?.join("collections_cache.json");
+    if let Some(cached) = read_fresh_json(&cache_file) {
+        return Ok(cached);
+    }
 
     let url = "https://api.folderico.com/v1/icons/windows/win11/collections";
     let body = match get_http_agent().get(url).call() {
@@ -89,8 +99,15 @@ pub fn fetch_collections() -> Result<CollectionsResponse, String> {
 }
 
 #[tauri::command]
-pub fn fetch_sticker_collections() -> Result<CollectionsResponse, String> {
+pub async fn fetch_sticker_collections() -> Result<CollectionsResponse, String> {
+    super::run_blocking(load_sticker_collections).await
+}
+
+fn load_sticker_collections() -> Result<CollectionsResponse, String> {
     let cache_file = get_cache_dir()?.join("sticker_collections_cache.json");
+    if let Some(cached) = read_fresh_json(&cache_file) {
+        return Ok(cached);
+    }
 
     let url = "https://api.folderico.com/v1/stickers/collections";
     let body = match get_http_agent().get(url).call() {
@@ -119,7 +136,16 @@ pub fn fetch_sticker_collections() -> Result<CollectionsResponse, String> {
 }
 
 #[tauri::command]
-pub fn fetch_stickers(
+pub async fn fetch_stickers(
+    offset: u32,
+    limit: u32,
+    query: Option<String>,
+    collection_id: Option<String>,
+) -> Result<CatalogResponse, String> {
+    super::run_blocking(move || load_stickers(offset, limit, query, collection_id)).await
+}
+
+fn load_stickers(
     offset: u32,
     limit: u32,
     query: Option<String>,
@@ -177,7 +203,15 @@ pub fn fetch_stickers(
 }
 
 #[tauri::command]
-pub fn fetch_icons(
+pub async fn fetch_icons(
+    offset: u32,
+    limit: u32,
+    query: Option<String>,
+) -> Result<CatalogResponse, String> {
+    super::run_blocking(move || load_icons(offset, limit, query)).await
+}
+
+fn load_icons(
     offset: u32,
     limit: u32,
     query: Option<String>,
@@ -236,7 +270,11 @@ pub fn fetch_icons(
 }
 
 #[tauri::command]
-pub fn download_and_convert_icon(url: String) -> Result<String, String> {
+pub async fn download_and_convert_icon(url: String) -> Result<String, String> {
+    super::run_blocking(move || download_icon(url)).await
+}
+
+fn download_icon(url: String) -> Result<String, String> {
     let icons_dir = get_library_icons_dir()?;
 
     let url_hash = simple_hash(&url);
@@ -291,9 +329,7 @@ pub fn download_and_convert_icon(url: String) -> Result<String, String> {
 }
 
 fn get_cache_dir() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("FolderPainter")
+    let base = super::data_dir().unwrap_or_else(|| std::env::temp_dir().join("FolderPainter"))
         .join("cache");
     if !base.exists() {
         let _ = fs::create_dir_all(&base);
@@ -301,10 +337,31 @@ fn get_cache_dir() -> Result<PathBuf, String> {
     Ok(base)
 }
 
+fn read_fresh_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let age = std::fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()?;
+    if age >= Duration::from_secs(86_400) {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+#[tauri::command]
+pub async fn load_sticker_image(url: String) -> Result<String, String> {
+    super::run_blocking(move || {
+        if !url.starts_with("https://static.folderico.com/emojis/") {
+            return Err("Invalid online sticker address".into());
+        }
+        let mut response = get_http_agent().get(&url).call().map_err(|error| error.to_string())?;
+        let bytes = response.body_mut().with_config().limit(4 * 1024 * 1024)
+            .read_to_vec().map_err(|error| error.to_string())?;
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        super::color_icons::encode_png_data_url(&image.to_rgba8())
+    }).await
+}
+
 fn get_library_icons_dir() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("FolderPainter")
+    let base = super::data_dir().unwrap_or_else(|| std::env::temp_dir().join("FolderPainter"))
         .join("library_icons");
     if !base.exists() {
         let _ = fs::create_dir_all(&base);
@@ -405,7 +462,7 @@ pub fn load_sticker_catalog_cache(
     serde_json::from_str::<CatalogResponse>(&content).ok()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_icon_cache() -> Result<(), String> {
     let cache_dir = get_cache_dir()?;
     if cache_dir.exists() {
@@ -454,7 +511,7 @@ mod tests {
 
     #[test]
     fn test_fetch_collections_returns_valid_catalog() {
-        let resp = fetch_collections().unwrap();
+        let resp = load_collections().unwrap();
         assert!(resp.total > 0, "Should have collections");
         assert!(
             !resp.collections.is_empty(),
@@ -464,7 +521,7 @@ mod tests {
 
     #[test]
     fn test_fetch_sticker_collections_returns_valid_catalog() {
-        let resp = fetch_sticker_collections().unwrap();
+        let resp = load_sticker_collections().unwrap();
         assert!(resp.total > 0, "Should have sticker collections");
         assert!(
             !resp.collections.is_empty(),

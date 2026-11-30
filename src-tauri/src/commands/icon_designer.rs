@@ -112,6 +112,42 @@ fn is_in_front_flap(px: f32, py: f32) -> bool {
 }
 
 #[tauri::command]
+pub async fn save_designed_icon(png_data_url: String) -> Result<String, String> {
+    super::run_blocking(move || {
+        use image::ImageDecoder;
+        use std::io::Cursor;
+        use std::sync::Mutex;
+
+        static WRITE_DESIGN: Mutex<()> = Mutex::new(());
+        let encoded = png_data_url.strip_prefix("data:image/png;base64,")
+            .filter(|data| data.len() < 500_000)
+            .ok_or("Expected a 256×256 PNG design")?;
+        let bytes = base64_decode(encoded).ok_or("Invalid design data")?;
+        let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .map_err(|error| error.to_string())?;
+        if decoder.dimensions() != (256, 256) {
+            return Err("Expected a 256×256 PNG design".into());
+        }
+        let canvas = image::DynamicImage::from_decoder(decoder)
+            .map_err(|error| error.to_string())?
+            .into_rgba8();
+        let hash = simple_hash(encoded);
+        let output = get_icons_cache_dir()?.join(format!("design_canvas_{hash:x}.ico"));
+        let _lock = WRITE_DESIGN.lock().map_err(|error| error.to_string())?;
+        if !output.is_file() {
+            let ico = encode_multi_res_ico(&canvas).map_err(|error| error.to_string())?;
+            let temporary = output.with_extension(format!("{}.tmp", std::process::id()));
+            fs::write(&temporary, ico).map_err(|error| error.to_string())?;
+            if let Err(error) = fs::rename(&temporary, &output) {
+                let _ = fs::remove_file(&temporary);
+                return Err(error.to_string());
+            }
+        }
+        Ok(output.to_string_lossy().into_owned())
+    }).await
+}
+
+#[tauri::command(async)]
 pub fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIconResult, String> {
     // 1. Base Folder Canvas (256x256): Always use authentic Windows default folder tinted with HSL
     let mut canvas: RgbaImage = tint_windows_folder(options.hue, options.saturation, options.lightness);

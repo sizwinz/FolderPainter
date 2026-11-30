@@ -83,29 +83,5 @@ export interface CatalogResponse {
   items: IconItem[];
 }
 
-export interface DesignedIconResult {
-  icon_path: string;
-  preview_data_url: string;
-}
-
-export interface DesignOptions {
-  hue: number;
-  saturation: number;
-  lightness: number;
-  custom_cover_path?: string | null;
-  custom_cover_data_url?: string | null;
-  cover_fit_mode?: "cover" | "contain" | "custom" | null;
-  cover_scale?: number | null;
-  cover_offset_x?: number | null;
-  cover_offset_y?: number | null;
-  sticker_path?: string | null;
-  sticker_data_url?: string | null;
-  sticker_scale: number;
-  sticker_offset_x: number;
-  sticker_offset_y: number;
-  sticker_opacity: number;
-  sticker_tint_hex?: string | null;
-}
-
 export type MainTabType = "library" | "presets" | "designer" | "import_image";
 export type TabType = MainTabType;

@@ -4,8 +4,6 @@ import type {
   CatalogResponse,
   CollectionsResponse,
   ConvertedIconResult,
-  DesignOptions,
-  DesignedIconResult,
   FolderIconPreview,
   GeneratedIconResult,
   PresetColor,
@@ -13,11 +11,11 @@ import type {
   UndoStateInfo,
 } from "./types";
 
-export async function selectFolderDialog(): Promise<string | null> {
+export async function selectFolderDialog(title = "Select Folder to Customize"): Promise<string | null> {
   const selected = await open({
     directory: true,
     multiple: false,
-    title: "Select Folder to Customize",
+    title,
   });
   if (typeof selected === "string") {
     return selected;
@@ -25,14 +23,17 @@ export async function selectFolderDialog(): Promise<string | null> {
   return null;
 }
 
-export async function selectImageDialog(): Promise<string | null> {
+export async function selectImageDialog(
+  title = "Select Image to Convert into Icon",
+  imageFilter = "Supported Images",
+): Promise<string | null> {
   const selected = await open({
     directory: false,
     multiple: false,
-    title: "Select Image to Convert into Icon",
+    title,
     filters: [
       {
-        name: "Supported Images",
+        name: imageFilter,
         extensions: ["png", "jpg", "jpeg", "bmp", "webp", "ico"],
       },
     ],
@@ -63,12 +64,16 @@ export async function generateColorIcon(
   });
 }
 
-export async function generateDesignedIcon(
-  options: DesignOptions
-): Promise<DesignedIconResult> {
-  return await invoke<DesignedIconResult>("generate_designed_icon", {
-    options,
-  });
+export function saveDesignedIcon(pngDataUrl: string): Promise<string> {
+  return invoke<string>("save_designed_icon", { pngDataUrl });
+}
+
+export function listSystemFonts(): Promise<string[]> {
+  return invoke<string[]>("list_system_fonts");
+}
+
+export function loadStickerImage(url: string): Promise<string> {
+  return invoke<string>("load_sticker_image", { url });
 }
 
 export async function convertImageToIcon(imagePath: string): Promise<ConvertedIconResult> {
@@ -99,22 +104,11 @@ export async function fetchIcons(
   });
 }
 
-export async function fetchStickerCollections(): Promise<CollectionsResponse> {
-  return await invoke<CollectionsResponse>("fetch_sticker_collections");
-}
-
 export async function fetchStickers(
   offset: number,
   limit: number,
-  query?: string,
-  collectionId?: string
 ): Promise<CatalogResponse> {
-  return await invoke<CatalogResponse>("fetch_stickers", {
-    offset,
-    limit,
-    query: query || null,
-    collectionId: collectionId || null,
-  });
+  return await invoke<CatalogResponse>("fetch_stickers", { offset, limit });
 }
 
 export async function downloadAndConvertIcon(url: string): Promise<string> {
