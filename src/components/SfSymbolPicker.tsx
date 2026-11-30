@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useLanguage } from "../lib/i18n";
-import { loadSfSymbolBlock, loadSfSymbolIndex, type SfSymbolIndex } from "../lib/sfSymbols";
+import { loadSfSymbolBlock, loadSfSymbolIndex, type SfSymbolIndex, type SfSymbolSelection } from "../lib/sfSymbols";
 import { StickerCategoryTags } from "./StickerCategoryTags";
 
 const PAGE_SIZE = 72;
@@ -10,7 +10,7 @@ const TILE = "grid aspect-square min-w-0 place-items-center rounded-lg border bo
 
 export function SfSymbolPicker({ selected, onSelect }: {
   selected: string | null;
-  onSelect: (name: string, outline: string) => void;
+  onSelect: (symbol: SfSymbolSelection) => void;
 }) {
   const { t, language } = useLanguage();
   const [index, setIndex] = useState<SfSymbolIndex>();
@@ -112,10 +112,13 @@ export function SfSymbolPicker({ selected, onSelect }: {
           <div className="grid grid-cols-[repeat(auto-fill,minmax(2.25rem,1fr))] gap-1"
             aria-label={t("SF Symbols results")} aria-busy={loadingPaths && !blockFailed}>
             {visible.map(({ id, name }) => {
-              const outline = blocks.get(Math.floor(id / index.blockSize))?.[id % index.blockSize];
+              const block = Math.floor(id / index.blockSize);
+              const offset = id % index.blockSize;
+              const outline = blocks.get(block)?.[offset];
               return (
                 <button key={name} type="button" className={TILE} title={name} aria-label={name}
-                  disabled={!outline} aria-pressed={selected === name} onClick={() => outline && onSelect(name, outline)}>
+                  disabled={!outline} aria-pressed={selected === name}
+                  onClick={() => outline && onSelect({ name, outline, weights: index.hasWeights ? { block, offset } : undefined })}>
                   {outline ? (
                     <svg viewBox="0 0 24 24" fill="currentColor" className="size-6" aria-hidden>
                       <path d={outline} />

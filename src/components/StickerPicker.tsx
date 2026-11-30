@@ -5,6 +5,7 @@ import { BADGES, BADGE_CATEGORIES } from "../lib/designerAssets";
 import { zh } from "../lib/zh";
 import { fetchStickers } from "../lib/invoke";
 import type { IconItem } from "../lib/types";
+import type { SfSymbolSelection } from "../lib/sfSymbols";
 import { CachedIconImage } from "./CachedIconImage";
 import { SfSymbolPicker } from "./SfSymbolPicker";
 import { StickerCategoryTags } from "./StickerCategoryTags";
@@ -81,7 +82,7 @@ export const StickerPicker = memo(function StickerPicker({
   onlineUrl: string | null;
   onEmoji: (value: string) => void;
   onBadge: (id: string) => void;
-  onSfSymbol: (name: string, outline: string) => void;
+  onSfSymbol: (symbol: SfSymbolSelection) => void;
   onOnline: (url: string) => void;
 }) {
   const { t, language } = useLanguage();

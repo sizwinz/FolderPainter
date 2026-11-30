@@ -12,6 +12,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.svgLib.path import parse_path
+from fontTools.ttLib import TTFont
 
 
 BLOCK_SIZE = 192
@@ -75,11 +76,67 @@ def normalized_outline(svg):
     return output.getCommands()
 
 
+def symbol_glyph_names(metadata, names, characters):
+    names = names.read_text(encoding="utf-8-sig").split()
+    characters = [char for char in characters.read_text(encoding="utf-8-sig") if not char.isspace()]
+    if len(names) != len(characters) or len(set(names)) != len(names):
+        raise ValueError("Symbol names and characters must be uniquely paired")
+    glyphs = {name: f"uni{ord(char):X}.large" for name, char in zip(names, characters)}
+    aliases = {}
+    for file in (metadata / "name_aliases.strings", metadata / "legacy_aliases.strings"):
+        if file.is_file():
+            data = file.read_bytes()
+            encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            aliases.update(re.findall(r'"([a-z0-9.]+)"\s*=\s*"([a-z0-9.]+)"', data.decode(encoding)))
+    for alias, canonical in aliases.items():
+        if alias in glyphs:
+            glyphs.setdefault(canonical, glyphs[alias])
+    for alias, canonical in aliases.items():
+        if canonical in glyphs:
+            glyphs.setdefault(alias, glyphs[canonical])
+    return glyphs
+
+
+def weight_glyph_sets(font):
+    locations = {font["name"].getDebugName(instance.subfamilyNameID): instance.coordinates
+                 for instance in font["fvar"].instances}
+    weights = ("Regular", "Thin", "Bold")
+    if not all(weight in locations for weight in weights):
+        raise ValueError("Expected named Regular, Thin, and Bold instances in the SF Symbols font")
+    return [font.getGlyphSet(location=locations[weight]) for weight in weights]
+
+
+def weighted_outlines(glyph_sets, glyph):
+    if not glyph or glyph not in glyph_sets[0]:
+        return None
+    bounds = []
+    for glyph_set in glyph_sets:
+        pen = BoundsPen(glyph_set)
+        glyph_set[glyph].draw(pen)
+        if not pen.bounds:
+            return None
+        bounds.append(pen.bounds)
+
+    # Share one box so weight changes preserve the font's alignment and relative scale.
+    left = min(box[0] for box in bounds)
+    bottom = min(box[1] for box in bounds)
+    right = max(box[2] for box in bounds)
+    top = max(box[3] for box in bounds)
+    scale = 20 / max(right - left, top - bottom)
+    transform = (scale, 0, 0, -scale, 12 - (left + right) * scale / 2, 12 + (bottom + top) * scale / 2)
+    paths = []
+    for glyph_set in glyph_sets:
+        pen = SVGPathPen(glyph_set, precision=3)
+        glyph_set[glyph].draw(TransformPen(pen, transform))
+        paths.append(pen.getCommands())
+    return paths
+
+
 def write_json(directory, filename, value):
     (directory / filename).write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
-def build(contents, archive, output, version):
+def build(contents, archive, output, version, font=None, names=None, characters=None):
     resources = contents / "Resources"
     metadata = resources / "Metadata"
     definitions = plist(metadata / "categories.plist")
@@ -101,6 +158,9 @@ def build(contents, archive, output, version):
 
     records = []
     outlines = []
+    weights = []
+    glyph_names = symbol_glyph_names(metadata, names, characters) if font else {}
+    glyph_sets = weight_glyph_sets(font) if font else None
     used_categories = set()
     with ZipFile(archive) as source:
         files = (PurePosixPath(name) for name in source.namelist())
@@ -119,18 +179,26 @@ def build(contents, archive, output, version):
             keywords.extend(value for key in groups for value in category_rows[key][1:])
             records.append([name, groups, " ".join(dict.fromkeys(value.lower() for value in keywords))])
             try:
-                outlines.append(normalized_outline(source.read(filename)))
+                paths = weighted_outlines(glyph_sets, glyph_names.get(name)) if glyph_sets else None
+                outlines.append(paths[0] if paths else normalized_outline(source.read(filename)))
+                weights.append(paths[1:] if paths else None)
             except (ValueError, KeyError, ET.ParseError) as error:
                 raise ValueError(f"Invalid outline for {name}: {error}") from error
 
     output.mkdir(parents=True, exist_ok=True)
     rows = [row for key, row in category_rows.items() if key in used_categories]
+    weighted_count = sum(path is not None for path in weights)
     for start in range(0, len(outlines), BLOCK_SIZE):
         write_json(output, f"paths-{start // BLOCK_SIZE}.json", outlines[start:start + BLOCK_SIZE])
+        if weighted_count:
+            write_json(output, f"weights-{start // BLOCK_SIZE}.json", weights[start:start + BLOCK_SIZE])
     write_json(output, "index.json", {
         "version": version, "blockSize": BLOCK_SIZE, "categories": rows, "symbols": records,
+        **({"hasWeights": True} if weighted_count else {}),
     })
     print(f"{len(records)} SF Symbols in {len(rows)} categories")
+    if font:
+        print(f"Apple Thin, Regular, and Bold outlines for {weighted_count}/{len(records)} symbols")
 
 
 if __name__ == "__main__":
@@ -139,5 +207,15 @@ if __name__ == "__main__":
     parser.add_argument("--svg-archive", type=Path, required=True, help="ZIP of SF Symbols outline exports")
     parser.add_argument("--version", required=True, help="Version of the source vector outlines")
     parser.add_argument("--output", type=Path, default=Path("public/sf-symbols.local"))
+    parser.add_argument("--weight-font", type=Path, help="Apple variable SF Symbols font with named weight instances")
+    parser.add_argument("--weight-names", type=Path, help="Symbol names copied from SF Symbols")
+    parser.add_argument("--weight-characters", type=Path, help="Matching symbol characters copied from SF Symbols")
     options = parser.parse_args()
-    build(options.contents, options.svg_archive, options.output, options.version)
+    if any((options.weight_font, options.weight_names, options.weight_characters)):
+        if not all((options.weight_font, options.weight_names, options.weight_characters)):
+            parser.error("--weight-font, --weight-names, and --weight-characters must be supplied together")
+        with TTFont(options.weight_font) as font:
+            build(options.contents, options.svg_archive, options.output, options.version,
+                  font, options.weight_names, options.weight_characters)
+    else:
+        build(options.contents, options.svg_archive, options.output, options.version)

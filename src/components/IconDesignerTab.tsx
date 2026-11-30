@@ -7,6 +7,7 @@ import { BADGES, FOLDER_COLORS, folderTexture } from "../lib/designerAssets";
 import { CANVAS_SIZE, FLAP, fittedBox, loadBitmap, paintDesign, type Box, type TextStyle } from "../lib/designerCanvas";
 import { getIconPreviewDataUrl, listSystemFonts, loadStickerImage, saveDesignedIcon, selectImageDialog } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
+import { loadSfSymbolWeights, type SfSymbolSelection, type SfSymbolWeightPaths } from "../lib/sfSymbols";
 import { StickerPicker } from "./StickerPicker";
 
 const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
@@ -16,15 +17,17 @@ const INITIAL_COLOR = { hue: 44, sat: 1, lit: 0.73 };
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
 const DEFAULT_TEXT_STYLE = { font: "", color: "#242424", bold: false, italic: false };
-const BADGE_WEIGHTS = [[1.25, "Thin"], [2, "Regular"], [3, "Thick"]] as const;
+const BADGE_WEIGHTS = ["Thin", "Regular", "Thick"] as const;
+const BADGE_STROKE_WIDTH = { Thin: 1.25, Regular: 2, Thick: 3 };
 const TABS = [
   ["color", "Base color"], ["cover", "Cover image"], ["sticker", "Stickers & emoji"],
 ] as const;
 
 type LayerTransform = typeof INITIAL_STICKER;
+type BadgeWeight = (typeof BADGE_WEIGHTS)[number];
 type Sticker =
   | { kind: "text" }
-  | { kind: "badge"; id: string; outline?: string }
+  | { kind: "badge"; id: string; symbol?: SfSymbolSelection }
   | { kind: "image"; url: string }
   | null;
 type Grip = "move" | "nw" | "ne" | "se" | "sw";
@@ -102,7 +105,8 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const [text, setText] = useState("");
   const [textStyle, setTextStyle] = useState<TextStyle>(DEFAULT_TEXT_STYLE);
   const [badgeColor, setBadgeColor] = useState("#FFFFFF");
-  const [badgeWeight, setBadgeWeight] = useState(2);
+  const [badgeWeight, setBadgeWeight] = useState<BadgeWeight>("Regular");
+  const [loadedSfWeights, setLoadedSfWeights] = useState<{ symbol: SfSymbolSelection; paths: SfSymbolWeightPaths | null }>();
   const [fonts, setFonts] = useState<string[]>([]);
   const [fontError, setFontError] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -111,7 +115,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const [stageStatus, setStageStatus] = useState<"staged" | "error" | "image" | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const badgeSvg = useRef<SVGSVGElement>(null);
-  const [badgePreview, setBadgePreview] = useState<{ id: string; strokeWidth?: number; url: string }>();
+  const [badgePreview, setBadgePreview] = useState<{ id: string; weight: BadgeWeight; url: string }>();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const drag = useRef<Drag | null>(null);
   const request = useRef(0);
@@ -121,10 +125,14 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const base = useBitmap(texture.folderBaseImage);
   const cover = useBitmap(coverUrl);
   const badgeId = sticker?.kind === "badge" ? sticker.id : null;
-  const badgeOutline = sticker?.kind === "badge" ? sticker.outline : undefined;
+  const sfSymbol = sticker?.kind === "badge" ? sticker.symbol : undefined;
+  const sfWeightPaths = loadedSfWeights?.symbol === sfSymbol ? loadedSfWeights?.paths : undefined;
   const BadgeIcon = BADGES.find((badge) => badge.id === badgeId)?.icon;
-  const badgeStrokeWidth = BadgeIcon ? badgeWeight : undefined;
-  const badgeBitmap = badgePreview?.id === badgeId && badgePreview.strokeWidth === badgeStrokeWidth
+  const activeBadgeWeight = BadgeIcon || sfWeightPaths ? badgeWeight : "Regular";
+  const badgeOutline = (activeBadgeWeight === "Thin" ? sfWeightPaths?.[0]
+    : activeBadgeWeight === "Thick" ? sfWeightPaths?.[1] : undefined) ?? sfSymbol?.outline;
+  const waitingForSfWeight = sfSymbol?.weights && badgeWeight !== "Regular" && sfWeightPaths === undefined;
+  const badgeBitmap = !waitingForSfWeight && badgePreview?.id === badgeId && badgePreview.weight === activeBadgeWeight
     ? badgePreview.url : undefined;
   const stickerUrl = sticker?.kind === "image" ? sticker.url : badgeBitmap;
   const stickerImage = useBitmap(stickerUrl);
@@ -150,11 +158,19 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
     return () => { active = false; };
   }, [tab]);
 
+  useEffect(() => {
+    if (!sfSymbol?.weights) return;
+    let active = true;
+    loadSfSymbolWeights(sfSymbol.weights).then((paths) => { if (active) setLoadedSfWeights({ symbol: sfSymbol, paths }); })
+      .catch(() => { if (active) setLoadedSfWeights({ symbol: sfSymbol, paths: null }); });
+    return () => { active = false; };
+  }, [sfSymbol]);
+
   useLayoutEffect(() => {
     if (!badgeId || !badgeSvg.current) return;
     const svg = new XMLSerializer().serializeToString(badgeSvg.current);
-    setBadgePreview({ id: badgeId, strokeWidth: badgeStrokeWidth, url: "data:image/svg+xml," + encodeURIComponent(svg) });
-  }, [badgeId, badgeOutline, badgeStrokeWidth]);
+    setBadgePreview({ id: badgeId, weight: activeBadgeWeight, url: "data:image/svg+xml," + encodeURIComponent(svg) });
+  }, [badgeId, badgeOutline, activeBadgeWeight]);
 
   useLayoutEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -200,16 +216,16 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
     });
   }, [updateText]);
 
-  const selectBadge = useCallback((id: string, outline?: string) => {
+  const selectBadge = useCallback((id: string, symbol?: SfSymbolSelection) => {
     request.current++;
     setImporting(false);
     setOnlineUrl(null);
-    setSticker({ kind: "badge", id, outline });
+    setSticker({ kind: "badge", id, symbol });
     edit();
   }, [edit]);
 
-  const selectSfSymbol = useCallback((name: string, outline: string) => {
-    selectBadge("sf:" + name, outline);
+  const selectSfSymbol = useCallback((symbol: SfSymbolSelection) => {
+    selectBadge("sf:" + symbol.name, symbol);
   }, [selectBadge]);
 
   const selectOnline = useCallback(async (url: string) => {
@@ -314,7 +330,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
 
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
-      {BadgeIcon && <span hidden><BadgeIcon ref={badgeSvg} size={192} color="#FFFFFF" strokeWidth={badgeStrokeWidth} /></span>}
+      {BadgeIcon && <span hidden><BadgeIcon ref={badgeSvg} size={192} color="#FFFFFF" strokeWidth={BADGE_STROKE_WIDTH[badgeWeight]} /></span>}
       {badgeOutline && (
         <span hidden>
           <svg ref={badgeSvg} xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 24 24">
@@ -464,18 +480,18 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
                     <input type="color" className="h-8 w-10 cursor-pointer rounded-md border border-zinc-300 bg-transparent p-0.5 dark:border-zinc-700"
                       value={badgeColor} onChange={(event) => { setBadgeColor(event.target.value); edit(); }} />
                   </label>
-                  {BadgeIcon && (
-                    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Badge weight")}>
-                      <span className="text-xs font-medium">{t("Badge weight")}</span>
-                      <div className="flex gap-1">
-                        {BADGE_WEIGHTS.map(([width, label]) => (
-                          <button type="button" key={width} aria-pressed={width === badgeWeight}
-                            className={BUTTON + " aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300"}
-                            onClick={() => { setBadgeWeight(width); edit(); }}>{t(label)}</button>
-                        ))}
-                      </div>
+                  {(BadgeIcon || sfWeightPaths) && <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Badge weight")}>
+                    <span className="text-xs font-medium">{t("Badge weight")}</span>
+                    <div className="flex gap-1">
+                      {BADGE_WEIGHTS.map((weight) => (
+                        <button type="button" key={weight} aria-pressed={weight === badgeWeight}
+                          className={BUTTON + " aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300"}
+                          onClick={() => { if (weight !== badgeWeight) { setBadgeWeight(weight); edit(); } }}>
+                          {t(weight === "Thick" && sfSymbol ? "Bold" : weight)}
+                        </button>
+                      ))}
                     </div>
-                  )}
+                  </div>}
                 </div>
               )}
               <StickerPicker badge={badgeId} onlineUrl={onlineUrl} onEmoji={insertEmoji} onBadge={selectBadge}

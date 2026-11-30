@@ -481,8 +481,10 @@ test("badges support category, bilingual search and weights that match the stage
   }
 });
 
-test("the local SF Symbols pack can be browsed, searched, and staged offline", async ({ scratch }) => {
-  test.skip(!existsSync("public/sf-symbols.local/index.json"), "The local SF Symbols vector pack is required.");
+test("the local SF Symbols pack supports search and Apple weights that stage offline", async ({ scratch }) => {
+  const pack = "public/sf-symbols.local";
+  test.skip(!existsSync(`${pack}/index.json`), "The local SF Symbols vector pack is required.");
+  const index = JSON.parse(await readFile(`${pack}/index.json`, "utf8"));
   const app = await startApp(scratch);
   try {
     const { page } = app;
@@ -509,20 +511,67 @@ test("the local SF Symbols pack can be browsed, searched, and staged offline", a
     await search.fill("文件夹 fill");
     await expect(folder).toBeEnabled();
 
+    await search.fill("folder");
+    const outline = results.getByRole("button", { name: "folder", exact: true });
     const before = await canvasPng(page);
-    await folder.click();
-    await expect(folder).toHaveAttribute("aria-pressed", "true");
+    await outline.click();
+    await expect(outline).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByLabel("Position Y")).toBeVisible();
     const stage = page.getByRole("button", { name: "Stage design" });
     await expect(stage).toBeEnabled();
     const symbol = await canvasPng(page);
     expect(symbol).not.toBe(before);
-    await expect(page.getByRole("group", { name: "Badge weight" })).toHaveCount(0);
     await page.getByLabel("Badge color").fill("#23426a");
     await expect.poll(() => canvasPng(page)).not.toBe(symbol);
-    const tinted = await canvasPng(page);
+    const regularCanvas = await canvasPng(page);
+    const weight = page.getByRole("group", { name: "Badge weight" });
+    const stagedPreview = page.getByRole("img", { name: "Selected folder preview" });
+    if (!index.hasWeights) {
+      await expect(weight).toHaveCount(0);
+      await stage.click();
+      await expect(stagedPreview).toHaveAttribute("src", regularCanvas);
+      return;
+    }
+
+    const indexInPack = index.symbols.findIndex(([name]) => name === "folder");
+    const block = Math.floor(indexInPack / index.blockSize);
+    const variants = JSON.parse(await readFile(`${pack}/weights-${block}.json`, "utf8"));
+    const [thinPath, boldPath] = variants[indexInPack % index.blockSize];
+    const renderedPath = page.locator("span[hidden] > svg[width='192'] > path");
+    const badgePixels = () => page.getByRole("img", { name: "Design preview" }).evaluate((canvas) => {
+      const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      let matching = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] === 0x23 && pixels[i + 1] === 0x42 && pixels[i + 2] === 0x6a && pixels[i + 3] === 255) matching++;
+      }
+      return matching;
+    });
+    const regular = weight.getByRole("button", { name: "Regular" });
+    const thin = weight.getByRole("button", { name: "Thin" });
+    const bold = weight.getByRole("button", { name: "Bold" });
+    await expect(regular).toHaveAttribute("aria-pressed", "true");
+    const regularPixels = await badgePixels();
+
+    await thin.click();
+    await expect(thin).toHaveAttribute("aria-pressed", "true");
+    await expect(renderedPath).toHaveAttribute("d", thinPath);
+    await expect(stage).toBeEnabled();
+    const thinPixels = await badgePixels();
+    expect(thinPixels).toBeGreaterThan(0);
+    expect(thinPixels).toBeLessThan(regularPixels);
+
+    await bold.click();
+    await expect(bold).toHaveAttribute("aria-pressed", "true");
+    await expect(renderedPath).toHaveAttribute("d", boldPath);
+    await expect(stage).toBeEnabled();
+    expect(await badgePixels()).toBeGreaterThan(regularPixels);
+    const boldCanvas = await canvasPng(page);
     await stage.click();
-    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", tinted);
+    await expect(stagedPreview).toHaveAttribute("src", boldCanvas);
+
+    await regular.click();
+    await expect(stage).toBeEnabled();
+    expect(await canvasPng(page)).toBe(regularCanvas);
   } finally {
     await app.close();
   }
