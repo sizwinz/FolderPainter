@@ -145,6 +145,8 @@ Windows Explorer renders custom folder glyphs based on a four-stage shell protoc
 
 ### Installation & Development
 
+On Windows, double-click [`Start-Dev.cmd`](Start-Dev.cmd) to start the desktop app with hot reload. The launcher installs missing JavaScript dependencies and uses the project-local Rust toolchain when available. It stores the development profile and icon history under `src-tauri/target/dev-data`.
+
 ```powershell
 # Clone the repository
 git clone https://github.com/sizwinz/FolderPainter.git
