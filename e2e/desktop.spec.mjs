@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -447,6 +448,52 @@ test("badges support category and bilingual search and match the staged preview"
     const canvas = await canvasPng(page);
     await stage.click();
     await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", canvas);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the local SF Symbols pack can be browsed, searched, and staged offline", async ({ scratch }) => {
+  test.skip(!existsSync("public/sf-symbols.local/index.json"), "The local SF Symbols vector pack is required.");
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await page.route(/^https?:\/\/(?!(?:localhost|127\.0\.0\.1|tauri\.localhost|ipc\.localhost)(?::|\/))/, (route) => route.abort());
+    await openStickerStudio(page);
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await page.getByRole("button", { name: "SF Symbols", exact: true }).click();
+    const results = page.getByLabel("SF Symbols results");
+    const category = page.getByRole("combobox", { name: "SF Symbols category" });
+    const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
+    await expect(results.getByRole("button")).toHaveCount(72);
+    const firstPageName = await results.getByRole("button").first().getAttribute("aria-label");
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(results.getByRole("button").first()).not.toHaveAttribute("aria-label", firstPageName);
+
+    await search.fill("folder.fill");
+    const folder = results.getByRole("button", { name: "folder.fill", exact: true });
+    await expect(folder).toBeEnabled();
+    await category.selectOption("arrows");
+    await expect(folder).toHaveCount(0);
+    await category.selectOption("objectsandtools");
+    await expect(folder).toBeEnabled();
+    await search.fill("文件夹 fill");
+    await expect(folder).toBeEnabled();
+
+    const before = await canvasPng(page);
+    await folder.click();
+    await expect(folder).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByLabel("Position Y")).toBeVisible();
+    const stage = page.getByRole("button", { name: "Stage design" });
+    await expect(stage).toBeEnabled();
+    const symbol = await canvasPng(page);
+    expect(symbol).not.toBe(before);
+    await page.getByLabel("Badge color").fill("#23426a");
+    await expect.poll(() => canvasPng(page)).not.toBe(symbol);
+    const tinted = await canvasPng(page);
+    await stage.click();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", tinted);
   } finally {
     await app.close();
   }

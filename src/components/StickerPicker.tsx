@@ -6,6 +6,7 @@ import { zh } from "../lib/zh";
 import { fetchStickers } from "../lib/invoke";
 import type { IconItem } from "../lib/types";
 import { CachedIconImage } from "./CachedIconImage";
+import { SfSymbolPicker } from "./SfSymbolPicker";
 
 const GROUPS = [
   [0, "Smileys & Emotion", "smileys-emotion"], [1, "People & Body", "people-body"],
@@ -73,16 +74,18 @@ const OPTIONS = [
 ] as const;
 
 export const StickerPicker = memo(function StickerPicker({
-  badge, onlineUrl, onEmoji, onBadge, onOnline,
+  badge, onlineUrl, onEmoji, onBadge, onSfSymbol, onOnline,
 }: {
   badge: string | null;
   onlineUrl: string | null;
   onEmoji: (value: string) => void;
   onBadge: (id: string) => void;
+  onSfSymbol: (name: string, outline: string) => void;
   onOnline: (url: string) => void;
 }) {
   const { t, language } = useLanguage();
   const [mode, setMode] = useState<(typeof OPTIONS)[number]["id"]>("emoji");
+  const [badgeSource, setBadgeSource] = useState<"builtin" | "sf">("builtin");
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("all");
   const [limit, setLimit] = useState(PAGE);
@@ -136,6 +139,7 @@ export const StickerPicker = memo(function StickerPicker({
   const pending = mode === "emoji" ? !emojis : mode === "online" && !online;
   const categoryLabel = t(mode === "badges" ? "Badge category" : "Sticker category");
   const searchLabel = t({ emoji: "Search emoji", badges: "Search badges", online: "Search stickers" }[mode]);
+  const sfSymbols = mode === "badges" && badgeSource === "sf";
 
   return (
     <div className="space-y-2.5">
@@ -148,6 +152,20 @@ export const StickerPicker = memo(function StickerPicker({
           </button>
         ))}
       </div>
+      {mode === "badges" && (
+        <div className="flex flex-wrap gap-1" role="group" aria-label={t("Badge library")}>
+          {([["builtin", "Built-in badges"], ["sf", "SF Symbols"]] as const).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={badgeSource === id}
+              onClick={() => setBadgeSource(id)}
+              className="min-h-8 rounded-md border border-zinc-200 px-2 text-xs font-medium hover:bg-zinc-100 aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-200">
+              {t(label)}
+            </button>
+          ))}
+        </div>
+      )}
+      {sfSymbols ? (
+        <SfSymbolPicker selected={badge?.startsWith("sf:") ? badge.slice(3) : null} onSelect={onSfSymbol} />
+      ) : <>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,0.65fr)] gap-2">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500 @max-[510px]:hidden" aria-hidden />
@@ -200,6 +218,7 @@ export const StickerPicker = memo(function StickerPicker({
       ) : (
         <p className="py-2 text-xs text-zinc-500" role="status">{t("No stickers match these filters.")}</p>
       )}
+      </>}
     </div>
   );
 });

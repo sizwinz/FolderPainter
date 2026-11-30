@@ -159,6 +159,18 @@ npm install
 npm run tauri dev
 ```
 
+### Local SF Symbols badge library
+
+In **Icon Designer → Stickers & emoji → Badges → SF Symbols**, the local pack provides monochrome vector previews, category filtering, and offline search. Canonical symbol names and English keywords are indexed, along with Chinese category names and common Chinese search terms.
+
+The generated pack lives in `public/sf-symbols.local` and is kept local to this checkout. Vite includes it in builds from this checkout. The 6,404 SF Symbols 7 outlines come from the [pinned vector exports](https://github.com/brendanballon/sfsymbols-svg/tree/97cfe9934f0795e8d179bf88b966ad759afbc0b0), with categories and search metadata from the [Apple SF Symbols installer](https://developer.apple.com/sf-symbols/).
+
+To regenerate the pack, supply the authorized outline archive and the extracted Apple app's `Contents` directory to the script below. Install Python and `fonttools>=4.69` in your development environment first.
+
+```powershell
+py -3 scripts/build_sf_symbols.py --contents "C:\path\SF Symbols.app\Contents" --svg-archive "C:\path\outline-archive.zip" --version 7
+```
+
 ### Building Release Installers
 
 To compile optimized release binaries with NSIS installer generation:

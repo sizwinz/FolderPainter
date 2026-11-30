@@ -21,7 +21,11 @@ const TABS = [
 ] as const;
 
 type LayerTransform = typeof INITIAL_STICKER;
-type Sticker = { kind: "text" } | { kind: "badge"; id: string } | { kind: "image"; url: string } | null;
+type Sticker =
+  | { kind: "text" }
+  | { kind: "badge"; id: string; outline?: string }
+  | { kind: "image"; url: string }
+  | null;
 type Grip = "move" | "nw" | "ne" | "se" | "sw";
 type StudioTab = (typeof TABS)[number][0];
 type Drag = { layer: "cover" | "sticker"; grip: Grip; startX: number; startY: number; factor: number; initial: LayerTransform };
@@ -115,6 +119,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   const base = useBitmap(texture.folderBaseImage);
   const cover = useBitmap(coverUrl);
   const badgeId = sticker?.kind === "badge" ? sticker.id : null;
+  const badgeOutline = sticker?.kind === "badge" ? sticker.outline : undefined;
   const BadgeIcon = BADGES.find((badge) => badge.id === badgeId)?.icon;
   const badgeBitmap = badgePreview?.id === badgeId ? badgePreview.url : undefined;
   const stickerUrl = sticker?.kind === "image" ? sticker.url : badgeBitmap;
@@ -145,7 +150,7 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
     if (!badgeId || !badgeSvg.current) return;
     const svg = new XMLSerializer().serializeToString(badgeSvg.current);
     setBadgePreview({ id: badgeId, url: "data:image/svg+xml," + encodeURIComponent(svg) });
-  }, [badgeId]);
+  }, [badgeId, badgeOutline]);
 
   useLayoutEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -191,13 +196,17 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
     });
   }, [updateText]);
 
-  const selectBadge = useCallback((id: string) => {
+  const selectBadge = useCallback((id: string, outline?: string) => {
     request.current++;
     setImporting(false);
     setOnlineUrl(null);
-    setSticker({ kind: "badge", id });
+    setSticker({ kind: "badge", id, outline });
     edit();
   }, [edit]);
+
+  const selectSfSymbol = useCallback((name: string, outline: string) => {
+    selectBadge("sf:" + name, outline);
+  }, [selectBadge]);
 
   const selectOnline = useCallback(async (url: string) => {
     const token = ++request.current;
@@ -302,6 +311,13 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
       {BadgeIcon && <span hidden><BadgeIcon ref={badgeSvg} size={192} color="#FFFFFF" /></span>}
+      {badgeOutline && (
+        <span hidden>
+          <svg ref={badgeSvg} xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 24 24">
+            <path d={badgeOutline} fill="#FFFFFF" />
+          </svg>
+        </span>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1" role="group" aria-label={t("Design tools")}>
           {TABS.map(([id, label]) => (
@@ -442,7 +458,8 @@ export function IconDesignerTab({ onSelectDesignedIcon }: {
                 <input type="color" className="h-8 w-10 cursor-pointer rounded-md border border-zinc-300 bg-transparent p-0.5 dark:border-zinc-700"
                   value={badgeColor} onChange={(event) => { setBadgeColor(event.target.value); edit(); }} />
               </label>}
-              <StickerPicker badge={badgeId} onlineUrl={onlineUrl} onEmoji={insertEmoji} onBadge={selectBadge} onOnline={selectOnline} />
+              <StickerPicker badge={badgeId} onlineUrl={onlineUrl} onEmoji={insertEmoji} onBadge={selectBadge}
+                onSfSymbol={selectSfSymbol} onOnline={selectOnline} />
             </section>
           </>}
         </div>
