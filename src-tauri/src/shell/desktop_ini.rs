@@ -1,239 +1,317 @@
 use std::fs;
-use std::io::Result;
+use std::io::{Error, ErrorKind, Result, Write};
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
 
+#[cfg(windows)]
+use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM, GetFileAttributesW,
-    INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, REPLACE_FILE_FLAGS,
+    ReplaceFileW, SetFileAttributesW,
 };
 #[cfg(windows)]
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
+
+static INI_WRITE: Mutex<()> = Mutex::new(());
 
 pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
-    let ini_path = folder.join("desktop.ini");
-    if !ini_path.exists() {
+    let ini = folder.join("desktop.ini");
+    let Some(content) = retry_sharing(|| read_ini(&ini))? else {
         return Ok(None);
-    }
-
-    let content = match fs::read_to_string(&ini_path) {
-        Ok(s) => s,
-        Err(_) => {
-            let bytes = fs::read(&ini_path)?;
-            String::from_utf8_lossy(&bytes).to_string()
-        }
     };
 
-    let mut in_shell_class_info = false;
+    let mut in_shell = false;
+    let mut legacy = None;
     for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_shell_class_info = trimmed.eq_ignore_ascii_case("[.ShellClassInfo]");
-            continue;
-        }
-
-        if in_shell_class_info {
-            if let Some(val) = trimmed.strip_prefix("IconResource=") {
-                let path = val.split(',').next().unwrap_or(val).trim();
-                return Ok(Some(path.to_string()));
-            }
-            if let Some(val) = trimmed.strip_prefix("IconFile=") {
-                return Ok(Some(val.trim().to_string()));
+        if let Some(section) = section_name(line) {
+            in_shell = is_shell_section(section);
+        } else if in_shell {
+            if let Some((key, value)) = setting(line) {
+                if key.eq_ignore_ascii_case("IconResource") {
+                    // The final comma separates the index. Earlier commas can be part of the filename.
+                    let path = value.rsplit_once(',')
+                        .filter(|(_, index)| index.trim().parse::<i32>().is_ok())
+                        .map_or(value, |(path, _)| path);
+                    return Ok(Some(path.trim().trim_matches('"').to_owned()));
+                }
+                if key.eq_ignore_ascii_case("IconFile") && legacy.is_none() {
+                    legacy = Some(value.trim_matches('"').to_owned());
+                }
             }
         }
     }
-
-    Ok(None)
+    Ok(legacy)
 }
 
 pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {
-    let ini_path = folder.join("desktop.ini");
-
-    #[cfg(windows)]
-    prepare_file_for_write(&ini_path);
-
-    let mut lines: Vec<String> = if ini_path.exists() {
-        match fs::read_to_string(&ini_path) {
-            Ok(s) => s.lines().map(|l| l.to_string()).collect(),
-            Err(_) => {
-                let bytes = fs::read(&ini_path)?;
-                String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .map(|l| l.to_string())
-                    .collect()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-
-    let mut section_start: Option<usize> = None;
-    let mut section_end: Option<usize> = None;
-    let mut icon_resource_idx: Option<usize> = None;
-
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if trimmed.eq_ignore_ascii_case("[.ShellClassInfo]") {
-                section_start = Some(i);
-            } else if section_start.is_some() && section_end.is_none() {
-                section_end = Some(i);
-            }
-        } else if section_start.is_some() && section_end.is_none() {
-            if trimmed.starts_with("IconResource=") || trimmed.starts_with("IconFile=") {
-                icon_resource_idx = Some(i);
-            }
-        }
-    }
-
-    let icon_entry = format!("IconResource={},0", icon_path);
-
-    if let Some(idx) = icon_resource_idx {
-        lines[idx] = icon_entry;
-    } else if let Some(start) = section_start {
-        lines.insert(start + 1, icon_entry);
-    } else {
-        if !lines.is_empty() && !lines.last().unwrap().is_empty() {
-            lines.push(String::new());
-        }
-        lines.push("[.ShellClassInfo]".to_string());
-        lines.push(icon_entry);
-    }
-
-    let output = lines.join("\r\n") + "\r\n";
-    fs::write(&ini_path, output)?;
-
-    #[cfg(windows)]
-    apply_desktop_ini_attributes(&ini_path);
-
-    Ok(())
+    edit_icon_resource(folder, Some(icon_path)).map(|_| ())
 }
 
 pub fn remove_icon_resource(folder: &Path) -> Result<bool> {
-    let ini_path = folder.join("desktop.ini");
-    if !ini_path.exists() {
-        return Ok(false);
-    }
+    edit_icon_resource(folder, None)
+}
 
-    #[cfg(windows)]
-    prepare_file_for_write(&ini_path);
+fn edit_icon_resource(folder: &Path, icon: Option<&str>) -> Result<bool> {
+    let _guard = INI_WRITE.lock().map_err(|_| Error::other("desktop.ini write lock poisoned"))?;
+    let path = folder.join("desktop.ini");
+    retry_sharing(|| {
+        let original = read_ini(&path)?;
+        let content = original.as_deref().unwrap_or_default();
+        let mut lines = Vec::new();
+        let mut in_shell = false;
+        let mut first_shell_end = None;
+        let mut saw_shell = false;
+        let mut removed_icon = false;
 
-    let content = match fs::read_to_string(&ini_path) {
-        Ok(s) => s,
-        Err(_) => {
-            let bytes = fs::read(&ini_path)?;
-            String::from_utf8_lossy(&bytes).to_string()
-        }
-    };
-
-    let mut lines: Vec<String> = Vec::new();
-    let mut in_shell_class = false;
-    let mut modified = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_shell_class = trimmed.eq_ignore_ascii_case("[.ShellClassInfo]");
-            lines.push(line.to_string());
-            continue;
-        }
-
-        if in_shell_class {
-            if trimmed.starts_with("IconResource=")
-                || trimmed.starts_with("IconFile=")
-                || trimmed.starts_with("IconIndex=")
-            {
-                modified = true;
+        for line in content.lines() {
+            if let Some(section) = section_name(line) {
+                if in_shell && first_shell_end.is_none() {
+                    first_shell_end = Some(lines.len());
+                }
+                in_shell = is_shell_section(section);
+                saw_shell |= in_shell;
+            } else if in_shell && setting(line).is_some_and(|(key, _)| is_icon_key(key)) {
+                removed_icon = true;
                 continue;
             }
+            lines.push(line.to_owned());
         }
 
-        lines.push(line.to_string());
+        if let Some(icon_path) = icon {
+            let entry = format!("IconResource={icon_path},0");
+            if saw_shell {
+                lines.insert(first_shell_end.unwrap_or(lines.len()), entry);
+            } else {
+                if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push("[.ShellClassInfo]".into());
+                lines.push(entry);
+            }
+        } else if !removed_icon {
+            return Ok(false);
+        } else if lines.iter().all(|line| {
+            line.trim().is_empty() || section_name(line).is_some_and(is_shell_section)
+        }) {
+            #[cfg(windows)]
+            with_replaceable_attributes(&path, || fs::remove_file(&path))?;
+            #[cfg(not(windows))]
+            fs::remove_file(&path)?;
+            return Ok(true);
+        }
+
+        let updated = lines.join("\r\n") + "\r\n";
+        if updated != content {
+            save_ini(&path, &updated, original.is_some())?;
+        } else {
+            mark_hidden_system(&path)?;
+        }
+        Ok(true)
+    })
+}
+
+fn section_name(line: &str) -> Option<&str> {
+    line.trim().strip_prefix('[')?.strip_suffix(']').map(str::trim)
+}
+
+fn is_shell_section(section: &str) -> bool {
+    section.eq_ignore_ascii_case(".ShellClassInfo")
+}
+
+fn setting(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+fn is_icon_key(key: &str) -> bool {
+    ["IconResource", "IconFile", "IconIndex"].iter().any(|name| key.eq_ignore_ascii_case(name))
+}
+
+fn read_ini(path: &Path) -> Result<Option<String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let utf16_le = bytes.starts_with(&[0xff, 0xfe]);
+    if utf16_le || bytes.starts_with(&[0xfe, 0xff]) {
+        if bytes.len() % 2 != 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "Incomplete UTF-16 desktop.ini"));
+        }
+        let words = bytes[2..].chunks_exact(2).map(|pair| {
+            if utf16_le { u16::from_le_bytes([pair[0], pair[1]]) }
+            else { u16::from_be_bytes([pair[0], pair[1]]) }
+        }).collect::<Vec<_>>();
+        return String::from_utf16(&words).map(Some).map_err(|error| Error::new(ErrorKind::InvalidData, error));
     }
-
-    let non_empty_lines: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
-    let only_shell_header = non_empty_lines.len() == 1
-        && non_empty_lines[0]
-            .trim()
-            .eq_ignore_ascii_case("[.ShellClassInfo]");
-
-    if non_empty_lines.is_empty() || only_shell_header {
-        let _ = fs::remove_file(&ini_path);
-    } else {
-        let output = lines.join("\r\n") + "\r\n";
-        fs::write(&ini_path, output)?;
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(content) => Ok(Some(content.to_owned())),
         #[cfg(windows)]
-        apply_desktop_ini_attributes(&ini_path);
+        Err(_) => decode_windows_ansi(bytes).map(Some),
+        #[cfg(not(windows))]
+        Err(error) => Err(Error::new(ErrorKind::InvalidData, error)),
     }
-
-    Ok(modified)
 }
 
 #[cfg(windows)]
-fn prepare_file_for_write(path: &Path) {
-    if !path.exists() {
-        return;
+fn decode_windows_ansi(bytes: &[u8]) -> Result<String> {
+    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    let length = unsafe { MultiByteToWideChar(CP_ACP, flags, bytes, None) };
+    if length == 0 {
+        return Err(Error::last_os_error());
     }
-    let wide = HSTRING::from(path.as_os_str());
-    unsafe {
-        let attrs = GetFileAttributesW(&wide);
-        if attrs != INVALID_FILE_ATTRIBUTES {
-            let _ = SetFileAttributesW(&wide, FILE_ATTRIBUTE_NORMAL);
+    let mut words = vec![0u16; length as usize];
+    if unsafe { MultiByteToWideChar(CP_ACP, flags, bytes, Some(&mut words)) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    String::from_utf16(&words).map_err(|error| Error::new(ErrorKind::InvalidData, error))
+}
+
+fn encode_ini(content: &str) -> Vec<u8> {
+    [0xff, 0xfe].into_iter().chain(content.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+}
+
+fn save_ini(path: &Path, content: &str, exists: bool) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Missing folder path"))?;
+    let mut temporary = tempfile::Builder::new().prefix(".folderpainter-").suffix(".tmp").tempfile_in(parent)?;
+    temporary.write_all(&encode_ini(content))?;
+    temporary.as_file().sync_all()?;
+
+    if exists {
+        let temporary = temporary.into_temp_path();
+        #[cfg(windows)]
+        {
+            let destination = HSTRING::from(path.as_os_str());
+            let source = HSTRING::from(temporary.as_os_str());
+            with_replaceable_attributes(path, || unsafe {
+                ReplaceFileW(&destination, &source, PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None)
+            }.map_err(win32_io_error))?;
+        }
+        #[cfg(not(windows))]
+        temporary.persist(path).map_err(|error| error.error)?;
+    } else {
+        temporary.persist_noclobber(path).map_err(|error| error.error)?;
+    }
+    mark_hidden_system(path)
+}
+
+fn retry_sharing<T>(mut operation: impl FnMut() -> Result<T>) -> Result<T> {
+    for delay in [30, 70, 140, 280, 450] {
+        match operation() {
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
         }
     }
+    operation()
 }
 
 #[cfg(windows)]
-fn apply_desktop_ini_attributes(path: &Path) {
-    let wide = HSTRING::from(path.as_os_str());
-    unsafe {
-        let _ = SetFileAttributesW(&wide, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+fn win32_io_error(error: windows::core::Error) -> Error {
+    let code = error.code().0 as u32;
+    if code >> 16 == 0x8007 {
+        Error::from_raw_os_error((code & 0xffff) as i32)
+    } else {
+        Error::other(error)
     }
+}
+
+#[cfg(windows)]
+fn get_attributes(path: &Path) -> Result<u32> {
+    let wide = HSTRING::from(path.as_os_str());
+    let attrs = unsafe { GetFileAttributesW(&wide) };
+    if attrs == INVALID_FILE_ATTRIBUTES { Err(Error::last_os_error()) } else { Ok(attrs) }
+}
+
+#[cfg(windows)]
+fn set_attributes(path: &Path, attrs: u32) -> Result<()> {
+    let wide = HSTRING::from(path.as_os_str());
+    let flags = if attrs == 0 { FILE_ATTRIBUTE_NORMAL } else { FILE_FLAGS_AND_ATTRIBUTES(attrs) };
+    unsafe { SetFileAttributesW(&wide, flags) }.map_err(win32_io_error)
+}
+
+#[cfg(windows)]
+fn with_replaceable_attributes(path: &Path, operation: impl FnOnce() -> Result<()>) -> Result<()> {
+    let original = get_attributes(path)?;
+    let writable = original & !FILE_ATTRIBUTE_READONLY.0;
+    if writable != original {
+        set_attributes(path, writable)?;
+    }
+    let result = operation();
+    if result.is_err() && writable != original {
+        // Restore the original file's attributes if the replacement or deletion failed.
+        let _ = set_attributes(path, original);
+    } else if result.is_ok() && writable != original && path.exists() {
+        set_attributes(path, get_attributes(path)? | FILE_ATTRIBUTE_READONLY.0)?;
+    }
+    result
+}
+
+fn mark_hidden_system(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let current = get_attributes(path)?;
+        let hidden = (current & !FILE_ATTRIBUTE_NORMAL.0) | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
+        if current != hidden {
+            set_attributes(path, hidden)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
-    fn test_merge_icon_resource_preserves_existing_sections() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "test_folder_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp_dir).unwrap();
-        let ini_path = temp_dir.join("desktop.ini");
-        fs::write(&ini_path, "[ViewState]\r\nMode=\r\nVid=\r\n").unwrap();
+    fn replaces_icon_repeatedly_in_existing_unicode_ini() {
+        let folder = tempfile::tempdir().unwrap();
+        let ini = folder.path().join("desktop.ini");
+        let original = "[.ShellClassInfo]\r\nLocalizedResourceName=文件夹\r\niconfile=old.ico\r\nIconIndex=4\r\nICONRESOURCE=duplicate.ico,0\r\n[ViewState]\r\nMode=Details\r\n";
+        fs::write(&ini, encode_ini(original)).unwrap();
+        mark_hidden_system(&ini).unwrap();
+        #[cfg(windows)]
+        set_attributes(&ini, get_attributes(&ini).unwrap() | FILE_ATTRIBUTE_READONLY.0).unwrap();
 
-        write_icon_resource(&temp_dir, r"C:\Icons\custom.ico").unwrap();
+        for icon in [r"C:\图标\第一.ico", r"C:\图标\第二,版.ico", r"C:\图标\第三.ico"] {
+            write_icon_resource(folder.path(), icon).unwrap();
+            assert_eq!(read_icon_resource(folder.path()).unwrap().as_deref(), Some(icon));
+            assert!(fs::read(&ini).unwrap().starts_with(&[0xff, 0xfe]));
+            let content = read_ini(&ini).unwrap().unwrap();
+            assert_eq!(content.matches("IconResource=").count(), 1);
+            assert!(content.contains("LocalizedResourceName=文件夹"));
+            assert!(content.contains("Mode=Details"));
+        }
 
-        let content = fs::read_to_string(&ini_path).unwrap();
-        assert!(
-            content.contains("[ViewState]"),
-            "ViewState section should be preserved"
-        );
-        assert!(
-            content.contains("[.ShellClassInfo]"),
-            ".ShellClassInfo section should be added"
-        );
-        assert!(
-            content.contains(r"IconResource=C:\Icons\custom.ico,0"),
-            "IconResource should be set"
-        );
+        assert!(remove_icon_resource(folder.path()).unwrap());
+        let content = read_ini(&ini).unwrap().unwrap();
+        assert!(content.contains("LocalizedResourceName=文件夹"));
+        assert!(!content.to_lowercase().contains("iconresource"));
+        #[cfg(windows)]
+        set_attributes(&ini, FILE_ATTRIBUTE_NORMAL.0).unwrap();
+    }
 
-        let current = read_icon_resource(&temp_dir).unwrap();
-        assert_eq!(current, Some(r"C:\Icons\custom.ico".to_string()));
-
-        let removed = remove_icon_resource(&temp_dir).unwrap();
-        assert!(removed);
-        let after_removal = fs::read_to_string(&ini_path).unwrap();
-        assert!(after_removal.contains("[ViewState]"));
-        assert!(!after_removal.contains("IconResource="));
-
-        let _ = fs::remove_dir_all(&temp_dir);
+    #[cfg(windows)]
+    #[test]
+    fn retries_a_temporary_sharing_violation_without_losing_settings() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let ini = folder.path().join("desktop.ini");
+        fs::write(&ini, "[ViewState]\r\nMode=Details\r\n").unwrap();
+        let blocker = fs::OpenOptions::new().read(true).share_mode(3).open(&ini).unwrap();
+        let unlock = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(160));
+            drop(blocker);
+        });
+        let result = write_icon_resource(folder.path(), r"C:\Icons\new.ico");
+        unlock.join().unwrap();
+        result.unwrap();
+        assert!(read_ini(&ini).unwrap().unwrap().contains("Mode=Details"));
+        assert_eq!(read_icon_resource(folder.path()).unwrap().as_deref(), Some(r"C:\Icons\new.ico"));
     }
 }

@@ -221,13 +221,18 @@ pub fn apply_icon_tracked(
     if !folder.exists() {
         return Err(format!("Folder does not exist: {}", folder_path));
     }
+    if !Path::new(&icon_path).is_file() {
+        return Err(format!("Icon file does not exist: {icon_path}"));
+    }
 
     let is_rec = recursive.unwrap_or(false);
     let prev = folder_icon::get_current_icon(folder_path.clone())?;
     let count = folder_icon::apply_icon_tree(folder, &icon_path, is_rec)?;
 
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    manager.push_action(folder_path, prev, Some(icon_path), is_rec);
+    if is_rec || prev.as_deref() != Some(icon_path.as_str()) {
+        let mut manager = state.lock().map_err(|e| e.to_string())?;
+        manager.push_action(folder_path, prev, Some(icon_path), is_rec);
+    }
     Ok(count)
 }
 

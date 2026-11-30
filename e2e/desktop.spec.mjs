@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -80,16 +80,34 @@ async function openStickerStudio(page) {
   await page.getByRole("button", { name: "Stickers & emoji" }).click();
 }
 
+async function emitNativeDrag(page, event, paths, inside = true) {
+  await page.getByTestId("folder-drop-zone").evaluate(async (zone, options) => {
+    const box = zone.getBoundingClientRect();
+    const position = options.inside ? {
+      x: Math.round((box.left + box.width / 2) * window.devicePixelRatio),
+      y: Math.round((box.top + box.height / 2) * window.devicePixelRatio),
+    } : { x: 0, y: 0 };
+    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+      event: "tauri://drag-" + options.event,
+      payload: { paths: options.paths, position },
+    });
+  }, { event, paths, inside });
+}
+
 async function dropTestFolder(page, directory) {
-  const picker = page.getByText("Choose folder or drop here", { exact: true });
-  await picker.evaluate((label, folder) => {
-    const file = new File([], "target");
-    Object.defineProperty(file, "path", { value: folder });
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    label.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
-  }, directory);
-  await expect(page.getByText("Target Folder", { exact: true })).toBeVisible();
+  const zone = page.getByTestId("folder-drop-zone");
+  await expect.poll(async () => {
+    await emitNativeDrag(page, "enter", [directory]);
+    return zone.getAttribute("data-drag-over");
+  }).toBe("true");
+  await emitNativeDrag(page, "drop", [directory]);
+  await expect(zone.getByText(directory, { exact: true })).toBeVisible();
+  await expect(zone).toHaveAttribute("data-drag-over", "false");
+}
+
+async function readDesktopIni(directory) {
+  const data = await readFile(path.join(directory, "desktop.ini"));
+  return data[0] === 0xff && data[1] === 0xfe ? data.toString("utf16le", 2) : data.toString("utf8");
 }
 
 function canvasPng(page) {
@@ -156,7 +174,7 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
     await page.getByRole("button", { name: "Apply to Folder" }).click();
     await expect(page.getByText("Custom icon applied successfully to folder.")).toBeVisible();
 
-    const ini = await readFile(path.join(target, "desktop.ini"), "utf8");
+    const ini = await readDesktopIni(target);
     const icon = ini.match(/IconResource=(.+),0/)?.[1];
     expect(icon).toBeTruthy();
     const ico = await readFile(icon);
@@ -190,8 +208,54 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
 
     await page.getByRole("button", { name: "Restore Default Icon" }).click();
     await expect(page.getByText("Default folder icon restored successfully.")).toBeVisible();
-    const restored = await readFile(path.join(target, "desktop.ini"), "utf8").catch(() => "");
+    const restored = await readDesktopIni(target).catch(() => "");
     expect(restored).not.toContain("IconResource");
+  } finally {
+    await app.close();
+  }
+});
+
+test("one staged icon applies to three different folders dropped into the target zone", async ({ scratch }) => {
+  const first = path.join(scratch, "First folder");
+  const second = path.join(scratch, "第二个文件夹");
+  const backing = path.join(scratch, "Junction backing");
+  const third = path.join(scratch, "Third folder");
+  await Promise.all([first, second, backing].map((folder) => mkdir(folder)));
+  await symlink(backing, third, "junction");
+  await writeFile(path.join(second, "desktop.ini"),
+    "\uFEFF[.ShellClassInfo]\r\nLocalizedResourceName=保留名称\r\nIconResource=previous.ico,0\r\n", "utf16le");
+  const ordinaryFile = path.join(scratch, "not a folder.txt");
+  await writeFile(ordinaryFile, "fixture");
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await openStickerStudio(page);
+    await page.getByRole("textbox", { name: "Text & emoji" }).fill("档案");
+    await page.getByRole("button", { name: "Stage design" }).click();
+    await expect(page.getByText("New Icon Ready to Apply")).toBeVisible();
+
+    await emitNativeDrag(page, "drop", [first], false);
+    await expect(page.getByText("Choose folder or drop here")).toBeVisible();
+    await emitNativeDrag(page, "drop", [ordinaryFile]);
+    await expect(page.getByRole("alert")).toContainText("Could not open the target folder.");
+
+    const apply = page.getByRole("button", { name: "Apply to Folder" });
+    let appliedIcon;
+    for (const directory of [first, second, third]) {
+      await dropTestFolder(page, directory);
+      await expect(apply).toBeEnabled();
+      await apply.click();
+      await expect(page.getByText("Custom icon applied successfully to folder.")).toBeVisible();
+      const ini = await readDesktopIni(directory);
+      const icon = ini.match(/IconResource=(.+),0/)?.[1];
+      expect(icon).toBeTruthy();
+      appliedIcon ??= icon;
+      expect(icon).toBe(appliedIcon);
+      await expect(page.getByText("New Icon Ready to Apply")).toBeVisible();
+    }
+    expect(await readDesktopIni(second)).toContain("LocalizedResourceName=保留名称");
+    expect(await readDesktopIni(backing)).toContain("IconResource=" + appliedIcon);
   } finally {
     await app.close();
   }

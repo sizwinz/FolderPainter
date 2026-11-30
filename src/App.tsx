@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   FolderOpen,
   Check,
@@ -46,6 +47,8 @@ export default function App() {
     lightness: number;
   } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const folderDropZone = useRef<HTMLDivElement>(null);
+  const onFolderDrop = useRef<(paths: string[]) => void>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
@@ -69,6 +72,7 @@ export default function App() {
     applyToSubfolders,
     setApplyToSubfolders,
     isApplying,
+    isSelectingFolder,
     isPreparingIcon,
     undoInfo,
     statusMessage,
@@ -112,28 +116,37 @@ export default function App() {
     }
   };
 
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
+  useEffect(() => {
+    onFolderDrop.current = (paths) => {
+      if (paths.length === 1) void selectFolder(paths[0]);
+      else showStatus({ text: "Drop one folder at a time.", type: "error" });
+    };
+  }, [selectFolder, showStatus]);
 
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-
-    if (e.dataTransfer.files.length > 0) {
-      const file = e.dataTransfer.files[0];
-      const path = (file as unknown as { path?: string }).path;
-      if (path) {
-        selectFolder(path);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (disposed) return;
+      if (payload.type === "leave") {
+        setIsDragOver(false);
+        return;
       }
-    }
-  };
+
+      const x = payload.position.x / window.devicePixelRatio;
+      const y = payload.position.y / window.devicePixelRatio;
+      const inside = Boolean(folderDropZone.current?.contains(document.elementFromPoint(x, y)));
+      setIsDragOver(inside && payload.type !== "drop");
+      if (inside && payload.type === "drop") onFolderDrop.current?.(payload.paths);
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((error) => console.error("Could not listen for Windows folder drops:", error));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const hasStagedSelection = Boolean(
     selectedIconPath || isPreparingIcon || (!showingFolderCurrentIcon && previewColorHex)
@@ -142,10 +155,11 @@ export default function App() {
     selectedFolder &&
       selectedIconPath &&
       !isApplying &&
+      !isSelectingFolder &&
       !isPreparingIcon &&
       !showingFolderCurrentIcon
   );
-  const canRestore = Boolean(selectedFolder && !isApplying);
+  const canRestore = Boolean(selectedFolder && !isApplying && !isSelectingFolder);
 
   const formatTimestamp = (timestamp?: number) => {
     if (!timestamp) return t("Recent");
@@ -254,9 +268,9 @@ export default function App() {
 
           {/* Target Folder Selection Zone */}
           <div
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
+            ref={folderDropZone}
+            data-testid="folder-drop-zone"
+            data-drag-over={isDragOver}
             className={`p-3 rounded-xl border text-center transition-all ${
               isDragOver
                 ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/30"
@@ -450,6 +464,12 @@ export default function App() {
               <p className="leading-tight" role={statusMessage.type === "error" ? "alert" : "status"}>
                 {t(statusMessage.text, statusMessage.values)}
               </p>
+              {statusMessage.detail && (
+                <details className="mt-1 break-all">
+                  <summary className="cursor-pointer">{t("Error details")}</summary>
+                  <p className="mt-1 select-text">{statusMessage.detail}</p>
+                </details>
+              )}
             </div>
             <button onClick={clearStatus} aria-label={t("Dismiss")} className="text-zinc-400 hover:text-zinc-600">
               <X className="w-3.5 h-3.5" />

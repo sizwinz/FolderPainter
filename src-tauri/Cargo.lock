@@ -1066,6 +1066,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tempfile",
  "ureq",
  "windows 0.60.0",
 ]

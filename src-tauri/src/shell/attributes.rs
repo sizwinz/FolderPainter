@@ -9,7 +9,7 @@ use windows::Win32::Storage::FileSystem::{
 #[cfg(windows)]
 use windows::core::HSTRING;
 
-pub fn set_folder_system(folder: &Path) -> Result<()> {
+pub fn set_folder_system(folder: &Path) -> Result<bool> {
     if !folder.exists() {
         return Err(Error::new(ErrorKind::NotFound, "Folder does not exist"));
     }
@@ -23,15 +23,16 @@ pub fn set_folder_system(folder: &Path) -> Result<()> {
                 return Err(Error::last_os_error());
             }
 
-            let new_attrs = FILE_FLAGS_AND_ATTRIBUTES(
-                attrs | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_READONLY.0,
-            );
+            if attrs & (FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_READONLY.0) != 0 {
+                return Ok(false);
+            }
+            let new_attrs = FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_READONLY.0);
             SetFileAttributesW(&wide, new_attrs)
                 .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))?;
         }
     }
 
-    Ok(())
+    Ok(cfg!(windows))
 }
 
 pub fn clear_folder_system(folder: &Path) -> Result<()> {
@@ -48,7 +49,7 @@ pub fn clear_folder_system(folder: &Path) -> Result<()> {
                 let new_attrs = FILE_FLAGS_AND_ATTRIBUTES(
                     attrs & !(FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_READONLY.0),
                 );
-                let _ = SetFileAttributesW(&wide, new_attrs);
+                SetFileAttributesW(&wide, new_attrs).map_err(|e| Error::other(e.to_string()))?;
             }
         }
     }
