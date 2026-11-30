@@ -24,7 +24,10 @@ if not exist "node_modules\.bin\tauri.cmd" (
 
 set "FOLDERPAINTER_DEV_DATA_DIR=%~dp0src-tauri\target\dev-data\app"
 set "WEBVIEW2_USER_DATA_FOLDER=%~dp0src-tauri\target\dev-data\webview"
+rem Keep development build intermediates out of the project drive.
+if not defined CARGO_TARGET_DIR if not defined CARGO_BUILD_TARGET_DIR if not defined CARGO_BUILD_BUILD_DIR set "CARGO_BUILD_BUILD_DIR=%LOCALAPPDATA%\FolderPainter\dev-build\{workspace-path-hash}"
 if not defined CARGO_INCREMENTAL set "CARGO_INCREMENTAL=0"
+if not defined CARGO_PROFILE_DEV_DEBUG set "CARGO_PROFILE_DEV_DEBUG=0"
 echo Starting FolderPainter in development mode...
 call npm.cmd run tauri dev
 set "launch_status=%errorlevel%"
