@@ -1,7 +1,8 @@
 import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Globe, Search, Shapes, Smile } from "lucide-react";
 import { useLanguage } from "../lib/i18n";
-import { BADGES } from "../lib/designerAssets";
+import { BADGES, BADGE_CATEGORIES } from "../lib/designerAssets";
+import { zh } from "../lib/zh";
 import { fetchStickers } from "../lib/invoke";
 import type { IconItem } from "../lib/types";
 import { CachedIconImage } from "./CachedIconImage";
@@ -113,7 +114,13 @@ export const StickerPicker = memo(function StickerPicker({
         .map((item) => ({ id: item.id, name: language === "zh-CN" ? item.zh : item.en, text: item.text }));
     }
     if (mode === "badges") {
-      return BADGES.filter((item) => matches([item.name, t(item.name)].join(" ").toLowerCase()))
+      const badgeTokens = deferredQuery.split(/[\s._-]+/).filter(Boolean);
+      return BADGES.filter((item) => {
+        if (group !== "all" && item.category !== group) return false;
+        const category = BADGE_CATEGORIES[item.category];
+        const searchable = [item.id, item.name, zh[item.name], category, zh[category]].join(" ").toLowerCase();
+        return badgeTokens.every((token) => searchable.includes(token));
+      })
         .map((item) => ({ id: item.id, name: t(item.name), Icon: item.icon }));
     }
     return (online ?? []).filter((item) => {
@@ -127,8 +134,8 @@ export const StickerPicker = memo(function StickerPicker({
   }, [mode, emojis, online, group, deferredQuery, t, language]);
 
   const pending = mode === "emoji" ? !emojis : mode === "online" && !online;
-  const categoryLabel = t("Sticker category");
-  const searchLabel = mode === "emoji" ? t("Search emoji") : t("Search stickers");
+  const categoryLabel = t(mode === "badges" ? "Badge category" : "Sticker category");
+  const searchLabel = t({ emoji: "Search emoji", badges: "Search badges", online: "Search stickers" }[mode]);
 
   return (
     <div className="space-y-2.5">
@@ -142,21 +149,21 @@ export const StickerPicker = memo(function StickerPicker({
         ))}
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,0.65fr)] gap-2">
-        <div className={mode === "badges" ? "relative col-span-2" : "relative"}>
+        <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-zinc-500 @max-[510px]:hidden" aria-hidden />
           <input type="search" aria-label={searchLabel} placeholder={searchLabel}
             className={FIELD + " pl-8 @max-[510px]:pl-2.5"} value={query}
             onChange={(event) => { setQuery(event.target.value); setLimit(PAGE); }} />
         </div>
-        {mode !== "badges" && (
-          <select value={group} aria-label={categoryLabel} className={FIELD + " pr-1"}
-            onChange={(event) => { setGroup(event.target.value); setLimit(PAGE); }}>
-            <option value="all">{t("All categories")}</option>
-            {GROUPS.map(([id, label, onlineId]) => (
+        <select value={group} aria-label={categoryLabel} className={FIELD + " pr-1"}
+          onChange={(event) => { setGroup(event.target.value); setLimit(PAGE); }}>
+          <option value="all">{t("All categories")}</option>
+          {mode === "badges" ? Object.entries(BADGE_CATEGORIES).map(([id, label]) => (
+            <option key={id} value={id}>{t(label)}</option>
+          )) : GROUPS.map(([id, label, onlineId]) => (
               <option key={id} value={mode === "online" ? onlineId : String(id)}>{t(label)}</option>
-            ))}
-          </select>
-        )}
+          ))}
+        </select>
       </div>
       {failed ? (
         <div className="flex items-center gap-2 py-2 text-xs" role="status">

@@ -49,7 +49,7 @@ async function startApp(root, extraEnv = {}) {
     const context = browser.contexts()[0];
     await expect.poll(() => context.pages().length).toBeGreaterThan(0);
     const page = context.pages()[0];
-    await page.waitForLoadState("domcontentloaded");
+    await page.locator("select[aria-label='Language'], select[aria-label='语言']").waitFor({ state: "visible" });
     return { page, close };
   } catch (error) {
     await close();
@@ -412,7 +412,7 @@ test("online sticker filters read real collection IDs across catalog pages", asy
   }
 });
 
-test("a badge uses the same position and tint in the canvas and staged preview", async ({ scratch }) => {
+test("badges support category and bilingual search and match the staged preview", async ({ scratch }) => {
   const app = await startApp(scratch);
   try {
     const { page } = app;
@@ -422,6 +422,20 @@ test("a badge uses the same position and tint in the canvas and staged preview",
     await expect(stage).toBeEnabled();
     const base = await canvasPng(page);
     await page.getByRole("button", { name: "Badges", exact: true }).click();
+    const category = page.getByRole("combobox", { name: "Badge category" });
+    const search = page.getByRole("searchbox", { name: "Search badges" });
+    const results = page.getByLabel("Sticker results");
+    await category.selectOption("work");
+    await expect(results.getByRole("button", { name: "Document", exact: true })).toBeVisible();
+    await expect(results.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
+    await search.fill("代码");
+    await expect(page.getByText("No stickers match these filters.")).toBeVisible();
+    await category.selectOption("development");
+    await expect(results.getByRole("button", { name: "Code", exact: true })).toBeVisible();
+    await search.fill("git.branch");
+    await expect(results.getByRole("button")).toHaveCount(1);
+    await expect(results.getByRole("button", { name: "Git Branch", exact: true })).toBeVisible();
+    await search.fill("code");
     await page.getByRole("button", { name: "Code", exact: true }).click();
     await expect(page.getByLabel("Position Y")).toBeVisible();
     await expect(stage).toBeEnabled();
