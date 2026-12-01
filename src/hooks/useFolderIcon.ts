@@ -100,12 +100,7 @@ export function useFolderIcon() {
   };
 
   useEffect(() => {
-    refreshUndoState();
-    getDefaultFolderPreview()
-      .then((url) => {
-        setPreviewImageUrl((prev) => prev || url);
-      })
-      .catch(() => {});
+    void refreshUndoState();
   }, []);
 
   const selectFolder = async (folder: string) => {

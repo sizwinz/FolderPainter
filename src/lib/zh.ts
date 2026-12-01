@@ -120,6 +120,7 @@ export const zh: Record<string, string> = {
   "Stickers": "贴纸",
   "Design tools": "设计工具",
   "Stage design": "暂存设计",
+  "Loading designer…": "正在载入设计器…",
   "Preparing design…": "正在准备设计…",
   "Design staged": "设计已暂存",
   "Could not prepare the design. Try again.": "无法暂存设计，请重试。",

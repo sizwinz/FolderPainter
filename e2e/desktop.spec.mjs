@@ -125,6 +125,26 @@ async function selectStickerColor(page, color = "Sky Blue") {
   return swatch.evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
 }
 
+test("startup reveals the main window and loads the designer on demand", async ({ scratch }) => {
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await expect.poll(() => page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("plugin:window|is_visible", { label: "main" }),
+    ), { timeout: 3000 }).toBe(true);
+    await expect(page.getByRole("searchbox", { name: /^(Search icons|搜索图标)$/ })).toBeVisible();
+    await expect(page.locator("#startup")).toBeHidden();
+    expect(await page.evaluate(() => performance.getEntriesByType("resource")
+      .some(({ name }) => /\/IconDesignerTab[.-]/.test(new URL(name).pathname)),
+    )).toBe(false);
+
+    await page.getByRole("button", { name: /^(Icon Designer|图标设计)$/ }).click();
+    await expect(page.getByRole("img", { name: /^(Design preview|设计预览)$/ })).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
 test("a folder edit request opens the designer and reuses the running window", async ({ scratch }) => {
   const first = path.join(scratch, "Folder with spaces & 中文");
   const second = path.join(scratch, "另一个 folder");
@@ -577,7 +597,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await expect(settings.getByRole("combobox", { name: "语言" })).toHaveText("简体中文");
     await closeSettings(settings);
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-    await page.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (route) => route.abort());
+    await page.route(/^https?:\/\/(?!(?:localhost|127\.0\.0\.1|tauri\.localhost|ipc\.localhost)(?::|\/))/, (route) => route.abort());
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
     await page.getByRole("button", { name: "贴纸", exact: true }).click();
     const search = page.getByRole("searchbox", { name: "搜索 Emoji" });

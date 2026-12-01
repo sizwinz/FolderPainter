@@ -22,6 +22,7 @@ use commands::icon_repair::repair_icon_cache;
 use commands::window_theme::set_window_theme;
 use folder_launch::{edit_folder_arg, take_folder_launch, FolderLaunch};
 use std::sync::Mutex;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -58,7 +59,19 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(Mutex::new(UndoManager::new()) as UndoManagerState)
+        .manage(UndoManagerState::new(|| Mutex::new(UndoManager::new())))
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                // Keep the native window reachable if the WebView fails to mount.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if matches!(window.is_visible(), Ok(false)) {
+                        let _ = window.show();
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             apply_icon,
             restore_icon,

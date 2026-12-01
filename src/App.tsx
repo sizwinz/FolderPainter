@@ -1,5 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   FolderOpen,
@@ -18,13 +20,10 @@ import {
   History,
   Wand2,
 } from "lucide-react";
-import logoUrl from "./assets/logo.png";
+import logoUrl from "../src-tauri/icons/64x64.png";
 import { IconLibraryTab } from "./components/IconLibraryTab";
 import { WindowsFolderIcon } from "./components/WindowsFolderIcon";
 import { CachedIconImage } from "./components/CachedIconImage";
-import { CustomIconTab } from "./components/CustomIconTab";
-import { IconDesignerTab } from "./components/IconDesignerTab";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon, type StatusMessage } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
@@ -32,11 +31,16 @@ import { repairIconCache, selectFolderDialog, takeFolderLaunch } from "./lib/inv
 import { useLanguage } from "./lib/i18n";
 import type { MainTabType } from "./lib/types";
 
+const IconDesignerTab = lazy(() => import("./components/IconDesignerTab").then(({ IconDesignerTab }) => ({ default: IconDesignerTab })));
+const CustomIconTab = lazy(() => import("./components/CustomIconTab").then(({ CustomIconTab }) => ({ default: CustomIconTab })));
+const SettingsDialog = lazy(() => import("./components/SettingsDialog").then(({ SettingsDialog }) => ({ default: SettingsDialog })));
+
 export default function App() {
   const { language, t } = useLanguage();
   const { preference, setPreference } = useTheme();
   const updater = useUpdater();
   const [currentTab, setCurrentTab] = useState<MainTabType>("library");
+  const [designerOpened, setDesignerOpened] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const folderDropZone = useRef<HTMLDivElement>(null);
   const onFolderDrop = useRef<(paths: string[]) => void>(null);
@@ -50,6 +54,18 @@ export default function App() {
   const historyButton = useRef<HTMLButtonElement>(null);
   const [stagedDesignPath, setStagedDesignPath] = useState<string | null>(null);
   const [designEdited, setDesignEdited] = useState(false);
+  const windowRevealed = useRef(false);
+
+  const openDesigner = () => {
+    setDesignerOpened(true);
+    setCurrentTab("designer");
+  };
+
+  useEffect(() => {
+    if (!isTauri() || windowRevealed.current) return;
+    windowRevealed.current = true;
+    void getCurrentWindow().show().catch((error) => console.error("Could not show FolderPainter:", error));
+  }, []);
 
   // Silent auto-check for updates on application launch
   useEffect(() => {
@@ -138,7 +154,7 @@ export default function App() {
         if (disposed) return;
         const target = await takeFolderLaunch();
         if (disposed || !target) return;
-        setCurrentTab("designer");
+        openDesigner();
         selectLaunchFolder.current?.(target);
       }).catch((error) => console.error("Could not open the requested folder:", error));
     };
@@ -545,7 +561,7 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => setCurrentTab("designer")}
+              onClick={openDesigner}
               aria-label={t("Icon Designer")}
               aria-pressed={currentTab === "designer"}
               className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
@@ -585,9 +601,11 @@ export default function App() {
         </header>
 
         {settingsOpen && (
-          <SettingsDialog onClose={() => { setSettingsOpen(false); settingsButton.current?.focus(); }}
-            theme={preference} setTheme={setPreference} updater={updater} repair={() => void handleRepairIcons()}
-            repairing={isRepairing} repairDisabled={isRepairing || isApplying || isSelectingFolder} repairStatus={repairStatus} />
+          <Suspense>
+            <SettingsDialog onClose={() => { setSettingsOpen(false); settingsButton.current?.focus(); }}
+              theme={preference} setTheme={setPreference} updater={updater} repair={() => void handleRepairIcons()}
+              repairing={isRepairing} repairDisabled={isRepairing || isApplying || isSelectingFolder} repairStatus={repairStatus} />
+          </Suspense>
         )}
 
         {/* Tab Content Body */}
@@ -599,14 +617,22 @@ export default function App() {
             />
           )}
 
-          <div hidden={currentTab !== "designer"} className="h-full">
-            <IconDesignerTab onSelectDesignedIcon={stageDesign} onEdited={setDesignEdited}
-              staged={designSelected && !designEdited} generating={isStagingDesign} onGeneratingChange={setIsStagingDesign} />
-          </div>
+          {designerOpened && (
+            <div hidden={currentTab !== "designer"} className="h-full">
+              <Suspense fallback={<div role="status" className="flex items-center gap-2 p-2 text-xs text-zinc-500 dark:text-zinc-400">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />{t("Loading designer…")}
+              </div>}>
+                <IconDesignerTab onSelectDesignedIcon={stageDesign} onEdited={setDesignEdited}
+                  staged={designSelected && !designEdited} generating={isStagingDesign} onGeneratingChange={setIsStagingDesign} />
+              </Suspense>
+            </div>
+          )}
 
           {currentTab === "import_image" && (
             <div className="overflow-y-auto h-full pr-2">
-              <CustomIconTab selectedIconPath={selectedIconPath} onSelectIcon={selectCustomImagePath} />
+              <Suspense>
+                <CustomIconTab selectedIconPath={selectedIconPath} onSelectIcon={selectCustomImagePath} />
+              </Suspense>
             </div>
           )}
         </section>

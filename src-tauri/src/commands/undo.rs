@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 #[cfg(not(test))]
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -208,7 +208,7 @@ impl UndoManager {
     }
 }
 
-pub type UndoManagerState = Mutex<UndoManager>;
+pub type UndoManagerState = LazyLock<Mutex<UndoManager>>;
 
 #[tauri::command(async)]
 pub fn apply_icon_tracked(
