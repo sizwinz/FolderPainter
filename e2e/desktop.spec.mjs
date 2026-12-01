@@ -1111,6 +1111,115 @@ test("badges support category, bilingual search and weights that match the stage
   }
 });
 
+test("optical alignment preserves the visible margins when the sticker changes", async ({ scratch }, info) => {
+  test.skip(!existsSync("public/sf-symbols.local/index.json"), "The local SF Symbols pack supplies the two reported badges.");
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await page.setViewportSize({ width: 1240, height: 725 });
+    const dark = page.getByRole("button", { name: "Switch to dark theme" });
+    if (await dark.isVisible()) await dark.click();
+    await openStickerStudio(page);
+    const stage = page.getByRole("button", { name: "Stage design" });
+    await expect(stage).toBeEnabled();
+    const background = await canvasPng(page);
+    const readVisibleMargins = () => page.getByRole("img", { name: "Design preview" }).evaluate(async (canvas, base) => {
+      const image = new Image();
+      image.src = base;
+      await image.decode();
+      const context = canvas.getContext("2d");
+      const backgroundCanvas = new OffscreenCanvas(canvas.width, canvas.height);
+      const backgroundContext = backgroundCanvas.getContext("2d");
+      backgroundContext.drawImage(image, 0, 0);
+      const { data: original } = backgroundContext.getImageData(0, 0, canvas.width, canvas.height);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      let left = canvas.width;
+      let right = 0;
+      let bottom = 0;
+      let mass = 0;
+      let weightedX = 0;
+      for (let y = 0; y < canvas.height; y++) {
+        for (let x = 0; x < canvas.width; x++) {
+          const index = (y * canvas.width + x) * 4;
+          const difference = Math.max(
+            Math.abs(data[index] - original[index]),
+            Math.abs(data[index + 1] - original[index + 1]),
+            Math.abs(data[index + 2] - original[index + 2]),
+          );
+          if (difference < 25) continue;
+          left = Math.min(left, x);
+          right = Math.max(right, x + 1);
+          bottom = Math.max(bottom, y + 1);
+          mass += difference;
+          weightedX += (x + 0.5) * difference;
+        }
+      }
+      return { right: 240 - right, bottom: 210 - bottom, boxCenterX: (left + right) / 2, massX: weightedX / mass };
+    }, background);
+    const checkMargins = async () => {
+      const { right, bottom } = await readVisibleMargins();
+      expect(Math.abs(right - 10)).toBeLessThanOrEqual(2);
+      expect(Math.abs(bottom - 10)).toBeLessThanOrEqual(2);
+    };
+
+    await openTextSticker(page);
+    await page.getByRole("textbox", { name: "Text & emoji" }).fill("A");
+    const size = page.getByRole("slider", { name: "Size", exact: true });
+    await size.press("ArrowRight");
+    const opacity = page.getByRole("slider", { name: "Opacity", exact: true });
+    for (let step = 0; step < 4; step++) await opacity.press("PageDown");
+    for (let step = 0; step < 4; step++) await opacity.press("ArrowLeft");
+    await expect(opacity).toHaveValue("56");
+    const horizontal = page.getByRole("button", { name: /^Horizontal alignment/ });
+    const vertical = page.getByRole("button", { name: /^Vertical alignment/ });
+    await horizontal.click();
+    for (let step = 0; step < 3; step++) await vertical.click();
+    await expect(horizontal).toHaveAccessibleName(/Align right/);
+    await expect(vertical).toHaveAccessibleName(/Align bottom/);
+    await checkMargins();
+    await page.screenshot({ path: info.outputPath("optical-text.png"), animations: "disabled" });
+
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await page.getByRole("combobox", { name: "Badge library" }).selectOption("sf");
+    const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
+    for (const [name, filename] of [
+      ["camera.macro.circle.fill", "optical-flower.png"],
+      ["car.top.lane.dashed.arrowtriangle.inward.fill", "optical-car.png"],
+    ]) {
+      await search.fill(name);
+      await page.getByRole("button", { name, exact: true }).click();
+      await expect(stage).toBeEnabled();
+      if (name === "camera.macro.circle.fill") await selectStickerColor(page, "Badge color", "Graphite");
+      await expect(horizontal).toHaveAccessibleName(/Align right/);
+      await expect(vertical).toHaveAccessibleName(/Align bottom/);
+      await checkMargins();
+      await page.screenshot({ path: info.outputPath(filename), animations: "disabled" });
+    }
+
+    await size.press("PageUp");
+    await checkMargins();
+
+    await openTextSticker(page);
+    await page.getByRole("textbox", { name: "Text & emoji" }).fill("L");
+    await horizontal.click();
+    await horizontal.click();
+    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
+    const { boxCenterX, massX } = await readVisibleMargins();
+    expect(boxCenterX).toBeGreaterThan(129);
+    expect(Math.abs(massX - 128)).toBeLessThan(Math.abs(massX - boxCenterX));
+
+    await vertical.press("ArrowUp");
+    await expect(vertical).toHaveAccessibleName(/Custom position/);
+    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
+    const preview = await canvasPng(page);
+    await stage.click();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", preview);
+  } finally {
+    await app.close();
+  }
+});
+
 test("the local SF Symbols pack supports search and Apple weights that stage offline", async ({ scratch }) => {
   const pack = "public/sf-symbols.local";
   test.skip(!existsSync(`${pack}/index.json`), "The local SF Symbols vector pack is required.");

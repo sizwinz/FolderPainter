@@ -2,12 +2,15 @@ import { colorKey, createFolderColorSampler, type FolderColor } from "./folderCo
 
 export const CANVAS_SIZE = 256;
 export const FLAP = { x: 16, y: 62, width: 224, height: 148, radius: 16 };
+export const STICKER_INSET = 10;
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type TextStyle = { font: string; color: string; bold: boolean; italic: boolean };
-type Sticker =
+export type Alignment = 0 | 1 | 2;
+export type Sticker =
   | { kind: "text"; value: string; style: TextStyle }
   | { kind: "image"; image: HTMLImageElement; tint?: string };
+type StickerOptics = { bounds: Box; centerX: number; centerY: number };
 
 const tintedBadges = new WeakMap<HTMLImageElement, { color: string; bitmap: HTMLCanvasElement }>();
 
@@ -137,6 +140,77 @@ function drawText(context: CanvasRenderingContext2D, value: string, style: TextS
   }
 }
 
+function drawSticker(context: CanvasRenderingContext2D, sticker: Sticker, box: Box) {
+  if (sticker.kind === "text") {
+    drawText(context, sticker.value, sticker.style, box);
+  } else {
+    const { image, tint } = sticker;
+    drawImage(context, tint ? tintBadge(image, tint) : image, fittedBox(image, box, "contain"));
+  }
+}
+
+let measurementContext: CanvasRenderingContext2D | null | undefined;
+
+export function measureSticker(sticker: Sticker, size: number, direction: "ltr" | "rtl"): StickerOptics | undefined {
+  measurementContext ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const context = measurementContext;
+  if (!context) return;
+
+  const padding = 8;
+  const side = Math.ceil(size + 2 * padding);
+  if (context.canvas.width !== side || context.canvas.height !== side) {
+    context.canvas.width = context.canvas.height = side;
+  }
+  context.clearRect(0, 0, side, side);
+  context.direction = direction;
+  drawSticker(context, sticker, { x: padding, y: padding, width: size, height: size });
+
+  const { data } = context.getImageData(0, 0, side, side);
+  let peakAlpha = 0;
+  for (let i = 3; i < data.length; i += 4) peakAlpha = Math.max(peakAlpha, data[i]);
+  if (!peakAlpha) return;
+
+  // Scale the threshold relative to the artwork so faint pixels do not pull the edges outward.
+  const cutoff = peakAlpha * 0.18;
+  let left = side, top = side, right = 0, bottom = 0;
+  let mass = 0, weightedX = 0, weightedY = 0;
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const alpha = data[(y * side + x) * 4 + 3];
+      if (alpha < cutoff) continue;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x + 1);
+      bottom = Math.max(bottom, y + 1);
+      mass += alpha;
+      weightedX += (x + 0.5) * alpha;
+      weightedY += (y + 0.5) * alpha;
+    }
+  }
+
+  const center = (start: number, end: number, weighted: number) => {
+    const middle = (start + end) / 2;
+    const limit = (end - start) * 0.08;
+    return middle + Math.max(-limit, Math.min(limit, weighted / mass - middle)) - padding;
+  };
+  return {
+    bounds: { x: left - padding, y: top - padding, width: right - left, height: bottom - top },
+    centerX: center(left, right, weightedX),
+    centerY: center(top, bottom, weightedY),
+  };
+}
+
+export function stickerAlignmentOffset(axis: "x" | "y", align: Alignment, size: number, optics?: StickerOptics) {
+  const horizontal = axis === "x";
+  const span = horizontal ? FLAP.width : FLAP.height;
+  const start = optics?.bounds[axis] ?? 0;
+  const extent = (horizontal ? optics?.bounds.width : optics?.bounds.height) ?? size;
+  if (align === 0) return size / 2 - span / 2 + STICKER_INSET - start;
+  if (align === 2) return size / 2 + span / 2 - STICKER_INSET - start - extent;
+  const center = (horizontal ? optics?.centerX : optics?.centerY) ?? size / 2;
+  return size / 2 - center;
+}
+
 export function paintDesign(
   context: CanvasRenderingContext2D,
   layers: {
@@ -167,12 +241,7 @@ export function paintDesign(
     context.save();
     context.globalAlpha = layers.opacity;
     context.direction = layers.direction;
-    if (layers.sticker.kind === "text") {
-      drawText(context, layers.sticker.value, layers.sticker.style, layers.stickerBox);
-    } else {
-      const { image, tint } = layers.sticker;
-      drawImage(context, tint ? tintBadge(image, tint) : image, fittedBox(image, layers.stickerBox, "contain"));
-    }
+    drawSticker(context, layers.sticker, layers.stickerBox);
     context.restore();
   }
 }

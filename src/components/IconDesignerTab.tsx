@@ -6,7 +6,8 @@ import { Check, ImagePlus, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-r
 import { BADGES } from "../lib/designerAssets";
 import { DEFAULT_FOLDER_COLORS, colorKey, folderColorHex, type FolderColor } from "../lib/folderColors";
 import defaultFolder from "../assets/windows_default_folder.png";
-import { CANVAS_SIZE, FLAP, fittedBox, loadBitmap, paintDesign, type Box, type TextStyle } from "../lib/designerCanvas";
+import { CANVAS_SIZE, FLAP, fittedBox, loadBitmap, measureSticker, paintDesign, stickerAlignmentOffset,
+  type Alignment, type Box, type TextStyle } from "../lib/designerCanvas";
 import { getIconPreviewDataUrl, listSystemFonts, loadStickerImage, saveDesignedIcon, selectImageDialog } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolWeights, type SfSymbolSelection, type SfSymbolWeightPaths } from "../lib/sfSymbols";
@@ -21,6 +22,7 @@ const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 
 const PANEL = "space-y-3 rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900/40";
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
+const INITIAL_ALIGNMENT: { x: Alignment | null; y: Alignment | null } = { x: 1, y: null };
 const DEFAULT_TEXT_STYLE = { font: "", color: "#242424", bold: false, italic: false };
 const BADGE_WEIGHTS = ["Thin", "Regular", "Thick"] as const;
 const BADGE_STROKE_WIDTH = { Thin: 1.25, Regular: 2, Thick: 3 };
@@ -110,6 +112,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const [coverTransform, setCoverTransform] = useState(INITIAL_COVER);
   const [sticker, setSticker] = useState<Sticker>(null);
   const [stickerTransform, setStickerTransform] = useState(INITIAL_STICKER);
+  const [stickerAlignment, setStickerAlignment] = useState(INITIAL_ALIGNMENT);
   const [opacity, setOpacity] = useState(1);
   const [text, setText] = useState("");
   const [textStyle, setTextStyle] = useState<TextStyle>(DEFAULT_TEXT_STYLE);
@@ -147,20 +150,35 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     ? badgePreview.url : undefined;
   const stickerUrl = sticker?.kind === "image" ? sticker.url : badgeBitmap;
   const stickerImage = useBitmap(stickerUrl);
-  const hasSticker = Boolean(stickerUrl || (sticker?.kind === "text" && text.trim()));
+  const textIsActive = sticker?.kind === "text" && Boolean(text.trim());
+  const hasSticker = Boolean(stickerUrl) || textIsActive;
   const stickerSize = FLAP.width * stickerTransform.scale;
+  const firstLetter = text.match(/\p{L}/u)?.[0] ?? "";
+  const direction = /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(firstLetter) ? "rtl" : "ltr";
+  const { font, bold, italic } = textStyle;
+  const bitmap = stickerImage?.image;
+  const optics = useMemo(() => {
+    if (textIsActive) return measureSticker({ kind: "text", value: text, style: { font, bold, italic, color: "#fff" } }, stickerSize, direction);
+    if (bitmap) return measureSticker({ kind: "image", image: bitmap }, stickerSize, direction);
+  }, [textIsActive, text, font, bold, italic, bitmap, stickerSize, direction]);
+  const stickerX = stickerAlignment.x === null ? stickerTransform.x : stickerAlignmentOffset("x", stickerAlignment.x, stickerSize, optics);
+  const stickerY = stickerAlignment.y === null ? stickerTransform.y : stickerAlignmentOffset("y", stickerAlignment.y, stickerSize, optics);
   const stickerBox = useMemo(() => ({
-    x: 128 + stickerTransform.x - stickerSize / 2, y: 136 + stickerTransform.y - stickerSize / 2,
+    x: FLAP.x + FLAP.width / 2 + stickerX - stickerSize / 2,
+    y: FLAP.y + FLAP.height / 2 + stickerY - stickerSize / 2,
     width: stickerSize, height: stickerSize,
-  }), [stickerTransform, stickerSize]);
+  }), [stickerX, stickerY, stickerSize]);
+  const stickerHandles = optics ? {
+    x: stickerBox.x + optics.bounds.x - Math.max(0, 16 - optics.bounds.width) / 2,
+    y: stickerBox.y + optics.bounds.y - Math.max(0, 16 - optics.bounds.height) / 2,
+    width: Math.max(16, optics.bounds.width),
+    height: Math.max(16, optics.bounds.height),
+  } : stickerBox;
   const coverBox = useMemo(() => cover?.image && fittedBox(cover.image, {
     ...FLAP, x: FLAP.x + coverTransform.x, y: FLAP.y + coverTransform.y,
   }, coverFit, coverTransform.scale), [cover, coverFit, coverTransform]);
   const imageFailed = Boolean((base && !base.image) || (cover && !cover.image) || (stickerImage && !stickerImage.image));
   const canStage = Boolean(base?.image && (!coverUrl || cover?.image) && (!(stickerUrl || badgeId) || stickerImage?.image));
-  const firstLetter = text.match(/\p{L}/u)?.[0] ?? "";
-  const direction = /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(firstLetter) ? "rtl" : "ltr";
-
   useEffect(() => {
     if (tab !== "sticker") return;
     let active = true;
@@ -300,7 +318,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     drag.current = {
       layer, grip, startX: event.clientX, startY: event.clientY,
       factor: CANVAS_SIZE / (canvas.current?.getBoundingClientRect().width || CANVAS_SIZE),
-      initial: layer === "cover" ? coverTransform : stickerTransform,
+      initial: layer === "cover" ? coverTransform : { ...stickerTransform, x: stickerX, y: stickerY },
     };
   };
 
@@ -313,8 +331,16 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     const change = layer === "cover" ? setCoverTransform : setStickerTransform;
     edit();
     if (grip === "move") {
-      change({ ...initial, x: Math.round(Math.max(-224, Math.min(224, initial.x + dx))),
-        y: Math.round(Math.max(-180, Math.min(180, initial.y + dy))) });
+      if (layer === "sticker") {
+        const moveX = Math.round(dx);
+        const moveY = Math.round(dy);
+        change({ ...initial, x: Math.max(-224, Math.min(224, initial.x + moveX)),
+          y: Math.max(-180, Math.min(180, initial.y + moveY)) });
+        setStickerAlignment((current) => ({ x: moveX ? null : current.x, y: moveY ? null : current.y }));
+      } else {
+        change({ ...initial, x: Math.round(Math.max(-224, Math.min(224, initial.x + dx))),
+          y: Math.round(Math.max(-180, Math.min(180, initial.y + dy))) });
+      }
     } else {
       const delta = ((grip.endsWith("e") ? dx : -dx) + (grip.startsWith("s") ? dy : -dy)) / 2;
       const scale = initial.scale * (1 + delta / 80);
@@ -330,6 +356,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     textSelection.current = null;
     setSticker(null);
     setStickerTransform(INITIAL_STICKER);
+    setStickerAlignment(INITIAL_ALIGNMENT);
     setOpacity(1);
     edit();
   };
@@ -339,16 +366,18 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     else if (text.trim()) edit();
   };
 
-  const moveSticker = (x: number, y: number) => {
-    setStickerTransform({ ...stickerTransform, x: Math.max(-224, Math.min(224, x)), y: Math.max(-180, Math.min(180, y)) });
-    edit();
-  };
   const nudgeSticker = (event: KeyboardEvent<HTMLElement>) => {
     const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
     if (!hasSticker || !delta) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 1;
-    moveSticker(stickerTransform.x + delta[0] * step, stickerTransform.y + delta[1] * step);
+    const [dx, dy] = delta;
+    setStickerTransform({ ...stickerTransform,
+      x: Math.max(-224, Math.min(224, stickerX + dx * step)),
+      y: Math.max(-180, Math.min(180, stickerY + dy * step)),
+    });
+    setStickerAlignment((current) => ({ x: dx ? null : current.x, y: dy ? null : current.y }));
+    edit();
   };
 
   return (
@@ -399,7 +428,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
               onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }}
               onLostPointerCapture={() => { drag.current = null; }} aria-hidden="true">
               {tab === "cover" && coverBox && <TransformHandles box={coverBox} label={t("Move cover")} onStart={(event, grip) => startDrag(event, "cover", grip)} />}
-              {tab === "sticker" && hasSticker && <TransformHandles box={stickerBox} label={t("Move sticker")} onStart={(event, grip) => startDrag(event, "sticker", grip)} />}
+              {tab === "sticker" && hasSticker && <TransformHandles box={stickerHandles} label={t("Move sticker")} onStart={(event, grip) => startDrag(event, "sticker", grip)} />}
             </svg>
           </div>
           {hasSticker && tab === "sticker" && (
@@ -430,9 +459,8 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                   <StickerColorControl label={t("Text color")} color={textColor} anchor={editor}
                     onChange={(next) => { setTextColor(next); updateStyle({ color: folderColorHex(next, true) }); }} />
                 ) : null}
-                <StickerAlignment x={stickerTransform.x} y={stickerTransform.y} size={stickerSize} onNudge={nudgeSticker}
-                  onAlign={(axis, position) => moveSticker(axis === "x" ? position : stickerTransform.x,
-                    axis === "y" ? position : stickerTransform.y)} />
+                <StickerAlignment alignment={stickerAlignment} onNudge={nudgeSticker}
+                  onAlign={(axis, next) => { setStickerAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
                 <button type="button" aria-label={t("Remove sticker")} title={t("Remove sticker")}
                   onClick={clearSticker} className={BUTTON + " size-8 px-0"}>
                   <Trash2 className="size-3.5" aria-hidden />
