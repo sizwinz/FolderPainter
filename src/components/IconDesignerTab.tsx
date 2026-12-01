@@ -15,6 +15,7 @@ import { StickerPicker } from "./StickerPicker";
 import { FolderColorPanel } from "./FolderColorPanel";
 import { StickerAlignment } from "./StickerAlignment";
 import { StickerTextEditor } from "./StickerTextEditor";
+import { SelectMenu } from "./SelectMenu";
 
 const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
 const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
@@ -152,7 +153,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const stickerImage = useBitmap(stickerUrl);
   const activeEmoji = sticker?.kind === "emoji" ? sticker.value : null;
   const activeText = activeEmoji ?? (sticker?.kind === "text" && text.trim() ? text : "");
-  const hasSticker = Boolean(stickerUrl || activeText);
+  const hasSticker = Boolean(badgeId || stickerUrl || activeText);
   const tintable = Boolean(badgeId || (sticker?.kind === "text" && activeText));
   const stickerSize = FLAP.width * stickerTransform.scale;
   const firstLetter = activeText.match(/\p{L}/u)?.[0] ?? "";
@@ -412,10 +413,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         </p>
       )}
       {staged && <span className="sr-only" role="status">{t("Design staged")}</span>}
-      <div className={"grid min-h-0 flex-1 gap-3 overflow-y-auto pr-0.5 @min-[390px]:grid-rows-[minmax(0,1fr)] @min-[390px]:overflow-hidden " +
-        (tab === "sticker" ? "@min-[390px]:grid-cols-[minmax(17.625rem,0.43fr)_minmax(0,1fr)]"
-          : "@min-[390px]:grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)]")}>
-        <section className={PANEL + " flex min-h-0 flex-col self-start overflow-hidden @min-[390px]:max-h-full"} aria-labelledby="design-preview-title">
+      <div className={"flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 " +
+        (tab === "sticker"
+          ? "@min-[34rem]:grid @min-[34rem]:grid-cols-[minmax(17.625rem,0.43fr)_minmax(15rem,1fr)] @min-[34rem]:grid-rows-[minmax(0,1fr)] @min-[34rem]:overflow-clip"
+          : "@min-[390px]:grid @min-[390px]:grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)] @min-[390px]:grid-rows-[minmax(0,1fr)] @min-[390px]:overflow-clip")}>
+        <section className={PANEL + " flex min-h-0 shrink-0 flex-col overflow-hidden " +
+          (tab === "sticker" ? "max-h-[calc(100dvh-8rem)] @min-[34rem]:max-h-full @min-[34rem]:self-start" : "@min-[390px]:max-h-full @min-[390px]:self-start")}
+          aria-labelledby="design-preview-title">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
             <h2 id="design-preview-title" className="text-sm font-semibold">{t("Icon canvas")}</h2>
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400">256 × 256</span>
@@ -424,7 +428,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             aria-label={hasSticker && tab === "sticker" ? t("Move sticker with arrow keys") : undefined}
             role={hasSticker && tab === "sticker" ? "group" : undefined} onKeyDown={nudgeSticker}
             className={"relative mx-auto aspect-square w-full shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 " +
-              (tab === "sticker" ? "max-w-[clamp(8rem,calc(100dvh-18rem),16rem)]" : "max-w-64")}>
+              (tab === "sticker" && hasSticker ? "max-w-[clamp(6rem,calc(100dvh-22rem),16rem)]" : "max-w-64")}>
             <canvas ref={canvas} width={CANVAS_SIZE} height={CANVAS_SIZE} role="img" aria-label={t("Design preview")}
               className="block size-full" />
             <svg viewBox="0 0 256 256" className="absolute inset-0 size-full touch-none"
@@ -436,7 +440,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
           </div>
           {hasSticker && tab === "sticker" && (
             <div role="region" aria-label={t("Sticker controls")}
-              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1">
+              className="@container/sticker-controls min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]">
               <label className="block text-xs font-medium">{t("Size")} <span aria-hidden>{Math.round(stickerTransform.scale * 100)}%</span>
                 <input className="block w-full accent-blue-600" aria-label={t("Size")} type="range" min="15" max="95" value={Math.round(stickerTransform.scale * 100)}
                   onChange={(event) => { setStickerTransform({ ...stickerTransform, scale: Number(event.target.value) / 100 }); edit(); }} />
@@ -445,15 +449,14 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                 <input className="block w-full accent-blue-600" aria-label={t("Opacity")} type="range" min="0" max="100" value={Math.round(opacity * 100)}
                   onChange={(event) => { setOpacity(Number(event.target.value) / 100); edit(); }} />
               </label>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 @min-[21rem]/sticker-controls:flex">
                 {badgeId && (BadgeIcon || sfWeightPaths) && (
-                  <select aria-label={t("Badge weight")} title={t("Badge weight")}
-                    className="h-8 shrink-0 rounded-md border border-zinc-300 bg-white px-2 text-xs focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900"
-                    value={badgeWeight} onChange={(event) => { setBadgeWeight(event.target.value as BadgeWeight); edit(); }}>
-                    {BADGE_WEIGHTS.map((weight) => <option key={weight} value={weight}>
-                      {t(weight === "Thick" && sfSymbol ? "Bold" : weight)}
-                    </option>)}
-                  </select>
+                  <SelectMenu label={t("Badge weight")} value={badgeWeight}
+                    className="col-span-2 h-8 shrink-0 justify-self-start"
+                    onChange={(weight) => { setBadgeWeight(weight); edit(); }}
+                    options={BADGE_WEIGHTS.map((weight) => ({
+                      value: weight, label: t(weight === "Thick" && sfSymbol ? "Bold" : weight),
+                    }))} />
                 )}
                 <StickerAlignment alignment={stickerAlignment} onNudge={nudgeSticker}
                   onAlign={(axis, next) => { setStickerAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
@@ -469,7 +472,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             </div>
           )}
         </section>
-        <div ref={editor} className={"min-w-0 px-0.5 " + (tab === "sticker" ? "min-h-0 overflow-hidden @max-[390px]:h-[30rem]" : "@min-[390px]:overflow-y-auto @min-[390px]:pb-1")}>
+        <div ref={editor} className={"min-w-0 shrink-0 px-0.5 " + (tab === "sticker" ? "min-h-0 overflow-hidden @max-[34rem]:h-[min(30rem,calc(100dvh-8rem))]" : "@min-[390px]:overflow-y-auto @min-[390px]:pb-1")}>
           {tab === "color" && (
             <FolderColorPanel className={PANEL} color={color} onChange={(next) => {
               if (colorKey(next) === colorKey(color)) {
@@ -490,12 +493,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                 {coverUrl && <button type="button" className={BUTTON} onClick={() => { setCoverUrl(undefined); setCoverTransform(INITIAL_COVER); edit(); }}><Trash2 className="size-3.5" aria-hidden />{t("Remove cover")}</button>}
               </div>
               {coverUrl && <>
-                <label className="block text-xs font-medium">{t("Image fit")}
-                  <select className={FIELD + " mt-1"} value={coverFit}
-                    onChange={(event) => { setCoverFit(event.target.value === "contain" ? "contain" : "cover"); setCoverTransform(INITIAL_COVER); edit(); }}>
-                    <option value="cover">{t("Fill folder front")}</option><option value="contain">{t("Fit whole image")}</option>
-                  </select>
-                </label>
+                <div className="space-y-1 text-xs font-medium">
+                  <div>{t("Image fit")}</div>
+                  <SelectMenu label={t("Image fit")} value={coverFit} className="min-h-8 w-full"
+                    onChange={(fit) => { setCoverFit(fit); setCoverTransform(INITIAL_COVER); edit(); }}
+                    options={[{ value: "cover", label: t("Fill folder front") },
+                      { value: "contain", label: t("Fit whole image") }]} />
+                </div>
                 <label className="block text-xs font-medium">{t("Image size")} <span aria-hidden>{Math.round(coverTransform.scale * 100)}%</span>
                   <input type="range" aria-label={t("Image size")} min="15" max="500" value={Math.round(coverTransform.scale * 100)} className="block w-full accent-blue-600"
                     onChange={(event) => { setCoverTransform({ ...coverTransform, scale: Number(event.target.value) / 100 }); edit(); }} />

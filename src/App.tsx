@@ -27,6 +27,7 @@ import { WindowsFolderIcon } from "./components/WindowsFolderIcon";
 import { CachedIconImage } from "./components/CachedIconImage";
 import { CustomIconTab } from "./components/CustomIconTab";
 import { IconDesignerTab } from "./components/IconDesignerTab";
+import { SelectMenu } from "./components/SelectMenu";
 import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
@@ -202,15 +203,10 @@ export default function App() {
                 FolderPainter
               </h1>
             </div>
-            <select
-              value={language}
-              aria-label={t("Language")}
-              onChange={(event) => setLanguage(event.target.value === "zh-CN" ? "zh-CN" : "en")}
-              className="w-[4.5rem] shrink-0 rounded-md border border-zinc-300 bg-white px-1 py-1 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
-            >
-              <option value="en" lang="en">English</option>
-              <option value="zh-CN" lang="zh-CN">简体中文</option>
-            </select>
+            <SelectMenu label={t("Language")} value={language} onChange={setLanguage}
+              className="h-7 shrink-0 px-1.5 text-[11px]"
+              options={[{ value: "en", label: "English", lang: "en" },
+                { value: "zh-CN", label: "简体中文", lang: "zh-CN" }]} />
           </div>
 
           {/* Big Folder Preview Box */}

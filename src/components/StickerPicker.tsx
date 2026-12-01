@@ -9,6 +9,7 @@ import type { SfSymbolSelection } from "../lib/sfSymbols";
 import { CachedIconImage } from "./CachedIconImage";
 import { SfSymbolPicker } from "./SfSymbolPicker";
 import { StickerCategoryTags } from "./StickerCategoryTags";
+import { SelectMenu } from "./SelectMenu";
 import { RESULTS_PANE, STICKER_TILE, StickerSearch, useStickerWindow } from "./StickerResults";
 
 const GROUPS = [
@@ -172,14 +173,11 @@ export const StickerPicker = memo(function StickerPicker({
     }));
 
   const badgeLibrary = mode === "badges" && (
-    <select aria-label={t("Badge library")} value={badgeSource}
-      className="max-w-[46%] truncate border-l border-zinc-300 bg-white py-1 pl-2 text-xs @max-[520px]:w-full @max-[520px]:max-w-none @max-[520px]:border-t @max-[520px]:border-l-0 @max-[520px]:pl-0 dark:border-zinc-700 dark:bg-zinc-900"
-      onChange={(event) => {
-        setBadgeSource(event.target.value === "sf" ? "sf" : "builtin");
-      }}>
-      <option value="builtin">{t("Built-in badges")}</option>
-      <option value="sf">{t("SF Symbols")}</option>
-    </select>
+    <div className="max-w-[52%] shrink-0 border-l border-zinc-200 pl-1 dark:border-zinc-700">
+      <SelectMenu embedded label={t("Badge library")} value={badgeSource} onChange={setBadgeSource}
+        className="min-h-7 px-1.5"
+        options={[{ value: "builtin", label: t("Built-in badges") }, { value: "sf", label: t("SF Symbols") }]} />
+    </div>
   );
 
   return (
@@ -217,17 +215,18 @@ export const StickerPicker = memo(function StickerPicker({
               {results.slice(window.start, window.end).map((item) => {
                 if ("text" in item) {
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}
-                    aria-pressed={emoji === item.id} onClick={() => onEmoji(item.id, item.text)} className={STICKER_TILE + " font-emoji text-[30px] leading-none"}>{item.text}</button>;
+                    aria-pressed={emoji === item.id} onClick={() => onEmoji(item.id, item.text)}
+                    className={STICKER_TILE + " font-emoji leading-none " + (window.compact ? "text-[26px]" : "text-[30px]")}>{item.text}</button>;
                 }
                 if ("Icon" in item) {
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}
                     aria-pressed={badge === item.id} onClick={() => onBadge(item.id)} className={STICKER_TILE}>
-                    <item.Icon className="size-7" aria-hidden />
+                    <item.Icon className={window.compact ? "size-6" : "size-7"} aria-hidden />
                   </button>;
                 }
                 return <button key={item.id} type="button" title={item.name} aria-label={item.name}
                   aria-pressed={onlineUrl === item.url} onClick={() => onOnline(item.url)} className={STICKER_TILE}>
-                  <CachedIconImage src={item.thumb} alt="" className="size-9 object-contain" />
+                  <CachedIconImage src={item.thumb} alt="" className={"object-contain " + (window.compact ? "size-8" : "size-9")} />
                 </button>;
               })}
             </div>

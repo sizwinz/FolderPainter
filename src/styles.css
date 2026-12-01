@@ -6,6 +6,75 @@
   --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
 }
 
+@layer components {
+  .select-menu-trigger {
+    @apply inline-flex min-w-0 max-w-full items-center justify-between gap-1.5 rounded-md
+      border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium
+      hover:border-zinc-400 hover:bg-zinc-50 aria-expanded:border-blue-500 aria-expanded:bg-blue-50
+      dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:border-zinc-500
+      dark:hover:bg-zinc-800 dark:aria-expanded:border-blue-500 dark:aria-expanded:bg-blue-950;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .select-menu-embedded {
+    @apply border-transparent bg-transparent dark:border-transparent dark:bg-transparent;
+  }
+
+  .select-menu-chevron {
+    @apply size-3.5 shrink-0 text-zinc-500 dark:text-zinc-400;
+    transition: transform 150ms ease;
+  }
+
+  .select-menu-trigger[aria-expanded="true"] .select-menu-chevron {
+    transform: rotate(180deg);
+  }
+
+  .select-menu-list {
+    @apply fixed m-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-200 bg-white p-1
+      text-zinc-900 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100;
+    opacity: 0;
+    transform: translateY(-4px) scale(.98);
+    transform-origin: var(--select-origin-x, left) top;
+    transition: opacity 150ms ease, transform 150ms ease, display 150ms allow-discrete, overlay 150ms allow-discrete;
+  }
+
+  .select-menu-list[data-side="top"] {
+    transform: translateY(4px) scale(.98);
+    transform-origin: var(--select-origin-x, left) bottom;
+  }
+
+  .select-menu-list:popover-open {
+    opacity: 1;
+    transform: none;
+  }
+
+  @starting-style {
+    .select-menu-list:popover-open {
+      opacity: 0;
+      transform: translateY(-4px) scale(.98);
+    }
+
+    .select-menu-list[data-side="top"]:popover-open {
+      transform: translateY(4px) scale(.98);
+    }
+  }
+
+  .select-menu-option {
+    @apply flex min-h-8 cursor-default items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs
+      aria-selected:font-semibold aria-selected:text-blue-700 dark:aria-selected:text-blue-300;
+  }
+
+  .select-menu-option[data-active="true"] {
+    @apply bg-blue-50 dark:bg-blue-950;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .select-menu-trigger, .select-menu-chevron, .select-menu-list {
+      transition: none;
+    }
+  }
+}
+
 :root {
   color-scheme: light dark;
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);

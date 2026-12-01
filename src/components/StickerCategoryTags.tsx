@@ -85,7 +85,7 @@ export function StickerCategoryTags({ label, categories, value, onChange }: {
   const collapsedRows = columns < 10 ? 1 : 2;
   const collapsedCount = columns * collapsedRows;
   const hiddenCount = Math.max(0, categories.length - collapsedCount);
-  const canExpand = hiddenCount > 0;
+  const canExpand = categories.length > columns * 2;
   const collapsed = canExpand && !expanded;
   const selectedIndex = categories.findIndex(({ id }) => id === value);
   const arranged = [...categories];

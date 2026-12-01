@@ -52,7 +52,7 @@ async function startApp(root, extraEnv = {}) {
     const context = browser.contexts()[0];
     await expect.poll(() => context.pages().length).toBeGreaterThan(0);
     const page = context.pages()[0];
-    await page.locator("select[aria-label='Language'], select[aria-label='语言']").waitFor({ state: "visible" });
+    await page.getByRole("combobox", { name: /^(Language|语言)$/ }).waitFor({ state: "visible" });
     return { page, close };
   } catch (error) {
     await close();
@@ -74,8 +74,17 @@ const test = base.extend({
   },
 });
 
+async function chooseOption(control, name) {
+  await control.click();
+  await control.page().getByRole("listbox").getByRole("option", { name, exact: true }).click();
+}
+
 async function setEnglish(page) {
-  await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("en");
+  await chooseOption(page.getByRole("combobox", { name: /^(Language|语言)$/ }), "English");
+}
+
+async function setChinese(page) {
+  await chooseOption(page.getByRole("combobox", { name: /^(Language|语言)$/ }), "简体中文");
 }
 
 async function openStickerStudio(page) {
@@ -507,11 +516,11 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     let { page } = app;
     const language = await page.evaluate(() => /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en");
     await expect(page.locator("html")).toHaveAttribute("lang", language);
-    await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("zh-CN");
+    await setChinese(page);
     await app.close();
     app = await startApp(scratch);
     ({ page } = app);
-    await expect(page.getByRole("combobox", { name: "语言" })).toHaveValue("zh-CN");
+    await expect(page.getByRole("combobox", { name: "语言" })).toHaveText("简体中文");
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (route) => route.abort());
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
@@ -705,7 +714,7 @@ test("folder colors render continuously and custom swatches survive restarts", a
     await page.screenshot({ path: info.outputPath("base-colors-720-light.png"), animations: "disabled" });
     await page.setViewportSize({ width: 1060, height: 680 });
     await page.getByRole("button", { name: "Switch to dark theme" }).click();
-    await page.getByRole("combobox", { name: "Language" }).selectOption("zh-CN");
+    await setChinese(page);
     await page.getByRole("button", { name: /^选择自定义色 / }).first().hover();
     await expect(page.getByRole("button", { name: /^删除自定义色 / }).first()).toHaveCSS("opacity", "1");
     await page.screenshot({ path: info.outputPath("base-colors-zh-dark.png"), animations: "disabled" });
@@ -741,7 +750,7 @@ test("extreme folder colors retain a smooth gradient across the whole front face
   const app = await startApp(scratch);
   try {
     const { page } = app;
-    await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("zh-CN");
+    await setChinese(page);
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
     const darkTheme = page.getByRole("button", { name: "切换到深色主题" });
     if (await darkTheme.isVisible()) await darkTheme.click();
@@ -810,12 +819,66 @@ test("extreme folder colors retain a smooth gradient across the whole front face
   }
 });
 
+test("shared menus keep selection, dismiss outside and respect reduced motion", async ({ scratch }, info) => {
+  const fixture = path.join(scratch, "Cover.bmp");
+  await writeFile(fixture, solidVisualFixture(0x05ae81, false));
+  const collections = [{ id: "test", title: "Sample collection" }];
+  await cachePage(scratch, "catalog", 0, 100, "", 1, [catalogEntry("home", "Source folder", "test")]);
+  await writeFile(path.join(scratch, "data", "cache", "collections_cache.json"), JSON.stringify({ total: 1, collections }));
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await page.setViewportSize({ width: 960, height: 650 });
+    const collection = page.getByRole("combobox", { name: "Icon collection" });
+    const catalogMenu = page.getByRole("listbox", { name: "Icon collection" });
+    await collection.click();
+    await expect(catalogMenu.getByRole("option", { name: "All collections" })).toHaveAttribute("aria-selected", "true");
+    await expect(catalogMenu).toHaveCSS("transition-duration", "0.15s, 0.15s, 0.15s, 0.15s");
+    await page.screenshot({ path: info.outputPath("icon-collection-menu.png"), animations: "disabled" });
+    await collection.click();
+    await expect(catalogMenu).toHaveCount(0);
+    await chooseOption(collection, "Sample collection");
+    await expect(collection).toHaveText("Sample collection");
+    await collection.click();
+    const search = page.getByRole("searchbox", { name: "Search icons" });
+    await search.click();
+    await expect(catalogMenu).toHaveCount(0);
+    await expect(search).toBeFocused();
+
+    await page.evaluate((chosenPath) => {
+      const dialog = window.__TAURI_INTERNALS__.convertFileSrc("plugin:dialog|open", "ipc");
+      const fetchOriginal = window.fetch;
+      window.fetch = (input, options) => input === dialog
+        ? Promise.resolve(Response.json(chosenPath, { headers: { "Tauri-Response": "ok" } }))
+        : fetchOriginal(input, options);
+    }, fixture);
+    await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
+    await page.getByRole("button", { name: "Cover image", exact: true }).click();
+    await page.getByRole("button", { name: "Choose image", exact: true }).click();
+    const fit = page.getByRole("combobox", { name: "Image fit" });
+    await expect(fit).toHaveText("Fill folder front");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await fit.press("ArrowDown");
+    const fitMenu = page.getByRole("listbox", { name: "Image fit" });
+    await expect(fitMenu).toHaveCSS("transition-duration", "0s");
+    await page.screenshot({ path: info.outputPath("cover-fit-menu.png"), animations: "disabled" });
+    await fit.press("End");
+    await fit.press("Enter");
+    await expect(fit).toHaveText("Fit whole image");
+    await expect(fit).toBeFocused();
+    await expect(fitMenu).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
 test("sticker results fill the panel and scroll independently at narrow and wide widths", async ({ scratch }, info) => {
   const app = await startApp(scratch);
   try {
     const { page } = app;
     await setEnglish(page);
-    await page.setViewportSize({ width: 720, height: 500 });
+    await page.setViewportSize({ width: 800, height: 500 });
     for (const name of ["Icon Library", "Icon Designer", "Import Image"]) {
       await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     }
@@ -829,8 +892,11 @@ test("sticker results fill the panel and scroll independently at narrow and wide
     const results = page.getByRole("group", { name: "Sticker results" });
     const first = results.getByRole("button").first();
     await expect(first).toBeInViewport({ ratio: 0.85, timeout: 15_000 });
-    await expect(first).toHaveCSS("font-size", "30px");
-    expect((await first.boundingBox()).width).toBeGreaterThanOrEqual(49);
+    await expect(first).toHaveCSS("font-size", "26px");
+    expect((await first.boundingBox()).width).toBeGreaterThanOrEqual(42);
+    const emojiTags = page.getByRole("radiogroup", { name: "Sticker category" });
+    await expect(emojiTags.getByRole("radio")).toHaveCount(10);
+    await expect(page.getByRole("button", { name: /\d+ more categories/ })).toHaveCount(0);
     const firstName = await first.getAttribute("aria-label");
     const searchBox = await search.boundingBox();
     await list.evaluate((element) => { element.scrollTop = 480; });
@@ -840,20 +906,20 @@ test("sticker results fill the panel and scroll independently at narrow and wide
     await search.fill("cat");
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(0);
     await search.fill("");
-    await page.screenshot({ path: info.outputPath("emoji-720-light.png"), animations: "disabled" });
+    await page.screenshot({ path: info.outputPath("emoji-compact-light.png"), animations: "disabled" });
 
     await page.getByRole("button", { name: "Badges", exact: true }).click();
     await expect(first).toBeInViewport({ ratio: 0.85 });
-    await expect(first.locator("svg")).toHaveCSS("width", "28px");
+    await expect(first.locator("svg")).toHaveCSS("width", "24px");
 
     if (existsSync("public/sf-symbols.local/index.json")) {
       const library = page.getByRole("combobox", { name: "Badge library" });
-      await library.selectOption("sf");
+      await chooseOption(library, "SF Symbols");
       const sfResults = page.getByRole("group", { name: "SF Symbols results" });
       const sfSearch = page.getByRole("searchbox", { name: "Search SF Symbols" });
       const libraryBox = await library.boundingBox();
       const searchField = await sfSearch.boundingBox();
-      expect(libraryBox.y).toBeGreaterThan(searchField.y);
+      expect(Math.abs(libraryBox.y + libraryBox.height / 2 - searchField.y - searchField.height / 2)).toBeLessThan(2);
       const expand = page.getByRole("button", { name: /\d+ more categories/ });
       await expect(expand).toBeVisible();
       await expect(expand).toHaveText("");
@@ -892,18 +958,54 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await expect.poll(() => sfResults.getByRole("button").count()).toBeGreaterThan(36);
       expect(wide.height).toBeGreaterThan(300);
       await page.screenshot({ path: info.outputPath("sf-symbols-wide-dark.png"), animations: "disabled" });
+      await page.setViewportSize({ width: 800, height: 500 });
+      const controls = page.getByRole("region", { name: "Sticker controls" });
+      const horizontal = controls.getByRole("group", { name: "Horizontal alignment" });
+      const vertical = controls.getByRole("group", { name: "Vertical alignment" });
+      const weight = controls.getByRole("combobox", { name: "Badge weight" });
+      const remove = controls.getByRole("button", { name: "Remove sticker" });
+      await expect.poll(async () => {
+        const [selector, alignment] = await Promise.all([weight.boundingBox(), horizontal.boundingBox()]);
+        return alignment.y - selector.y - selector.height;
+      }).toBeGreaterThan(0);
+      await expect(remove).toBeInViewport({ ratio: 0.99 });
+      const [left, right, deleteButton] = await Promise.all(
+        [horizontal, vertical, remove].map((control) => control.boundingBox()));
+      expect(right.y).toBe(left.y);
+      expect(Math.abs(deleteButton.y + deleteButton.height / 2 - left.y - left.height / 2)).toBeLessThan(1);
+      await expect(symbol.locator("svg")).toHaveCSS("width", "28px");
+      await page.screenshot({ path: info.outputPath("sf-symbols-compact-dark.png"), animations: "disabled" });
+      await weight.press("Enter");
+      const menu = page.getByRole("listbox", { name: "Badge weight" });
+      await expect(menu.getByRole("option", { name: "Regular" })).toHaveAttribute("aria-selected", "true");
+      await expect(menu).toHaveAttribute("data-side", "top");
+      await page.screenshot({ path: info.outputPath("badge-weight-menu-dark.png"), animations: "disabled" });
+      await weight.press("Home");
+      await weight.press("Enter");
+      await expect(weight).toHaveText("Thin");
+      await expect(weight).toBeFocused();
+      await weight.press("ArrowDown");
+      await weight.press("End");
+      await weight.press("Escape");
+      await expect(weight).toHaveText("Thin");
+      await expect(menu).toHaveCount(0);
+
       await page.setViewportSize({ width: 720, height: 500 });
       await expect(page.getByRole("complementary")).toHaveCSS("width", "208px");
       const canvas = page.getByRole("img", { name: "Design preview" });
-      const canvasBox = await canvas.boundingBox();
       const canvasCard = page.getByRole("region", { name: "Icon canvas" });
       expect((await canvasCard.boundingBox()).width).toBeGreaterThanOrEqual(282);
-      const controls = page.getByRole("region", { name: "Sticker controls" });
+      const browser = page.getByRole("region", { name: "Browse stickers" });
+      await expect.poll(async () => {
+        const [preview, picker] = await Promise.all([canvasCard.boundingBox(), browser.boundingBox()]);
+        return picker.y - preview.y - preview.height;
+      }).toBeGreaterThan(0);
+      expect((await browser.boundingBox()).width).toBeGreaterThanOrEqual(240);
+      await controls.scrollIntoViewIfNeeded();
+      const canvasBox = await canvas.boundingBox();
       await controls.evaluate((element) => { element.scrollTop = element.scrollHeight; });
       await expect.poll(() => controls.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
       expect(await canvas.boundingBox()).toEqual(canvasBox);
-      const horizontal = controls.getByRole("group", { name: "Horizontal alignment" });
-      const vertical = controls.getByRole("group", { name: "Vertical alignment" });
       await expect(horizontal.getByRole("button")).toHaveCount(3);
       await expect(vertical.getByRole("button")).toHaveCount(3);
       await page.mouse.move(1, 1);
@@ -929,8 +1031,6 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       expect(await readColor()).toEqual(textColor);
 
       await page.setViewportSize({ width: 1640, height: 960 });
-      const weight = controls.getByRole("combobox", { name: "Badge weight" });
-      const remove = controls.getByRole("button", { name: "Remove sticker" });
       await expect.poll(async () => {
         const boxes = await Promise.all([weight, horizontal, vertical, remove].map((control) => control.boundingBox({ timeout: 1000 })));
         const centers = boxes.map((box) => box.y + box.height / 2);
@@ -1148,12 +1248,12 @@ test("badges support category, bilingual search and weights that match the stage
     await expect.poll(() => canvasPng(page)).not.toBe(untinted);
     const regular = await canvasPng(page);
     const weight = page.getByRole("combobox", { name: "Badge weight" });
-    await expect(weight).toHaveValue("Regular");
-    await weight.selectOption("Thin");
+    await expect(weight).toHaveText("Regular");
+    await chooseOption(weight, "Thin");
     await expect(stage).toBeEnabled();
     const thinCanvas = await canvasPng(page);
     expect(thinCanvas).not.toBe(regular);
-    await weight.selectOption("Thick");
+    await chooseOption(weight, "Thick");
     await expect(stage).toBeEnabled();
     const thickCanvas = await canvasPng(page);
     expect(thickCanvas).not.toBe(thinCanvas);
@@ -1238,7 +1338,7 @@ test("optical alignment preserves the visible margins when the sticker changes",
     await page.screenshot({ path: info.outputPath("optical-text.png"), animations: "disabled" });
 
     await page.getByRole("button", { name: "Badges", exact: true }).click();
-    await page.getByRole("combobox", { name: "Badge library" }).selectOption("sf");
+    await chooseOption(page.getByRole("combobox", { name: "Badge library" }), "SF Symbols");
     const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
     for (const [name, filename] of [
       ["camera.macro.circle.fill", "optical-flower.png"],
@@ -1328,7 +1428,7 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     await page.setViewportSize({ width: 1260, height: 800 });
     await openStickerStudio(page);
     await page.getByRole("button", { name: "Badges", exact: true }).click();
-    await page.getByRole("combobox", { name: "Badge library" }).selectOption("sf");
+    await chooseOption(page.getByRole("combobox", { name: "Badge library" }), "SF Symbols");
     const results = page.getByLabel("SF Symbols results");
     const category = page.getByRole("radiogroup", { name: "SF Symbols category" });
     const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
@@ -1383,18 +1483,17 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
       }
       return matching;
     }, badgeRgb);
-    await expect(weight).toHaveValue("Regular");
+    await expect(weight).toHaveText("Regular");
     const regularPixels = await badgePixels();
 
-    await weight.selectOption("Thin");
+    await chooseOption(weight, "Thin");
     await expect(renderedPath).toHaveAttribute("d", thinPath);
     await expect(stage).toBeEnabled();
     const thinPixels = await badgePixels();
     expect(thinPixels).toBeGreaterThan(0);
     expect(thinPixels).toBeLessThan(regularPixels);
 
-    await expect(weight.locator("option[value=Thick]")).toHaveText("Bold");
-    await weight.selectOption("Thick");
+    await chooseOption(weight, "Bold");
     await expect(renderedPath).toHaveAttribute("d", boldPath);
     await expect(stage).toBeEnabled();
     expect(await badgePixels()).toBeGreaterThan(regularPixels);
@@ -1402,7 +1501,7 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     await stage.click();
     await expect(stagedPreview).toHaveAttribute("src", boldCanvas);
 
-    await weight.selectOption("Regular");
+    await chooseOption(weight, "Regular");
     await expect(stage).toBeEnabled();
     expect(await canvasPng(page)).toBe(regularCanvas);
 

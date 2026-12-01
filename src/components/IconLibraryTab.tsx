@@ -1,5 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Database, Globe, Loader2, Search, X } from "lucide-react";
+import { SelectMenu } from "./SelectMenu";
 import { fetchCollections, fetchIcons, clearIconCache } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
 import type { CatalogResponse, CollectionItem, IconItem } from "../lib/types";
@@ -181,11 +182,10 @@ export function IconLibraryTab({ selectedCatalogId, onSelectIcon }: {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <select className={FIELD + " w-auto max-w-full sm:max-w-48"} aria-label={t("Icon collection")} value={category}
-          onChange={(event) => { setCategory(event.target.value); setDisplayLimit(DISPLAY_PAGE); }}>
-          <option value="all">{t("All collections")}</option>
-          {collections.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-        </select>
+        <SelectMenu label={t("Icon collection")} value={category} className="min-h-9 sm:max-w-48"
+          onChange={(value) => { setCategory(value); setDisplayLimit(DISPLAY_PAGE); }}
+          options={[{ value: "all", label: t("All collections") },
+            ...collections.map((item) => ({ value: item.id, label: item.title }))]} />
         <div className="relative min-w-32 flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-zinc-500" aria-hidden />
           <input className={FIELD + " pl-9 pr-8 [&::-webkit-search-cancel-button]:hidden"} type="search"

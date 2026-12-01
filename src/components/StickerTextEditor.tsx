@@ -18,7 +18,7 @@ export function StickerTextEditor({ value, onText, style, onStyle, fonts, fontsU
   const [query, setQuery] = useState("");
   const term = useDeferredValue(query.trim().toLowerCase());
   const choices = ["", ...fonts].filter((font) => (font || t("System default")).toLowerCase().includes(term));
-  const virtual = useStickerWindow(choices.length, term, 118, 74);
+  const virtual = useStickerWindow(choices.length, term, { width: 118, height: 74 });
   const sample = value.trim() || "Aa 123";
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">

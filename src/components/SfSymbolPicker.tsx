@@ -73,7 +73,7 @@ export function SfSymbolPicker({ selected, onSelect, searchTrailing, query, cate
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 [@media(max-height:560px)]:gap-2">
       <StickerSearch label={t("Search SF Symbols")} placeholder={t("Search")} value={query} onChange={onQuery} trailing={searchTrailing} />
       <StickerCategoryTags label={t("SF Symbols category")} value={category}
         onChange={onCategory}
@@ -103,7 +103,7 @@ export function SfSymbolPicker({ selected, onSelect, searchTrailing, query, cate
                   disabled={!outline} aria-pressed={selected === name}
                   onClick={() => outline && onSelect({ name, outline, weights: index.hasWeights ? { block, offset } : undefined })}>
                   {outline ? (
-                    <svg viewBox="0 0 24 24" fill="currentColor" className="size-8" aria-hidden>
+                    <svg viewBox="0 0 24 24" fill="currentColor" className={window.compact ? "size-7" : "size-8"} aria-hidden>
                       <path d={outline} />
                     </svg>
                   ) : <span className="size-3 rounded bg-zinc-300 dark:bg-zinc-700" aria-hidden />}
