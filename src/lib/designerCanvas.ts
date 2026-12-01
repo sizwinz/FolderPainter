@@ -280,19 +280,30 @@ export function stickerAlignmentOffset(
 
 type CoverLayer = { image: HTMLImageElement; box: Box; fill: CoverFill; opacity: number };
 const COVER_LIGHTING = Array.from({ length: 511 }, (_, tone) => {
-  // Expand the folder's lighting range while leaving room at both ends of the image.
-  const light = Math.max(0, Math.min(1, (tone / 510 - 0.5) / 0.38));
-  const black = 3 + 24 * light;
-  const white = 170 + 78 * light;
-  return { gain: (white - black) / 255, black };
+  // The front's midtone uses the source exposure. The folder texture sets
+  // the relative brightness of highlights and shadows around that point.
+  const light = tone / 510 - 0.73;
+  return { shadow: 1 + Math.min(0, light) * 0.95, highlight: -Math.expm1(-Math.max(0, light) * 6.5) };
+});
+const COVER_SOURCE = Array.from({ length: 256 }, (_, peak) => {
+  const shoulder = Math.max(0, peak - 237);
+  const reference = peak - 0.35 * shoulder ** 2 / (255 - 237);
+  return { exposure: peak > 0 ? reference / peak : 1, headroom: 1 - reference / 254 };
 });
 const REAR_SHIFT = 8;
-const REAR_SHADE = 0.94;
+const REAR_SHADE = 0.98;
 // Shift the raised tab at full strength, then taper across the narrow right shoulder.
 const REAR_SAMPLE_SHIFT = Array.from({ length: CANVAS_SIZE }, (_, x) =>
   Math.round(REAR_SHIFT * Math.max(0, Math.min(1, (134 - x) / 16))),
 );
 let coverContext: CanvasRenderingContext2D | null | undefined;
+
+function coverGain(data: Uint8ClampedArray, offset: number, shadow: number, highlight: number) {
+  const peak = Math.max(data[offset], data[offset + 1], data[offset + 2]);
+  const { exposure, headroom } = COVER_SOURCE[peak];
+  // Reserve highlight detail, then apply the same screen-like gain to all three channels.
+  return exposure * (shadow + highlight * headroom);
+}
 
 function compositeCover(texture: FolderTexture, cover: CoverLayer) {
   if (!cover.opacity) return texture.pixels;
@@ -321,11 +332,12 @@ function compositeCover(texture: FolderTexture, cover: CoverLayer) {
     const backOffset = offset + (whole && front < 1 ? REAR_SAMPLE_SHIFT[pixel % CANVAS_SIZE] * 4 : 0);
     const backAmount = whole ? (1 - front) * output[backOffset + 3] / 255 * cover.opacity : 0;
     const baseAmount = 1 - frontAmount - backAmount;
-    const { gain, black } = COVER_LIGHTING[texture.tones[pixel]];
+    const { shadow, highlight } = COVER_LIGHTING[texture.tones[pixel]];
+    const frontGain = frontAmount ? coverGain(output, offset, shadow, highlight) * frontAmount : 0;
+    const backGain = backAmount ? coverGain(output, backOffset, shadow * REAR_SHADE, highlight * REAR_SHADE) * backAmount : 0;
     for (let channel = 0; channel < 3; channel++) {
-      const frontColor = output[offset + channel] * gain + black;
-      const backColor = (output[backOffset + channel] * gain + black) * REAR_SHADE;
-      output[offset + channel] = base[offset + channel] * baseAmount + frontColor * frontAmount + backColor * backAmount;
+      output[offset + channel] = base[offset + channel] * baseAmount +
+        output[offset + channel] * frontGain + output[backOffset + channel] * backGain;
     }
     output[offset + 3] = alpha;
   }

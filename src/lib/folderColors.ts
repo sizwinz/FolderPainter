@@ -46,6 +46,8 @@ function toSrgb(value: number) {
 export function createFolderColorSampler({ hue, sat, lit }: FolderColor, flat = false) {
   const baseLightness = flat ? lit / 100 : folderLightness(lit);
   const concentration = sat / 100;
+  const nearWhite = flat ? 0 : (Math.max(0, (lit - 76) / 24) * (1 - concentration)) ** 2;
+  const paperLightness = 0.97 - 0.7 * (1 - lit / 100);
   const distanceFromMidtone = 2 * lit / 100 - 1;
   const pigmentLimit = 0.94 - 0.23 * distanceFromMidtone ** 4;
   const hueFactors = [0, 8, 4].map((offset) => {
@@ -53,7 +55,12 @@ export function createFolderColorSampler({ hue, sat, lit }: FolderColor, flat = 
     return -Math.max(-1, Math.min(sector - 3, 9 - sector, 1));
   });
   return (shade = 0) => {
-    const lightness = baseLightness + shade;
+    // Fit neutral highlights into the remaining headroom and keep the shaded
+    // face close to white. Saturated paints continue to use the pigment curve.
+    const paint = baseLightness + shade;
+    const headroom = 1 - paperLightness;
+    const paper = paperLightness - headroom * Math.expm1(-0.36 * shade / headroom);
+    const lightness = paint + (paper - paint) * nearWhite;
     if (lightness === 0) return [0, 0, 0];
     const neutral = toLinear(lightness);
     const amplitude = pigmentLimit * Math.max(0, 0.5 - Math.hypot(lightness - 0.5, 0.04));

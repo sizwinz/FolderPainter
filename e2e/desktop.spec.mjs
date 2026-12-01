@@ -813,16 +813,18 @@ test("extreme folder colors retain a smooth gradient across the whole front face
     const saturation = page.getByRole("slider", { name: "饱和度", exact: true });
     const lightness = page.getByRole("slider", { name: "亮度", exact: true });
     const cases = [
-      { preset: "石墨灰", hue: 218, lightness: 0, key: "Home", name: "dark-blue" },
-      { preset: "翡翠绿", hue: 143, lightness: 100, key: "End", name: "light-green" },
+      { preset: "石墨灰", hue: 218, saturation: 100, lightness: 0, key: "Home", name: "dark-blue" },
+      { preset: "翡翠绿", hue: 143, saturation: 100, lightness: 100, key: "End", name: "light-green" },
+      { preset: "银白色", hue: 218, saturation: 0, lightness: 100, key: "End", name: "near-white" },
     ];
     for (const sample of cases) {
       await page.getByRole("button", { name: sample.preset, exact: true }).click();
-      await saturation.press("End");
+      await saturation.press(sample.saturation ? "End" : "Home");
       await lightness.press(sample.key);
       await expect(page.getByRole("slider", { name: "色相", exact: true })).toHaveValue(String(sample.hue));
-      await expect(saturation).toHaveValue("100");
+      await expect(saturation).toHaveValue(String(sample.saturation));
       await expect(lightness).toHaveValue(String(sample.lightness));
+      if (!sample.saturation) await expect(page.getByText("#F7F7F7", { exact: true })).toBeVisible();
       sample.stats = await page.getByRole("img", { name: "设计预览" }).evaluate((canvas) => {
         const context = canvas.getContext("2d");
         const { data, width } = context.getImageData(0, 0, canvas.width, canvas.height);
@@ -856,7 +858,7 @@ test("extreme folder colors retain a smooth gradient across the whole front face
       await page.mouse.move(1, 1);
       await page.screenshot({ path: info.outputPath(sample.name + ".png"), animations: "disabled" });
     }
-    for (const { name, stats } of cases) {
+    for (const { name, stats } of cases.slice(0, 2)) {
       const { diagonal, min, max } = stats;
       const steps = diagonal.slice(1).map((value, index) => diagonal[index] - value);
       expect(Math.min(...steps), name + " minimum tonal change").toBeGreaterThan(1.5);
@@ -867,6 +869,11 @@ test("extreme folder colors retain a smooth gradient across the whole front face
     }
     expect(cases[0].stats.diagonal.at(-1)).toBeGreaterThan(24);
     expect(cases[1].stats.diagonal[0]).toBeLessThan(242);
+    const white = cases[2].stats;
+    expect(white.diagonal[0]).toBeGreaterThan(248);
+    expect(white.diagonal.at(-1)).toBeGreaterThan(230);
+    expect(white.diagonal[0] - white.diagonal.at(-1)).toBeGreaterThan(8);
+    expect(white.max).toBeLessThan(254);
   } finally {
     await app.close();
   }
@@ -950,6 +957,11 @@ test("cover modes preserve the folder contour and texture without clipping highl
         pattern[pixel + 1] = 245;
         pattern[pixel + 2] = 35;
       }
+      if (x >= 22 && x <= 34) {
+        pattern[pixel] = 35;
+        pattern[pixel + 1] = 102;
+        pattern[pixel + 2] = 226;
+      }
     }
   }
   await Promise.all([writeFile(white, solidVisualFixture(0xffffff, false)), writeFile(striped, pattern)]);
@@ -1001,6 +1013,8 @@ test("cover modes preserve the folder contour and texture without clipping highl
         lowerRight: read(next, 232, 201),
         bottom: read(next, 180, 202),
         brightest: Math.max(...Array.from({ length: 110 }, (_, y) => read(next, 180, y + 65)[0])),
+        orange: read(next, 128, 125),
+        litOrange: read(next, 128, 67),
         rearStripe: stripeCenter(50),
         frontStripe: stripeCenter(95),
       };
@@ -1015,7 +1029,9 @@ test("cover modes preserve the folder contour and texture without clipping highl
     for (const sample of [front.belowTab, front.shoulder, front.lowerLeft, front.lowerRight, front.bottom]) {
       expect(new Set(sample).size).toBe(1);
     }
-    expect(front.brightest).toBeLessThan(250);
+    expect(front.brightest).toBeGreaterThan(248);
+    expect(front.brightest).toBeLessThan(254);
+    expect(front.bottom[0]).toBeGreaterThan(220);
     expect(front.shoulder[0] - front.bottom[0]).toBeGreaterThan(22);
     await page.screenshot({ path: info.outputPath("cover-front.png"), animations: "disabled" });
 
@@ -1032,9 +1048,14 @@ test("cover modes preserve the folder contour and texture without clipping highl
 
     await page.getByRole("button", { name: "Replace image" }).click();
     await expect.poll(async () => (await compare()).frontStripe).not.toBeNull();
-    const { rearStripe, frontStripe } = await compare();
+    const { rearStripe, frontStripe, orange, litOrange } = await compare();
     expect(rearStripe).not.toBeNull();
     expect(Math.abs(frontStripe - rearStripe - 8)).toBeLessThanOrEqual(1);
+    for (const [channel, source] of [226, 102, 35].entries()) {
+      expect(Math.abs(orange[channel] - source)).toBeLessThanOrEqual(2);
+    }
+    expect(litOrange[0]).toBeGreaterThan(orange[0]);
+    expect(Math.abs(litOrange[2] / litOrange[0] - orange[2] / orange[0])).toBeLessThan(0.01);
     const align = page.getByRole("group", { name: "Cover alignment" });
     const top = align.getByRole("button", { name: "Align top", exact: true });
     await top.click();
