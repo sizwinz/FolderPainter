@@ -17,7 +17,7 @@ const AXES = [
   ] },
 ] as const;
 
-const symbolNames = new Set<string>(AXES.flatMap(({ modes }) => modes.map(([, name]) => name)));
+const symbolNames = new Set<string>(AXES.flatMap(({ modes }) => modes.flatMap(([, name]) => [name, name + ".fill"])));
 let symbols: Promise<Map<string, string>> | undefined;
 function alignmentSymbols() {
   symbols ??= loadSfSymbolIndex().then(async ({ symbols, blockSize }) => {
@@ -46,14 +46,15 @@ export function StickerAlignment({ alignment, onAlign, onNudge }: {
         <div key={key} role="group" aria-label={t(label)}
           className="flex items-center gap-0.5 rounded-lg border border-zinc-200 p-0.5 dark:border-zinc-800">
           {modes.map(([mode, symbol, Icon], index) => {
-            const path = icons?.get(symbol);
+            const selected = alignment[key] === index;
+            const path = (selected ? icons?.get(symbol + ".fill") : undefined) ?? icons?.get(symbol);
             return (
               <button key={mode} type="button" aria-label={t(mode)} title={t(mode)}
-                aria-pressed={alignment[key] === index} onClick={() => onAlign(key, index as Alignment)}
+                aria-pressed={selected} onClick={() => onAlign(key, index as Alignment)}
                 onKeyDown={onNudge}
                 className="grid size-8 place-items-center rounded-md border border-transparent hover:bg-zinc-100 aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300">
                 {path ? <svg viewBox="0 0 24 24" className="size-5" fill="currentColor" aria-hidden><path d={path} /></svg>
-                  : <Icon className="size-4" aria-hidden />}
+                  : <Icon className="size-4" fill={selected ? "currentColor" : "none"} aria-hidden />}
               </button>
             );
           })}

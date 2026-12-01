@@ -59,8 +59,8 @@ export function FolderColorPanel({ className, color, onChange, flat = false }: {
 
   return (
     <section className={className} aria-labelledby={sectionId}>
-      <div className={"flex flex-wrap items-center gap-2 " + (flat ? "justify-end" : "justify-between")}>
-        <h2 id={sectionId} className={flat ? "sr-only" : "text-sm font-semibold"}>{t(flat ? "Color" : "Folder color")}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id={sectionId} className={flat ? "text-xs font-semibold" : "text-sm font-semibold"}>{t(flat ? "Sticker color" : "Folder color")}</h2>
         <span className="inline-flex select-text items-center gap-1.5 rounded-md border border-zinc-200 px-2 py-1 font-mono text-xs text-zinc-700 dark:border-zinc-700 dark:text-zinc-200">
           <span aria-hidden className="size-3 rounded-full border border-black/20 dark:border-white/25" style={{ backgroundColor: currentHex }} />
           {currentHex}

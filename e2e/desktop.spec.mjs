@@ -88,16 +88,10 @@ async function openTextSticker(page) {
 }
 
 async function selectStickerColor(page, color = "Sky Blue") {
-  const control = page.getByRole("button", { name: "Sticker color", exact: true });
-  if (await control.getAttribute("aria-expanded") !== "true") await control.click();
   const panel = page.getByRole("region", { name: "Sticker color", exact: true });
   const swatch = panel.getByRole("button", { name: color, exact: true });
   await swatch.click();
-  const channels = await swatch.evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
-  await panel.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(panel).toBeHidden();
-  await expect(control).toBeFocused();
-  return channels;
+  return swatch.evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
 }
 
 async function emitNativeDrag(page, event, paths, inside = true, zoneId = "folder-drop-zone") {
@@ -565,7 +559,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await textTab.click();
     await expect(input).toHaveValue("甲乙");
     await input.fill("甲🐈乙");
-    await expect(page.getByRole("button", { name: "贴纸颜色", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "贴纸颜色", exact: true })).toBeVisible();
     await emojiTab.click();
     await expect(cat).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("searchbox", { name: "搜索 Emoji" })).toHaveValue("猫");
@@ -862,17 +856,25 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       expect(libraryBox.y).toBeGreaterThan(searchField.y);
       const expand = page.getByRole("button", { name: /\d+ more categories/ });
       await expect(expand).toBeVisible();
+      await expect(expand).toHaveText("");
       await expect(sfResults.getByRole("button").first()).toBeInViewport({ ratio: 0.8 });
       await expand.click();
+      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
+      const lastCategory = tags.getByRole("radio").last();
+      await expect(lastCategory).toBeInViewport({ ratio: 0.99 });
+      await expect(tags.locator("..")).toHaveCSS("overflow-y", "clip");
+      const collapse = page.getByRole("button", { name: "Fewer categories" });
+      await expect(collapse).toBeInViewport({ ratio: 0.99 });
+      await expect(collapse).toHaveText("");
+      await page.screenshot({ path: info.outputPath("sticker-categories-expanded.png"), animations: "disabled" });
       const arrows = page.getByRole("radio", { name: "Arrows", exact: true });
       await arrows.click();
-      await page.getByRole("button", { name: "Fewer categories" }).click();
+      await collapse.click();
       await expect(arrows).toBeChecked();
       await expect(arrows).toBeInViewport({ ratio: 0.9 });
       await page.getByRole("radio", { name: "All categories", exact: true }).click();
       await page.setViewportSize({ width: 1120, height: 700 });
       await expect(expand).toBeVisible();
-      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
       await expect.poll(() => tags.getByRole("radio").evaluateAll((buttons) =>
         new Set(buttons.map((button) => button.getBoundingClientRect().y)).size)).toBeLessThanOrEqual(2);
       await page.setViewportSize({ width: 1260, height: 800 });
@@ -912,7 +914,8 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await openTextSticker(page);
       const input = page.getByRole("textbox", { name: "Text & emoji" });
       await input.fill("Aa 123");
-      const readColor = () => page.getByRole("button", { name: "Sticker color", exact: true }).locator("span")
+      const colorPanel = page.getByRole("region", { name: "Sticker color", exact: true });
+      const readColor = () => colorPanel.getByText(/^#[\da-f]{6}$/i).locator("span")
         .evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
       expect(await readColor()).toEqual(badgeColor);
       await expect(page.getByRole("button", { name: "Bold", exact: true })).toBeVisible();
@@ -925,18 +928,23 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await sfResults.getByRole("button").first().click();
       expect(await readColor()).toEqual(textColor);
 
-      await page.setViewportSize({ width: 1260, height: 900 });
-      const previewBox = await canvas.boundingBox();
-      await page.getByRole("button", { name: "Sticker color", exact: true }).click();
-      const colorPanel = page.getByRole("region", { name: "Sticker color", exact: true });
+      await page.setViewportSize({ width: 1640, height: 960 });
+      const weight = controls.getByRole("combobox", { name: "Badge weight" });
+      const remove = controls.getByRole("button", { name: "Remove sticker" });
+      await expect.poll(async () => {
+        const boxes = await Promise.all([weight, horizontal, vertical, remove].map((control) => control.boundingBox({ timeout: 1000 })));
+        const centers = boxes.map((box) => box.y + box.height / 2);
+        return Math.max(...centers) - Math.min(...centers);
+      }).toBeLessThan(2);
+      await expect(page.getByRole("button", { name: "Sticker color", exact: true })).toHaveCount(0);
+      await expect(colorPanel.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
       await expect(colorPanel.getByRole("group", { name: "Default colors" })).toBeVisible();
-      await expect(colorPanel.getByRole("slider", { name: "Saturation" })).toBeVisible();
+      await expect(colorPanel.getByRole("slider", { name: "Lightness" })).toBeInViewport({ ratio: 1 });
+      const previewBox = await canvas.boundingBox();
       const panelBox = await colorPanel.boundingBox();
       expect(panelBox.y).toBeGreaterThan(previewBox.y + previewBox.height);
       expect(panelBox.x + panelBox.width).toBeLessThan((await canvasCard.boundingBox()).x + (await canvasCard.boundingBox()).width);
-      expect(await canvas.boundingBox()).toEqual(previewBox);
       await page.screenshot({ path: info.outputPath("sticker-color.png"), animations: "disabled" });
-      await colorPanel.getByRole("button", { name: "Close", exact: true }).click();
     }
   } finally {
     await app.close();
@@ -1397,6 +1405,19 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     await weight.selectOption("Regular");
     await expect(stage).toBeEnabled();
     expect(await canvasPng(page)).toBe(regularCanvas);
+
+    const readPath = async (name) => {
+      const id = index.symbols.findIndex(([symbol]) => symbol === name);
+      const block = JSON.parse(await readFile(`${pack}/paths-${Math.floor(id / index.blockSize)}.json`, "utf8"));
+      return block[id % index.blockSize];
+    };
+    const center = page.getByRole("button", { name: "Align horizontally centered" });
+    const top = page.getByRole("button", { name: "Align top", exact: true });
+    await expect(center).toHaveAttribute("aria-pressed", "true");
+    await expect(center.locator("path")).toHaveAttribute("d", await readPath("align.horizontal.center.fill"));
+    await expect(top.locator("path")).toHaveAttribute("d", await readPath("align.vertical.top"));
+    await top.click();
+    await expect(top.locator("path")).toHaveAttribute("d", await readPath("align.vertical.top.fill"));
   } finally {
     await app.close();
   }

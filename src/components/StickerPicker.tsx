@@ -183,7 +183,7 @@ export const StickerPicker = memo(function StickerPicker({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 [@media(max-height:560px)]:gap-2">
       <div className="grid shrink-0 grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900" role="group" aria-label={t("Sticker source")}>
         {OPTIONS.map(({ id, label, Icon }) => (
           <button key={id} type="button" aria-pressed={mode === id} aria-label={t(label)} title={t(label)}
