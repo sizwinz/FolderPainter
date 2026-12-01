@@ -280,11 +280,18 @@ export function stickerAlignmentOffset(
 
 type CoverLayer = { image: HTMLImageElement; box: Box; fill: CoverFill; opacity: number };
 const COVER_LIGHTING = Array.from({ length: 511 }, (_, tone) => {
+  // Expand the folder's lighting range while leaving room at both ends of the image.
   const light = Math.max(0, Math.min(1, (tone / 510 - 0.5) / 0.38));
-  const black = 2 + 15 * light;
-  const white = 207 + 40 * light;
+  const black = 3 + 24 * light;
+  const white = 170 + 78 * light;
   return { gain: (white - black) / 255, black };
 });
+const REAR_SHIFT = 8;
+const REAR_SHADE = 0.94;
+// Shift the raised tab at full strength, then taper across the narrow right shoulder.
+const REAR_SAMPLE_SHIFT = Array.from({ length: CANVAS_SIZE }, (_, x) =>
+  Math.round(REAR_SHIFT * Math.max(0, Math.min(1, (134 - x) / 16))),
+);
 let coverContext: CanvasRenderingContext2D | null | undefined;
 
 function compositeCover(texture: FolderTexture, cover: CoverLayer) {
@@ -300,15 +307,25 @@ function compositeCover(texture: FolderTexture, cover: CoverLayer) {
   const result = coverContext.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
   const output = result.data;
   const base = texture.pixels.data;
+  const whole = cover.fill === "whole";
   for (let pixel = 0; pixel < texture.tones.length; pixel++) {
     const offset = pixel * 4;
     const alpha = base[offset + 3];
-    const mask = cover.fill === "front" ? texture.front[pixel] : 255;
-    const amount = alpha ? (output[offset + 3] / 255) * (mask / 255) * cover.opacity : 0;
+    if (alpha === 0) {
+      output[offset + 3] = 0;
+      continue;
+    }
+    const front = texture.front[pixel] / 255;
+    const frontAmount = front * output[offset + 3] / 255 * cover.opacity;
+    // The shifted sample is to the right of the current pixel and is still unmodified.
+    const backOffset = offset + (whole && front < 1 ? REAR_SAMPLE_SHIFT[pixel % CANVAS_SIZE] * 4 : 0);
+    const backAmount = whole ? (1 - front) * output[backOffset + 3] / 255 * cover.opacity : 0;
+    const baseAmount = 1 - frontAmount - backAmount;
     const { gain, black } = COVER_LIGHTING[texture.tones[pixel]];
-    for (let channel = offset; channel < offset + 3; channel++) {
-      const lit = output[channel] * gain + black;
-      output[channel] = base[channel] + (lit - base[channel]) * amount;
+    for (let channel = 0; channel < 3; channel++) {
+      const frontColor = output[offset + channel] * gain + black;
+      const backColor = (output[backOffset + channel] * gain + black) * REAR_SHADE;
+      output[offset + channel] = base[offset + channel] * baseAmount + frontColor * frontAmount + backColor * backAmount;
     }
     output[offset + 3] = alpha;
   }

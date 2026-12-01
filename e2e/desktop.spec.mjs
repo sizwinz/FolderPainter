@@ -945,6 +945,11 @@ test("cover modes preserve the folder contour and texture without clipping highl
       pattern[pixel] = 180 + x;
       pattern[pixel + 1] = 70 + y * 3;
       pattern[pixel + 2] = 225 - x * 3;
+      if (x === 10 || x === 11) {
+        pattern[pixel] = 30;
+        pattern[pixel + 1] = 245;
+        pattern[pixel + 2] = 35;
+      }
     }
   }
   await Promise.all([writeFile(white, solidVisualFixture(0xffffff, false)), writeFile(striped, pattern)]);
@@ -977,6 +982,14 @@ test("cover modes preserve the folder contour and texture without clipping highl
       const former = context.getImageData(0, 0, canvas.width, canvas.height).data;
       const next = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
       const read = (data, x, y) => [...data.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3)];
+      const stripeCenter = (y) => {
+        const stripe = [];
+        for (let x = 40; x < 86; x++) {
+          const [red, green, blue] = read(next, x, y);
+          if (green - Math.max(red, blue) > 55) stripe.push(x);
+        }
+        return stripe.length ? (stripe[0] + stripe.at(-1)) / 2 : null;
+      };
       return {
         sameSilhouette: next.every((value, index) => index % 4 !== 3 || former[index] === value),
         sameOpaquePixels: next.every((value, index) => next[index - index % 4 + 3] !== 255 || former[index] === value),
@@ -988,6 +1001,8 @@ test("cover modes preserve the folder contour and texture without clipping highl
         lowerRight: read(next, 232, 201),
         bottom: read(next, 180, 202),
         brightest: Math.max(...Array.from({ length: 110 }, (_, y) => read(next, 180, y + 65)[0])),
+        rearStripe: stripeCenter(50),
+        frontStripe: stripeCenter(95),
       };
     }, base);
     await page.getByRole("button", { name: "Choose image" }).click();
@@ -1001,7 +1016,7 @@ test("cover modes preserve the folder contour and texture without clipping highl
       expect(new Set(sample).size).toBe(1);
     }
     expect(front.brightest).toBeLessThan(250);
-    expect(front.shoulder[0] - front.bottom[0]).toBeGreaterThan(8);
+    expect(front.shoulder[0] - front.bottom[0]).toBeGreaterThan(22);
     await page.screenshot({ path: info.outputPath("cover-front.png"), animations: "disabled" });
 
     await fill.getByRole("button", { name: "Whole folder" }).click();
@@ -1016,7 +1031,10 @@ test("cover modes preserve the folder contour and texture without clipping highl
     await opacity.press("End");
 
     await page.getByRole("button", { name: "Replace image" }).click();
-    await expect.poll(async () => new Set((await compare()).tab).size).toBeGreaterThan(1);
+    await expect.poll(async () => (await compare()).frontStripe).not.toBeNull();
+    const { rearStripe, frontStripe } = await compare();
+    expect(rearStripe).not.toBeNull();
+    expect(Math.abs(frontStripe - rearStripe - 8)).toBeLessThanOrEqual(1);
     const align = page.getByRole("group", { name: "Cover alignment" });
     const top = align.getByRole("button", { name: "Align top", exact: true });
     await top.click();
