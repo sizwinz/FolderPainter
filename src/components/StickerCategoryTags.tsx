@@ -95,7 +95,6 @@ export function StickerCategoryTags({ label, categories, value, onChange }: {
   const visibleCount = collapsed ? collapsedCount : arranged.length;
   const rows = Math.ceil(arranged.length / columns);
   const displayedRows = collapsed ? collapsedRows : rows;
-  const peek = collapsed && collapsedRows === 1;
   const toggleLabel = expanded ? t("Fewer categories") : t("{count} more categories", { count: hiddenCount });
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -119,8 +118,8 @@ export function StickerCategoryTags({ label, categories, value, onChange }: {
     <div className="relative shrink-0 [--category-height:2.25rem] [--category-width:2.125rem] [@media(max-height:560px)]:[--category-height:1.625rem] [@media(max-height:560px)]:[--category-width:1.5rem]">
       <div className={canExpand ? "overflow-clip transition-[max-height] duration-200 ease-out motion-reduce:transition-none" : undefined}
         style={canExpand ? {
-          maxHeight: `calc(${displayedRows} * (var(--category-height) + 0.25rem) - 0.25rem + ${peek ? "1rem" : "0rem"})`,
-          maskImage: peek ? "linear-gradient(black calc(100% - 0.5rem), transparent)" : undefined,
+          maxHeight: `calc(${displayedRows} * (var(--category-height) + 0.25rem) - 0.25rem + ${collapsed ? "1rem" : "0rem"})`,
+          maskImage: collapsed ? "linear-gradient(black calc(100% - 0.5rem), transparent)" : undefined,
         } : undefined}>
         <div ref={grid} id={gridId} role="radiogroup" aria-label={label} className="grid grid-cols-[repeat(auto-fit,minmax(var(--category-width),1fr))] gap-1">
           {arranged.map(({ id, label, iconId }, index) => {

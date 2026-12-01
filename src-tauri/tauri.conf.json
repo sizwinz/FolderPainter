@@ -15,7 +15,7 @@
         "title": "FolderPainter",
         "width": 920,
         "height": 640,
-        "minWidth": 720,
+        "minWidth": 784,
         "minHeight": 500,
         "center": true,
         "resizable": true

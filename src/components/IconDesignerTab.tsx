@@ -413,12 +413,11 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         </p>
       )}
       {staged && <span className="sr-only" role="status">{t("Design staged")}</span>}
-      <div className={"flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 " +
+      <div className={"grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 pr-0.5 " +
         (tab === "sticker"
-          ? "@min-[34rem]:grid @min-[34rem]:grid-cols-[minmax(17.625rem,0.43fr)_minmax(15rem,1fr)] @min-[34rem]:grid-rows-[minmax(0,1fr)] @min-[34rem]:overflow-clip"
-          : "@min-[390px]:grid @min-[390px]:grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)] @min-[390px]:grid-rows-[minmax(0,1fr)] @min-[390px]:overflow-clip")}>
-        <section className={PANEL + " flex min-h-0 shrink-0 flex-col overflow-hidden " +
-          (tab === "sticker" ? "max-h-[calc(100dvh-8rem)] @min-[34rem]:max-h-full @min-[34rem]:self-start" : "@min-[390px]:max-h-full @min-[390px]:self-start")}
+          ? "grid-cols-[minmax(17.625rem,0.43fr)_minmax(15rem,1fr)] overflow-x-auto overflow-y-hidden"
+          : "grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)] overflow-clip")}>
+        <section className={PANEL + " flex max-h-full min-h-0 flex-col self-start overflow-hidden"}
           aria-labelledby="design-preview-title">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
             <h2 id="design-preview-title" className="text-sm font-semibold">{t("Icon canvas")}</h2>
@@ -472,7 +471,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             </div>
           )}
         </section>
-        <div ref={editor} className={"min-w-0 shrink-0 px-0.5 " + (tab === "sticker" ? "min-h-0 overflow-hidden @max-[34rem]:h-[min(30rem,calc(100dvh-8rem))]" : "@min-[390px]:overflow-y-auto @min-[390px]:pb-1")}>
+        <div ref={editor} className={"min-h-0 min-w-0 px-0.5 " + (tab === "sticker" ? "overflow-hidden" : "overflow-y-auto pb-1")}>
           {tab === "color" && (
             <FolderColorPanel className={PANEL} color={color} onChange={(next) => {
               if (colorKey(next) === colorKey(color)) {

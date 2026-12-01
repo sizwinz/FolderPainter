@@ -10,6 +10,7 @@ import axe from "axe-core";
 
 const EXE = path.resolve(process.env.FOLDERPAINTER_BIN ?? "src-tauri/target/debug/folderpainter.exe");
 const LOCALHOST = "127.0.0.1";
+const MIN_WINDOW_WIDTH = 784;
 const runFile = promisify(execFile);
 
 async function listen(server) {
@@ -573,7 +574,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await expect(cat).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("searchbox", { name: "搜索 Emoji" })).toHaveValue("猫");
 
-    await page.setViewportSize({ width: 720, height: 520 });
+    await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 520 });
     await expect(page.getByRole("img", { name: "设计预览" })).toBeVisible();
     await expect(page.getByRole("button", { name: "暂存设计" })).toBeVisible();
     await category.evaluate((element) => element.scrollIntoView({ block: "center" }));
@@ -708,10 +709,10 @@ test("folder colors render continuously and custom swatches survive restarts", a
     expect(new Set(tracks).size).toBe(3);
     expect(tracks.every((track) => track.startsWith("linear-gradient("))).toBe(true);
 
-    await page.setViewportSize({ width: 720, height: 500 });
+    await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 500 });
     await expect(save).toBeInViewport({ ratio: 0.95 });
     await expect(lightness).toBeInViewport({ ratio: 0.95 });
-    await page.screenshot({ path: info.outputPath("base-colors-720-light.png"), animations: "disabled" });
+    await page.screenshot({ path: info.outputPath("base-colors-min-width-light.png"), animations: "disabled" });
     await page.setViewportSize({ width: 1060, height: 680 });
     await page.getByRole("button", { name: "Switch to dark theme" }).click();
     await setChinese(page);
@@ -878,7 +879,7 @@ test("sticker results fill the panel and scroll independently at narrow and wide
   try {
     const { page } = app;
     await setEnglish(page);
-    await page.setViewportSize({ width: 800, height: 500 });
+    await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 500 });
     for (const name of ["Icon Library", "Icon Designer", "Import Image"]) {
       await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     }
@@ -923,9 +924,15 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       const expand = page.getByRole("button", { name: /\d+ more categories/ });
       await expect(expand).toBeVisible();
       await expect(expand).toHaveText("");
+      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
+      const countShownRows = () => tags.getByRole("radio").evaluateAll((buttons) =>
+        new Set(buttons.map((button) => button.getBoundingClientRect().top)).size);
+      const peekHeight = () => tags.locator("button:disabled").first().evaluate((button) =>
+        button.parentElement.parentElement.getBoundingClientRect().bottom - button.getBoundingClientRect().top);
+      await expect.poll(countShownRows).toBe(1);
+      await expect.poll(peekHeight).toBeCloseTo(12);
       await expect(sfResults.getByRole("button").first()).toBeInViewport({ ratio: 0.8 });
       await expand.click();
-      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
       const lastCategory = tags.getByRole("radio").last();
       await expect(lastCategory).toBeInViewport({ ratio: 0.99 });
       await expect(tags.locator("..")).toHaveCSS("overflow-y", "clip");
@@ -941,8 +948,9 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await page.getByRole("radio", { name: "All categories", exact: true }).click();
       await page.setViewportSize({ width: 1120, height: 700 });
       await expect(expand).toBeVisible();
-      await expect.poll(() => tags.getByRole("radio").evaluateAll((buttons) =>
-        new Set(buttons.map((button) => button.getBoundingClientRect().y)).size)).toBeLessThanOrEqual(2);
+      await expect.poll(countShownRows).toBe(2);
+      await expect.poll(peekHeight).toBeCloseTo(12);
+      await page.screenshot({ path: info.outputPath("categories-two-rows-peek.png"), animations: "disabled" });
       await page.setViewportSize({ width: 1260, height: 800 });
       await expect(expand).toHaveCount(0);
       const wideLibrary = await library.boundingBox();
@@ -990,7 +998,7 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await expect(weight).toHaveText("Thin");
       await expect(menu).toHaveCount(0);
 
-      await page.setViewportSize({ width: 720, height: 500 });
+      await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 500 });
       await expect(page.getByRole("complementary")).toHaveCSS("width", "208px");
       const canvas = page.getByRole("img", { name: "Design preview" });
       const canvasCard = page.getByRole("region", { name: "Icon canvas" });
@@ -998,9 +1006,12 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       const browser = page.getByRole("region", { name: "Browse stickers" });
       await expect.poll(async () => {
         const [preview, picker] = await Promise.all([canvasCard.boundingBox(), browser.boundingBox()]);
-        return picker.y - preview.y - preview.height;
-      }).toBeGreaterThan(0);
+        return Math.abs(picker.y - preview.y);
+      }).toBeLessThan(1);
+      const [canvasCardBox, browserBox] = await Promise.all([canvasCard.boundingBox(), browser.boundingBox()]);
+      expect(browserBox.x).toBeGreaterThan(canvasCardBox.x + canvasCardBox.width);
       expect((await browser.boundingBox()).width).toBeGreaterThanOrEqual(240);
+      await expect(browser).toBeInViewport({ ratio: 0.99 });
       await controls.scrollIntoViewIfNeeded();
       const canvasBox = await canvas.boundingBox();
       await controls.evaluate((element) => { element.scrollTop = element.scrollHeight; });
@@ -1060,7 +1071,7 @@ test("only the latest staged design can be applied and import accepts a native d
   try {
     const { page } = app;
     await setEnglish(page);
-    await page.setViewportSize({ width: 720, height: 500 });
+    await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 500 });
     await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
     const mint = page.getByRole("button", { name: "Teal Mint" });
     await mint.click();
