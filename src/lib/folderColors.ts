@@ -27,7 +27,7 @@ export function isFolderColor(value: unknown): value is FolderColor {
   return inRange(hue, 360) && inRange(sat, 100) && inRange(lit, 100);
 }
 
-export function folderLightness(lit: number) {
+function folderLightness(lit: number) {
   const lightness = lit / 100;
   // Keep the midtones responsive and reserve room around the light and dark endpoints for shading.
   const shadow = Math.max(0, (0.44 - lightness) / 0.44);
@@ -35,22 +35,37 @@ export function folderLightness(lit: number) {
   return lightness + 0.2 * shadow ** 2 - 0.16 * highlight ** 2;
 }
 
-export function folderSaturation({ sat, lit }: FolderColor) {
+function toLinear(value: number) {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function toSrgb(value: number) {
+  return value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
+}
+
+export function createFolderColorSampler({ hue, sat, lit }: FolderColor, flat = false) {
+  const baseLightness = flat ? lit / 100 : folderLightness(lit);
+  const concentration = sat / 100;
   const distanceFromMidtone = 2 * lit / 100 - 1;
-  return sat / 100 * (0.94 - 0.23 * distanceFromMidtone ** 4);
-}
-
-export function hslChannels(hue: number, saturation: number, lightness: number) {
-  // Round off the HSL chroma peak so the ramp keeps a continuous slope through its midtone.
-  const amplitude = saturation * (0.5 - Math.hypot(lightness - 0.5, 0.04));
-  const channel = (offset: number) => {
+  const pigmentLimit = 0.94 - 0.23 * distanceFromMidtone ** 4;
+  const hueFactors = [0, 8, 4].map((offset) => {
     const sector = (offset + hue / 30) % 12;
-    return 255 * (lightness - amplitude * Math.max(-1, Math.min(sector - 3, 9 - sector, 1)));
+    return -Math.max(-1, Math.min(sector - 3, 9 - sector, 1));
+  });
+  return (shade = 0) => {
+    const lightness = baseLightness + shade;
+    if (lightness === 0) return [0, 0, 0];
+    const neutral = toLinear(lightness);
+    const amplitude = pigmentLimit * Math.max(0, 0.5 - Math.hypot(lightness - 0.5, 0.04));
+    return hueFactors.map((factor) => {
+      const pigment = toLinear(lightness + amplitude * factor);
+      // Blend optical densities, whose negative logarithms add, in linear light.
+      return 255 * toSrgb(neutral * (pigment / neutral) ** concentration);
+    });
   };
-  return [channel(0), channel(8), channel(4)] as const;
 }
 
-export function folderColorHex(color: FolderColor) {
-  return "#" + hslChannels(color.hue, folderSaturation(color), folderLightness(color.lit))
+export function folderColorHex(color: FolderColor, flat = false) {
+  return "#" + createFolderColorSampler(color, flat)()
     .map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("").toUpperCase();
 }

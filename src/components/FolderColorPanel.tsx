@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { useId, useRef, useState, type CSSProperties } from "react";
 import { Minus, Plus } from "lucide-react";
 import { colorKey, DEFAULT_FOLDER_COLORS, folderColorHex, isFolderColor, type FolderColor } from "../lib/folderColors";
 import { useLanguage } from "../lib/i18n";
@@ -19,17 +19,20 @@ function readCustomColors(): FolderColor[] {
   }
 }
 
-export function FolderColorPanel({ className, color, onChange }: {
+export function FolderColorPanel({ className, color, onChange, flat = false }: {
   className: string;
   color: FolderColor;
+  flat?: boolean;
   onChange: (next: FolderColor) => void;
 }) {
   const { t } = useLanguage();
+  const sectionId = useId();
+  const renderHex = (value: FolderColor) => folderColorHex(value, flat);
   const [saved, setSaved] = useState(readCustomColors);
   const [error, setError] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
   const currentKey = colorKey(color);
-  const currentHex = folderColorHex(color);
+  const currentHex = renderHex(color);
   const alreadySaved = saved.some((custom) => colorKey(custom) === currentKey);
 
   function saveColors(next: FolderColor[]) {
@@ -47,39 +50,40 @@ export function FolderColorPanel({ className, color, onChange }: {
   const sliders = [
     { key: "hue", label: "Hue", max: 360, unit: "°", track: HUE_TRACK },
     { key: "sat", label: "Saturation", max: 100, unit: "%",
-      track: `linear-gradient(to right, ${folderColorHex({ ...color, sat: 0 })}, ${folderColorHex({ ...color, sat: 100 })})` },
+      track: "linear-gradient(to right, " +
+        Array.from({ length: 11 }, (_, step) => renderHex({ ...color, sat: step * 10 })).join(", ") + ")" },
     { key: "lit", label: "Lightness", max: 100, unit: "%",
       track: "linear-gradient(to right, " +
-        Array.from({ length: 11 }, (_, step) => folderColorHex({ ...color, lit: step * 10 })).join(", ") + ")" },
+        Array.from({ length: 11 }, (_, step) => renderHex({ ...color, lit: step * 10 })).join(", ") + ")" },
   ] as const;
 
   return (
-    <section className={className} aria-labelledby="folder-color-title">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="folder-color-title" className="text-sm font-semibold">{t("Folder color")}</h2>
+    <section className={className} aria-labelledby={sectionId}>
+      <div className={"flex flex-wrap items-center gap-2 " + (flat ? "justify-end" : "justify-between")}>
+        <h2 id={sectionId} className={flat ? "sr-only" : "text-sm font-semibold"}>{t(flat ? "Color" : "Folder color")}</h2>
         <span className="inline-flex select-text items-center gap-1.5 rounded-md border border-zinc-200 px-2 py-1 font-mono text-xs text-zinc-700 dark:border-zinc-700 dark:text-zinc-200">
           <span aria-hidden className="size-3 rounded-full border border-black/20 dark:border-white/25" style={{ backgroundColor: currentHex }} />
           {currentHex}
         </span>
       </div>
-      <div className="@container space-y-1.5" role="group" aria-labelledby="default-folder-colors">
-        <h3 id="default-folder-colors" className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{t("Default colors")}</h3>
+      <div className="@container space-y-1.5" role="group" aria-labelledby={sectionId + "-default-folder-colors"}>
+        <h3 id={sectionId + "-default-folder-colors"} className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{t("Default colors")}</h3>
         <div className="grid w-fit grid-cols-6 gap-2 @min-[29.5rem]:grid-cols-12">
           {DEFAULT_FOLDER_COLORS.map((preset) => (
             <button key={preset.name} type="button" aria-label={t(preset.name)}
-              title={`${t(preset.name)} · ${folderColorHex(preset)}`}
+              title={`${t(preset.name)} · ${renderHex(preset)}`}
               aria-pressed={colorKey(preset) === currentKey}
               onClick={() => onChange(preset)} className={SELECTABLE}
-              style={{ backgroundColor: folderColorHex(preset) }} />
+              style={{ backgroundColor: renderHex(preset) }} />
           ))}
         </div>
       </div>
-      <div className="space-y-1.5" role="group" aria-labelledby="custom-folder-colors">
-        <h3 id="custom-folder-colors" className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{t("Custom colors")}</h3>
+      <div className="space-y-1.5" role="group" aria-labelledby={sectionId + "-custom-folder-colors"}>
+        <h3 id={sectionId + "-custom-folder-colors"} className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{t("Custom colors")}</h3>
         <div className="flex flex-wrap gap-2">
           {saved.map((custom) => {
             const key = colorKey(custom);
-            const hex = folderColorHex(custom);
+            const hex = renderHex(custom);
             const choose = t("Select custom color {color}", { color: hex });
             const remove = t("Remove custom color {color}", { color: hex });
             return (

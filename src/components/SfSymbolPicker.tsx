@@ -1,14 +1,17 @@
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolBlock, loadSfSymbolIndex, type SfSymbolIndex, type SfSymbolSelection } from "../lib/sfSymbols";
 import { StickerCategoryTags } from "./StickerCategoryTags";
-import { STICKER_GRID, STICKER_PAGE_SIZE, STICKER_TILE, StickerPagination } from "./StickerResults";
+import { RESULTS_PANE, STICKER_TILE, StickerSearch, useStickerWindow } from "./StickerResults";
 
-const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white py-2 pr-2.5 pl-9 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
 
-export function SfSymbolPicker({ selected, onSelect }: {
+export function SfSymbolPicker({ selected, onSelect, searchTrailing, query, category, onQuery, onCategory }: {
   selected: string | null;
+  searchTrailing?: ReactNode;
+  query: string;
+  category: string;
+  onQuery: (value: string) => void;
+  onCategory: (value: string) => void;
   onSelect: (symbol: SfSymbolSelection) => void;
 }) {
   const { t, language } = useLanguage();
@@ -16,9 +19,6 @@ export function SfSymbolPicker({ selected, onSelect }: {
   const [indexFailed, setIndexFailed] = useState(false);
   const [blockFailed, setBlockFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("all");
-  const [page, setPage] = useState(0);
   const [blocks, setBlocks] = useState(new Map<number, string[]>());
   const deferredQuery = useDeferredValue(query);
 
@@ -46,10 +46,8 @@ export function SfSymbolPicker({ selected, onSelect }: {
     return results;
   }, [category, deferredQuery, index]);
 
-  const pages = Math.ceil(matches.length / STICKER_PAGE_SIZE);
-  const currentPage = Math.min(page, Math.max(0, pages - 1));
-  const visible = useMemo(() =>
-    matches.slice(currentPage * STICKER_PAGE_SIZE, (currentPage + 1) * STICKER_PAGE_SIZE), [matches, currentPage]);
+  const window = useStickerWindow(matches.length, JSON.stringify([category, deferredQuery]));
+  const visible = useMemo(() => matches.slice(window.start, window.end), [matches, window.start, window.end]);
   const blockSize = index?.blockSize;
   const needed = useMemo(() =>
     blockSize ? [...new Set(visible.map(({ id }) => Math.floor(id / blockSize)))] : [], [blockSize, visible]);
@@ -75,30 +73,26 @@ export function SfSymbolPicker({ selected, onSelect }: {
   );
 
   return (
-    <div className="space-y-2.5">
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-zinc-500" aria-hidden />
-        <input type="search" value={query} aria-label={t("Search SF Symbols")} placeholder={t("Search SF Symbols")}
-          className={FIELD}
-          onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+      <StickerSearch label={t("Search SF Symbols")} placeholder={t("Search")} value={query} onChange={onQuery} trailing={searchTrailing} />
       <StickerCategoryTags collapseAtNarrowWidth label={t("SF Symbols category")} value={category}
-        onChange={(id) => { setCategory(id); setPage(0); }}
-        categories={[
-          { id: "all", label: t("All categories") },
-          ...categories,
-        ]} />
-      {!index ? (
-        <p className="flex flex-wrap items-center gap-2 py-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
-          {t(indexFailed ? "The local SF Symbols pack could not be loaded." : "Loading SF Symbols…")}
-          {indexFailed && retryButton}
+        onChange={onCategory}
+        categories={[{ id: "all", label: t("All categories") }, ...categories]} />
+      {blockFailed && (
+        <p className="flex flex-wrap gap-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
+          {t("Some SF Symbols could not be loaded.")}{retryButton}
         </p>
-      ) : matches.length === 0 ? (
-        <p className="py-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">{t("No stickers match these filters.")}</p>
-      ) : (
-        <>
-          <StickerPagination count={matches.length} page={currentPage} category={categories.find(({ id }) => category === id)?.label} onChange={setPage} />
-          <div className={STICKER_GRID} role="group"
+      )}
+      <div ref={window.ref} className={RESULTS_PANE} data-testid="sticker-scroll">
+        {!index ? (
+          <p className="flex flex-wrap items-center gap-2 py-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
+            {t(indexFailed ? "The local SF Symbols pack could not be loaded." : "Loading SF Symbols…")}
+            {indexFailed && retryButton}
+          </p>
+        ) : matches.length === 0 ? (
+          <p className="py-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">{t("No stickers match these filters.")}</p>
+        ) : (
+          <div className="grid content-start" style={window.gridStyle} role="group"
             aria-label={t("SF Symbols results")} aria-busy={loadingPaths && !blockFailed}>
             {visible.map(({ id, name }) => {
               const block = Math.floor(id / index.blockSize);
@@ -117,13 +111,8 @@ export function SfSymbolPicker({ selected, onSelect }: {
               );
             })}
           </div>
-          {blockFailed && (
-            <p className="flex flex-wrap gap-2 text-xs text-zinc-600 dark:text-zinc-400" role="status">
-              {t("Some SF Symbols could not be loaded.")}{retryButton}
-            </p>
-          )}
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
 }

@@ -1,47 +1,65 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useLanguage } from "../lib/i18n";
+import { Search } from "lucide-react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 
-export const STICKER_PAGE_SIZE = 36;
-export const STICKER_GRID = "grid grid-cols-[repeat(auto-fill,minmax(3.125rem,1fr))] gap-1.5";
-export const STICKER_TILE = "grid aspect-square min-w-0 place-items-center rounded-lg border border-transparent text-zinc-800 hover:border-blue-300 hover:bg-blue-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 aria-pressed:border-blue-500 aria-pressed:bg-blue-50 disabled:opacity-50 dark:text-zinc-100 dark:hover:border-blue-700 dark:hover:bg-blue-950 dark:aria-pressed:border-blue-400 dark:aria-pressed:bg-blue-950";
+export const STICKER_TILE = "grid h-full w-full min-w-0 place-items-center rounded-lg border border-transparent text-zinc-800 hover:border-blue-300 hover:bg-blue-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 aria-pressed:border-blue-500 aria-pressed:bg-blue-50 disabled:opacity-50 dark:text-zinc-100 dark:hover:border-blue-700 dark:hover:bg-blue-950 dark:aria-pressed:border-blue-400 dark:aria-pressed:bg-blue-950";
+export const RESULTS_PANE = "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]";
 
-export function StickerPagination({ count, page, category, onChange }: {
-  count: number;
-  page: number;
-  category?: string;
-  onChange: (page: number) => void;
+export function useStickerWindow(count: number, filter: string, minWidth = 50, rowHeight = 52) {
+  const [element, ref] = useState<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState({ width: 0, height: 0, top: 0 });
+  const gap = 6;
+  const stride = rowHeight + gap;
+
+  useLayoutEffect(() => {
+    if (!element) return;
+    const update = () => {
+      const next = { width: element.clientWidth, height: element.clientHeight, top: element.scrollTop };
+      setViewport((prev) => prev.width === next.width && prev.height === next.height && prev.top === next.top ? prev : next);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    element.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", update);
+    };
+  }, [element]);
+
+  useLayoutEffect(() => {
+    if (element) element.scrollTop = 0;
+    setViewport((previous) => previous.top === 0 ? previous : { ...previous, top: 0 });
+  }, [element, filter]);
+
+  const columns = Math.max(1, Math.floor((viewport.width + gap) / (minWidth + gap)));
+  const rows = Math.ceil(count / columns);
+  const gridHeight = Math.max(0, rows * stride - gap);
+  const scroll = Math.min(viewport.top, Math.max(0, gridHeight - viewport.height));
+  const first = Math.max(0, Math.floor(scroll / stride) - 1);
+  const last = Math.ceil((scroll + viewport.height) / stride) + 2;
+  return {
+    ref,
+    start: first * columns,
+    end: last * columns,
+    gridStyle: { height: gridHeight, paddingTop: first * stride, gap, gridAutoRows: rowHeight,
+      gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))" },
+  };
+}
+
+export function StickerSearch({ label, value, onChange, trailing, placeholder = label }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  trailing?: ReactNode;
+  placeholder?: string;
 }) {
-  const { t } = useLanguage();
-  const pages = Math.ceil(count / STICKER_PAGE_SIZE);
-  const first = page * STICKER_PAGE_SIZE + 1;
-  const last = Math.min(count, first + STICKER_PAGE_SIZE - 1);
-
   return (
-    <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-zinc-200 pb-1.5 dark:border-zinc-800">
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        {category && <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">{category}</span>}
-        <span aria-live="polite" className="text-xs tabular-nums text-zinc-600 dark:text-zinc-400">
-          {pages > 1 ? t("{first}–{last} of {count}", { first, last, count })
-            : count === 1 ? t("1 result") : t("{count} results", { count })}
-        </span>
-      </div>
-      {pages > 1 && (
-        <div role="group" aria-label={t("Result pages")} className="flex items-center gap-1">
-          {[
-            { label: "Previous page", Icon: ChevronLeft, target: page - 1 },
-            { label: "Next page", Icon: ChevronRight, target: page + 1 },
-          ].map(({ label, Icon, target }) => {
-            const unavailable = target < 0 || target >= pages;
-            return (
-              <button key={label} type="button" aria-label={t(label)} aria-disabled={unavailable} title={t(label)}
-                onClick={() => { if (!unavailable) onChange(target); }}
-                className="grid size-8 place-items-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-500 aria-disabled:cursor-default aria-disabled:opacity-45 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">
-                <Icon className="size-4" aria-hidden />
-              </button>
-            );
-          })}
-        </div>
-      )}
+    <div className="flex shrink-0 items-center gap-2 rounded-md border border-zinc-300 bg-white px-2.5 focus-within:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900">
+      <Search className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" aria-hidden />
+      <input type="search" aria-label={label} placeholder={placeholder} value={value}
+        className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none"
+        onChange={(event) => onChange(event.target.value)} />
+      {trailing}
     </div>
   );
 }

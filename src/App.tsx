@@ -188,7 +188,7 @@ export default function App() {
       className="flex h-screen w-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 antialiased overflow-hidden select-none"
     >
       {/* Left Workspace Panel */}
-      <aside className="w-52 min-[840px]:w-56 min-[1040px]:w-64 xl:w-72 shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-4 transition-all overflow-y-auto no-scrollbar">
+      <aside className="@container w-52 min-[840px]:w-56 min-[1040px]:w-64 xl:w-72 shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-4 transition-all overflow-y-auto no-scrollbar">
         <div className="space-y-2.5">
           {/* App Brand Header */}
           <div className="flex items-center gap-1.5 pt-0.5 pb-1">
@@ -386,25 +386,27 @@ export default function App() {
           </div>
 
           {/* Quick Undo / Redo / History */}
-          <div className="flex items-center gap-1.5">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-stretch gap-1.5">
             <button
               onClick={undo}
               disabled={!undoInfo.can_undo || isApplying}
+              aria-label={t("Undo ({count})", { count: undoInfo.undo_count })}
               title={t("Undo last icon change")}
-              className="flex-1 py-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
+              className="h-8 min-w-0 px-1 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
             >
-              <Undo className="w-3.5 h-3.5" />
-              <span>{t("Undo ({count})", { count: undoInfo.undo_count })}</span>
+              <Undo className="size-3.5 shrink-0" />
+              <span className="truncate whitespace-nowrap @max-[205px]:hidden">{t("Undo ({count})", { count: undoInfo.undo_count })}</span>
             </button>
 
             <button
               onClick={redo}
               disabled={!undoInfo.can_redo || isApplying}
+              aria-label={t("Redo")}
               title={t("Redo change")}
-              className="flex-1 py-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
+              className="h-8 min-w-0 px-1 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg flex items-center justify-center gap-1 transition-colors"
             >
-              <Redo className="w-3.5 h-3.5" />
-              <span>{t("Redo")}</span>
+              <Redo className="size-3.5 shrink-0" />
+              <span className="truncate whitespace-nowrap @max-[205px]:hidden">{t("Redo")}</span>
             </button>
 
             <button
@@ -415,7 +417,7 @@ export default function App() {
               title={t("View recent update history")}
               className="p-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 rounded-lg transition-colors flex items-center justify-center"
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="size-3.5 shrink-0" />
             </button>
           </div>
 

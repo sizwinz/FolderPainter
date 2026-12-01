@@ -54,7 +54,7 @@ Modern Windows folder customization studio. Transform directories into organized
 - **Interactive Canvas Transformations:** Direct pointer manipulation on the 256x256 SVG canvas with 4 corner resize handles (`nw`, `ne`, `se`, `sw`) and center drag to pan in real time at 60 FPS.
 - **Floating Quick-Action Bar:** Instant fit mode switching (`Cover` fill flap, `Contain` fit inside, `Custom`) and layer removal.
 - **Folder Base Color:** Choose a preset or adjust hue, saturation, and lightness. Apply a plain colored folder by leaving the cover and sticker layers empty.
-- **Emoji, Badges, and Stickers:** Browse searchable categories with a shared pager. Enter text and emoji directly, or choose built-in badges, a locally installed SF Symbols pack, or online stickers.
+- **Emoji, Badges, and Stickers:** Browse searchable categories in a scrolling results grid. Enter text and preview installed fonts in the Text tab, or choose emoji, built-in badges, a locally installed SF Symbols pack, or online stickers.
 - **Multi-Resolution Native `.ico` Engine:** Mathematical alpha blending and Lanczos3 resampling in Rust compiling genuine Windows multi-res `.ico` binaries (16 to 256px).
 
 ### 3. Import Image

@@ -1,5 +1,5 @@
-import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
-import { Globe, Search, Shapes, Smile } from "lucide-react";
+import { memo, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Globe, Shapes, Smile, Type } from "lucide-react";
 import { useLanguage } from "../lib/i18n";
 import { BADGES, BADGE_CATEGORIES } from "../lib/designerAssets";
 import { zh } from "../lib/zh";
@@ -9,7 +9,7 @@ import type { SfSymbolSelection } from "../lib/sfSymbols";
 import { CachedIconImage } from "./CachedIconImage";
 import { SfSymbolPicker } from "./SfSymbolPicker";
 import { StickerCategoryTags } from "./StickerCategoryTags";
-import { STICKER_GRID, STICKER_PAGE_SIZE, STICKER_TILE, StickerPagination } from "./StickerResults";
+import { RESULTS_PANE, STICKER_TILE, StickerSearch, useStickerWindow } from "./StickerResults";
 
 const GROUPS = [
   [0, "Smileys & Emotion", "smileys-emotion"], [1, "People & Body", "people-body"],
@@ -18,7 +18,6 @@ const GROUPS = [
   [7, "Objects", "objects"], [8, "Symbols", "symbols"], [9, "Flags", "flags"],
 ] as const;
 
-const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white py-2 pr-2.5 pl-9 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
 
 type Emoji = { id: string; text: string; group: string; en: string; zh: string; search: string };
 function isEmojiSupported() {
@@ -90,10 +89,11 @@ const OPTIONS = [
   { id: "emoji", label: "Emoji", Icon: Smile },
   { id: "badges", label: "Badges", Icon: Shapes },
   { id: "online", label: "Online stickers", Icon: Globe },
+  { id: "text", label: "Text", Icon: Type },
 ] as const;
 
 export const StickerPicker = memo(function StickerPicker({
-  badge, onlineUrl, onEmoji, onBadge, onSfSymbol, onOnline,
+  badge, onlineUrl, onEmoji, onBadge, onSfSymbol, onOnline, textEditor,
 }: {
   badge: string | null;
   onlineUrl: string | null;
@@ -101,13 +101,17 @@ export const StickerPicker = memo(function StickerPicker({
   onBadge: (id: string) => void;
   onSfSymbol: (symbol: SfSymbolSelection) => void;
   onOnline: (url: string) => void;
+  textEditor: ReactNode;
 }) {
   const { t, language } = useLanguage();
   const [mode, setMode] = useState<(typeof OPTIONS)[number]["id"]>("emoji");
   const [badgeSource, setBadgeSource] = useState<"builtin" | "sf">("builtin");
-  const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("all");
-  const [page, setPage] = useState(0);
+  const sfSymbols = mode === "badges" && badgeSource === "sf";
+  const filterKey = sfSymbols ? "sf" : mode;
+  const [filters, setFilters] = useState<Partial<Record<typeof filterKey, { query: string; group: string }>>>({});
+  const { query, group } = filters[filterKey] ?? { query: "", group: "all" };
+  const setQuery = (next: string) => setFilters((values) => ({ ...values, [filterKey]: { query: next, group } }));
+  const setGroup = (next: string) => setFilters((values) => ({ ...values, [filterKey]: { query, group: next } }));
   const [emojis, setEmojis] = useState<Emoji[] | null>(null);
   const [online, setOnline] = useState<IconItem[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -145,6 +149,7 @@ export const StickerPicker = memo(function StickerPicker({
       })
         .map((item) => ({ id: item.id, name: t(item.name), Icon: item.icon }));
     }
+    if (mode !== "online") return [];
     return (online ?? []).filter((item) => {
       if (group !== "all" && item.collectionId !== group) return false;
       return matches([item.name, ...(item.tags ?? [])].join(" ").toLowerCase());
@@ -155,62 +160,60 @@ export const StickerPicker = memo(function StickerPicker({
     });
   }, [mode, emojis, online, group, deferredQuery, t, language]);
 
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(results.length / STICKER_PAGE_SIZE) - 1));
+  const window = useStickerWindow(results.length, JSON.stringify([mode, badgeSource, group, deferredQuery]));
   const pending = mode === "emoji" ? !emojis : mode === "online" && !online;
   const categoryLabel = t(mode === "badges" ? "Badge category" : "Sticker category");
-  const searchLabel = t({ emoji: "Search emoji", badges: "Search badges", online: "Search stickers" }[mode]);
-  const sfSymbols = mode === "badges" && badgeSource === "sf";
+  const searchLabel = t({ emoji: "Search emoji", badges: "Search badges", online: "Search stickers", text: "Search fonts" }[mode]);
   const categories = mode === "badges"
     ? Object.entries(BADGE_CATEGORIES).map(([id, label]) => ({ id, label: t(label) }))
     : GROUPS.map(([id, label, onlineId]) => ({
       id: mode === "online" ? onlineId : String(id), label: t(label), iconId: onlineId,
     }));
 
+  const badgeLibrary = mode === "badges" && (
+    <select aria-label={t("Badge library")} value={badgeSource}
+      className="max-w-[46%] truncate border-l border-zinc-300 bg-white py-1 pl-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+      onChange={(event) => {
+        setBadgeSource(event.target.value === "sf" ? "sf" : "builtin");
+      }}>
+      <option value="builtin">{t("Built-in badges")}</option>
+      <option value="sf">{t("SF Symbols")}</option>
+    </select>
+  );
+
   return (
-    <div className="space-y-2.5">
-      <div className="flex flex-wrap gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900" role="group" aria-label={t("Sticker source")}>
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+      <div className="grid shrink-0 grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900" role="group" aria-label={t("Sticker source")}>
         {OPTIONS.map(({ id, label, Icon }) => (
-          <button key={id} type="button" aria-pressed={mode === id}
-            onClick={() => { if (mode === id) return; setMode(id); setGroup("all"); setQuery(""); setPage(0); }}
-            className="flex min-h-8 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm dark:text-zinc-400 dark:hover:text-white dark:aria-pressed:bg-zinc-800 dark:aria-pressed:text-white">
-            <Icon className="size-3.5 shrink-0 @max-[510px]:hidden" aria-hidden />{t(label)}
+          <button key={id} type="button" aria-pressed={mode === id} aria-label={t(label)}
+            onClick={() => setMode(id)}
+            className="flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs font-medium text-zinc-600 hover:text-zinc-950 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm dark:text-zinc-400 dark:hover:text-white dark:aria-pressed:bg-zinc-800 dark:aria-pressed:text-white">
+            <Icon className="size-3.5 shrink-0 @max-[640px]:hidden" aria-hidden />
+            {id === "online" ? <>
+              <span className="@min-[640px]:hidden">{t("Online")}</span>
+              <span className="hidden @min-[640px]:inline">{t(label)}</span>
+            </> : <span>{t(label)}</span>}
           </button>
         ))}
       </div>
-      {mode === "badges" && (
-        <div className="flex flex-wrap gap-1" role="group" aria-label={t("Badge library")}>
-          {([["builtin", "Built-in badges"], ["sf", "SF Symbols"]] as const).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={badgeSource === id}
-              onClick={() => { if (badgeSource === id) return; setBadgeSource(id); setPage(0); setQuery(""); setGroup("all"); }}
-              className="min-h-8 rounded-md border border-zinc-200 px-2 text-xs font-medium hover:bg-zinc-100 aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-200">
-              {t(label)}
-            </button>
-          ))}
-        </div>
-      )}
-      {sfSymbols ? (
-        <SfSymbolPicker selected={badge?.startsWith("sf:") ? badge.slice(3) : null} onSelect={onSfSymbol} />
+      {mode === "text" ? textEditor : sfSymbols ? (
+        <SfSymbolPicker selected={badge?.startsWith("sf:") ? badge.slice(3) : null} onSelect={onSfSymbol}
+          searchTrailing={badgeLibrary} query={query} category={group} onQuery={setQuery} onCategory={setGroup} />
       ) : <>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-zinc-500" aria-hidden />
-          <input type="search" aria-label={searchLabel} placeholder={searchLabel}
-            className={FIELD} value={query}
-            onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
-        </div>
+        <StickerSearch label={searchLabel} placeholder={mode === "badges" ? t("Search") : searchLabel} value={query} onChange={setQuery} trailing={badgeLibrary} />
         <StickerCategoryTags label={categoryLabel} categories={[{ id: "all", label: t("All categories") }, ...categories]}
-          value={group} onChange={(id) => { setGroup(id); setPage(0); }} />
-        {failed ? (
-          <div className="flex items-center gap-2 py-2 text-xs" role="status">
-            {t("Could not load stickers.")}
-            <button type="button" className="text-blue-700 underline dark:text-blue-300" onClick={() => setRetry((value) => value + 1)}>{t("Retry")}</button>
-          </div>
-        ) : pending ? (
-          <p className="py-2 text-xs text-zinc-500" role="status">{t("Loading stickers…")}</p>
-        ) : results.length ? (
-          <>
-            <StickerPagination count={results.length} page={currentPage} category={categories.find(({ id }) => group === id)?.label} onChange={setPage} />
-            <div className={STICKER_GRID} role="group" aria-label={t("Sticker results")}>
-              {results.slice(currentPage * STICKER_PAGE_SIZE, (currentPage + 1) * STICKER_PAGE_SIZE).map((item) => {
+          value={group} onChange={setGroup} />
+        <div ref={window.ref} className={RESULTS_PANE} data-testid="sticker-scroll">
+          {failed ? (
+            <div className="flex items-center gap-2 py-2 text-xs" role="status">
+              {t("Could not load stickers.")}
+              <button type="button" className="text-blue-700 underline dark:text-blue-300" onClick={() => setRetry((value) => value + 1)}>{t("Retry")}</button>
+            </div>
+          ) : pending ? (
+            <p className="py-2 text-xs text-zinc-500" role="status">{t("Loading stickers…")}</p>
+          ) : results.length ? (
+            <div className="grid content-start" style={window.gridStyle} role="group" aria-label={t("Sticker results")}>
+              {results.slice(window.start, window.end).map((item) => {
                 if ("text" in item) {
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}
                     onClick={() => onEmoji(item.text)} className={STICKER_TILE + " font-emoji text-[30px] leading-none"}>{item.text}</button>;
@@ -227,10 +230,10 @@ export const StickerPicker = memo(function StickerPicker({
                 </button>;
               })}
             </div>
-          </>
-        ) : (
-          <p className="py-2 text-xs text-zinc-500" role="status">{t("No stickers match these filters.")}</p>
-        )}
+          ) : (
+            <p className="py-2 text-xs text-zinc-500" role="status">{t("No stickers match these filters.")}</p>
+          )}
+        </div>
       </>}
     </div>
   );

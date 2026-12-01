@@ -1,4 +1,4 @@
-import { colorKey, folderLightness, folderSaturation, hslChannels, type FolderColor } from "./folderColors";
+import { colorKey, createFolderColorSampler, type FolderColor } from "./folderColors";
 
 export const CANVAS_SIZE = 256;
 export const FLAP = { x: 16, y: 62, width: 224, height: 148, radius: 16 };
@@ -50,9 +50,7 @@ function shadeFolder(image: HTMLImageElement, color: FolderColor) {
 
   const key = colorKey(color);
   if (texture.color === key) return texture.pixels;
-  const base = folderLightness(color.lit);
-  const saturation = folderSaturation(color);
-  const palette = FOLDER_SHADING.map((shade) => hslChannels(color.hue, saturation, base + shade));
+  const palette = FOLDER_SHADING.map(createFolderColorSampler(color));
   const { pixels, tones } = texture;
   for (let y = 0; y < pixels.height; y++) {
     for (let x = 0; x < pixels.width; x++) {
