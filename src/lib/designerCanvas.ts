@@ -1,3 +1,5 @@
+import { colorKey, folderLightness, hslChannels, type FolderColor } from "./folderColors";
+
 export const CANVAS_SIZE = 256;
 export const FLAP = { x: 16, y: 62, width: 224, height: 148, radius: 16 };
 
@@ -8,6 +10,56 @@ type Sticker =
   | { kind: "image"; image: HTMLImageElement; tint?: string };
 
 const tintedBadges = new WeakMap<HTMLImageElement, { color: string; bitmap: HTMLCanvasElement }>();
+
+const folderTextures = new WeakMap<HTMLImageElement, {
+  pixels: ImageData;
+  tones: Uint16Array;
+  color: string;
+}>();
+// The original yellow front face is centered near HSL lightness 73%.
+const FACE_TONE = 0.73;
+
+function shadeFolder(image: HTMLImageElement, color: FolderColor) {
+  let texture = folderTextures.get(image);
+  if (!texture) {
+    const source = document.createElement("canvas");
+    source.width = source.height = CANVAS_SIZE;
+    const context = source.getContext("2d");
+    if (!context) return undefined;
+    context.drawImage(image, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    const pixels = context.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    const tones = new Uint16Array(pixels.width * pixels.height);
+    for (let pixel = 0; pixel < tones.length; pixel++) {
+      const offset = pixel * 4;
+      const [r, g, b] = [pixels.data[offset], pixels.data[offset + 1], pixels.data[offset + 2]];
+      tones[pixel] = Math.min(r, g, b) + Math.max(r, g, b);
+    }
+    texture = { pixels, tones, color: "" };
+    folderTextures.set(image, texture);
+  }
+
+  const key = colorKey(color);
+  if (texture.color === key) return texture.pixels;
+  const base = folderLightness(color.lit);
+  const saturation = color.sat / 100;
+  const palette = Array.from({ length: 511 }, (_, tone) => {
+    const source = tone / 510;
+    const delta = source - FACE_TONE;
+    const lightness = base + delta * (delta < 0 ? base / FACE_TONE : (1 - base) / (1 - FACE_TONE));
+    return hslChannels(color.hue, saturation, lightness);
+  });
+  const { pixels, tones } = texture;
+  for (let pixel = 0; pixel < tones.length; pixel++) {
+    const offset = pixel * 4;
+    if (pixels.data[offset + 3] === 0) continue;
+    const [r, g, b] = palette[tones[pixel]];
+    pixels.data[offset] = r;
+    pixels.data[offset + 1] = g;
+    pixels.data[offset + 2] = b;
+  }
+  texture.color = key;
+  return pixels;
+}
 
 export function loadBitmap(url: string): Promise<HTMLImageElement> {
   const bitmap = new Image();
@@ -82,7 +134,7 @@ export function paintDesign(
   context: CanvasRenderingContext2D,
   layers: {
     base?: HTMLImageElement;
-    filter?: string;
+    color: FolderColor;
     cover?: { image: HTMLImageElement; box: Box };
     sticker?: Sticker;
     stickerBox: Box;
@@ -92,10 +144,9 @@ export function paintDesign(
 ) {
   context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
   if (layers.base) {
-    context.save();
-    context.filter = layers.filter ?? "none";
-    context.drawImage(layers.base, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
-    context.restore();
+    const pixels = shadeFolder(layers.base, layers.color);
+    if (pixels) context.putImageData(pixels, 0, 0);
+    else context.drawImage(layers.base, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
   }
   if (layers.cover) {
     context.save();

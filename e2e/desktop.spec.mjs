@@ -545,6 +545,135 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
   }
 });
 
+test("folder colors render continuously and custom swatches survive restarts", async ({ scratch }, info) => {
+  let app = await startApp(scratch);
+  try {
+    const showColors = async (page) => {
+      await setEnglish(page);
+      await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Stage design", exact: true })).toBeEnabled();
+    };
+    let { page } = app;
+    await showColors(page);
+    const defaultColors = page.getByRole("group", { name: "Default colors" });
+    const customColors = page.getByRole("group", { name: "Custom colors" });
+    const defaultColor = defaultColors.getByRole("button", { name: "Default", exact: true });
+    await expect(defaultColors.getByRole("button")).toHaveCount(12);
+    await expect(defaultColors.getByRole("button").first()).toHaveAttribute("aria-label", "Default");
+    await expect(defaultColor).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Reset color" })).toHaveCount(0);
+
+    const hue = page.getByRole("slider", { name: "Hue", exact: true });
+    const saturation = page.getByRole("slider", { name: "Saturation", exact: true });
+    const lightness = page.getByRole("slider", { name: "Lightness", exact: true });
+    const readPixels = () => page.getByRole("img", { name: "Design preview" }).evaluate((canvas) => {
+      const context = canvas.getContext("2d");
+      return [[128, 125], [40, 88], [187, 189], [65, 52], [0, 0]].map(([x, y]) =>
+        Array.from(context.getImageData(x, y, 1, 1).data),
+      );
+    });
+
+    const initialPixels = await readPixels();
+    for (const name of ["Amber", "Emerald", "Sky Blue", "Graphite", "White/Silver"]) {
+      const swatch = defaultColors.getByRole("button", { name, exact: true });
+      await swatch.click();
+      const swatchRgb = await swatch.evaluate((element) =>
+        getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
+      const before = await readPixels();
+      expect(Math.max(...swatchRgb.map((channel, index) => Math.abs(channel - before[0][index])))).toBeLessThanOrEqual(2);
+
+      for (const slider of [hue, saturation, lightness]) {
+        await slider.press("ArrowRight");
+        const after = await readPixels();
+        expect(after).not.toEqual(before);
+        const largestStep = Math.max(...after.slice(0, 4).flatMap((pixel, index) =>
+          pixel.slice(0, 3).map((channel, component) => Math.abs(channel - before[index][component])),
+        ));
+        expect(largestStep).toBeLessThanOrEqual(8);
+        expect(after.map((pixel) => pixel[3])).toEqual(initialPixels.map((pixel) => pixel[3]));
+        await swatch.click();
+      }
+    }
+    await defaultColors.getByRole("button", { name: "Amber", exact: true }).click();
+    await expect(lightness).toHaveValue("52");
+    const amber = await readPixels();
+    expect(amber[0][0] - amber[0][2]).toBeGreaterThan(160);
+    await lightness.press("ArrowRight");
+    const amberNext = await readPixels();
+    expect(amberNext[0][0] - amberNext[0][2]).toBeGreaterThan(160);
+
+    await defaultColors.getByRole("button", { name: "Teal Mint", exact: true }).click();
+    await saturation.press("End");
+    await lightness.press("End");
+    const bright = await readPixels();
+    expect(Math.min(...bright[0].slice(0, 3))).toBeLessThan(235);
+    expect(bright[1]).not.toEqual(bright[2]);
+    expect(bright[3][0]).toBeLessThan(bright[0][0] - 25);
+    await lightness.press("Home");
+    const dark = await readPixels();
+    expect(dark[0].slice(0, 3).some((channel) => channel > 0)).toBe(true);
+    expect(dark[1]).not.toEqual(dark[2]);
+    await saturation.press("Home");
+    const gray = await readPixels();
+    expect(new Set(gray[0].slice(0, 3)).size).toBe(1);
+
+    await defaultColor.click();
+    await expect.poll(readPixels).toEqual(initialPixels);
+    await defaultColors.getByRole("button", { name: "Amber", exact: true }).click();
+    await lightness.press("ArrowRight");
+    const firstCustomPixels = await readPixels();
+    const save = customColors.getByRole("button", { name: "Save current color" });
+    await save.click();
+    await expect(save).toBeDisabled();
+    await expect(customColors.getByRole("button", { name: /^Select custom color / })).toHaveCount(1);
+    await defaultColors.getByRole("button", { name: "Teal Mint", exact: true }).click();
+    await lightness.press("ArrowRight");
+    await save.press("Enter");
+    const savedSwatches = customColors.getByRole("button", { name: /^Select custom color / });
+    await expect(savedSwatches).toHaveCount(2);
+    const tracks = await Promise.all([hue, saturation, lightness].map((slider) => slider.evaluate((element) =>
+      element.style.getPropertyValue("--folder-color-track"))));
+    expect(new Set(tracks).size).toBe(3);
+    expect(tracks.every((track) => track.startsWith("linear-gradient("))).toBe(true);
+
+    await page.setViewportSize({ width: 720, height: 500 });
+    await expect(save).toBeInViewport({ ratio: 0.95 });
+    await expect(lightness).toBeInViewport({ ratio: 0.95 });
+    await page.screenshot({ path: info.outputPath("base-colors-720-light.png"), animations: "disabled" });
+    await page.setViewportSize({ width: 1060, height: 680 });
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await page.getByRole("combobox", { name: "Language" }).selectOption("zh-CN");
+    await page.getByRole("button", { name: /^选择自定义色 / }).first().hover();
+    await expect(page.getByRole("button", { name: /^删除自定义色 / }).first()).toHaveCSS("opacity", "1");
+    await page.screenshot({ path: info.outputPath("base-colors-zh-dark.png"), animations: "disabled" });
+
+    await app.close();
+    app = await startApp(scratch);
+    ({ page } = app);
+    await showColors(page);
+    const savedAfterRestart = page.getByRole("button", { name: /^Select custom color / });
+    const remove = page.getByRole("button", { name: /^Remove custom color / });
+    await expect(savedAfterRestart).toHaveCount(2);
+    await expect(remove.first()).toHaveCSS("opacity", "0");
+    await savedAfterRestart.first().click();
+    await expect(savedAfterRestart.first()).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(readPixels).toEqual(firstCustomPixels);
+    await savedAfterRestart.first().press("Tab");
+    await expect(remove.first()).toBeFocused();
+    await remove.first().press("Enter");
+    await expect(savedAfterRestart).toHaveCount(1);
+    await expect.poll(readPixels).toEqual(firstCustomPixels);
+
+    await app.close();
+    app = await startApp(scratch);
+    await showColors(app.page);
+    await expect(app.page.getByRole("button", { name: /^Select custom color / })).toHaveCount(1);
+    await expect(app.page.getByRole("group", { name: "Default colors" }).getByRole("button")).toHaveCount(12);
+  } finally {
+    await app.close();
+  }
+});
+
 test("sticker grids, pagination and primary navigation fit a 720px Windows viewport", async ({ scratch }, info) => {
   const app = await startApp(scratch);
   try {

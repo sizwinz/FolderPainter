@@ -3,17 +3,19 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Bold, Check, ImagePlus, Italic, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react";
-import { BADGES, FOLDER_COLORS, folderTexture } from "../lib/designerAssets";
+import { BADGES } from "../lib/designerAssets";
+import { DEFAULT_FOLDER_COLORS, colorKey, type FolderColor } from "../lib/folderColors";
+import defaultFolder from "../assets/windows_default_folder.png";
 import { CANVAS_SIZE, FLAP, fittedBox, loadBitmap, paintDesign, type Box, type TextStyle } from "../lib/designerCanvas";
-import { getIconPreviewDataUrl, listPresetColors, listSystemFonts, loadStickerImage, saveDesignedIcon, selectImageDialog } from "../lib/invoke";
+import { getIconPreviewDataUrl, listSystemFonts, loadStickerImage, saveDesignedIcon, selectImageDialog } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolWeights, type SfSymbolSelection, type SfSymbolWeightPaths } from "../lib/sfSymbols";
 import { StickerPicker } from "./StickerPicker";
+import { FolderColorPanel } from "./FolderColorPanel";
 
 const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
 const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
 const PANEL = "space-y-3 rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900/40";
-const INITIAL_COLOR = { hue: 44, sat: 1, lit: 0.73 };
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
 const DEFAULT_TEXT_STYLE = { font: "", color: "#242424", bold: false, italic: false };
@@ -99,8 +101,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
 }) {
   const { t } = useLanguage();
   const [tab, setTab] = useState<StudioTab>("color");
-  const [color, setColor] = useState(INITIAL_COLOR);
-  const [colors, setColors] = useState(FOLDER_COLORS);
+  const [color, setColor] = useState<FolderColor>(DEFAULT_FOLDER_COLORS[0]);
   const [showTextStyle, setShowTextStyle] = useState(false);
   const [coverUrl, setCoverUrl] = useState<string>();
   const [coverFit, setCoverFit] = useState<"cover" | "contain">("cover");
@@ -127,8 +128,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const stageRequest = useRef(0);
   const editor = useRef<HTMLDivElement>(null);
 
-  const texture = folderTexture(color.hue, color.sat, color.lit);
-  const base = useBitmap(texture.folderBaseImage);
+  const base = useBitmap(defaultFolder);
   const cover = useBitmap(coverUrl);
   const badgeId = sticker?.kind === "badge" ? sticker.id : null;
   const sfSymbol = sticker?.kind === "badge" ? sticker.symbol : undefined;
@@ -157,19 +157,6 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const direction = /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(firstLetter) ? "rtl" : "ltr";
 
   useEffect(() => {
-    let active = true;
-    listPresetColors().then((presets) => {
-      if (!active) return;
-      const known = new Set(FOLDER_COLORS.map(({ hex }) => hex.toLowerCase()));
-      setColors([...FOLDER_COLORS, ...presets.filter(({ hex }) => !known.has(hex.toLowerCase()))
-        .map(({ name, hex, hue, saturation, lightness }) => ({
-          name, hex, hue, sat: Math.round(saturation * 100) / 100, lit: Math.round(lightness * 100) / 100,
-        }))]);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
     if (tab !== "sticker") return;
     let active = true;
     loadSystemFonts().then((values) => { if (active) { setFonts(values); setFontError(false); } })
@@ -196,13 +183,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     if (!context) return;
     paintDesign(context, {
       base: base?.image,
-      filter: texture.folderBaseFilter,
+      color,
       cover: cover?.image && coverBox ? { image: cover.image, box: coverBox } : undefined,
       sticker: sticker?.kind === "text" && text.trim() ? { kind: "text", value: text, style: textStyle }
         : stickerImage?.image ? { kind: "image", image: stickerImage.image, tint: badgeId ? badgeColor : undefined } : undefined,
       stickerBox, opacity, direction,
     });
-  }, [base, texture.folderBaseFilter, cover, coverBox, sticker, text, textStyle, stickerImage, stickerBox, opacity, direction, badgeId, badgeColor]);
+  }, [base, color, cover, coverBox, sticker, text, textStyle, stickerImage, stickerBox, opacity, direction, badgeId, badgeColor]);
 
   useEffect(() => () => { request.current++; stageRequest.current++; }, []);
 
@@ -466,25 +453,15 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         </section>
         <div ref={editor} className="min-w-0 space-y-3 px-0.5 @min-[390px]:overflow-y-auto @min-[390px]:pb-1">
           {tab === "color" && (
-            <section className={PANEL}>
-              <h2 className="text-sm font-semibold">{t("Folder color")}</h2>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(2.25rem,1fr))] gap-2" role="group" aria-label={t("Color presets")}>
-                {colors.map((preset) => (
-                  <button key={preset.name} type="button" title={t(preset.name)} aria-label={t(preset.name)}
-                    aria-pressed={color.hue === preset.hue && color.sat === preset.sat && color.lit === preset.lit}
-                    onClick={() => { setColor(preset); edit(); }}
-                    className="mx-auto size-8 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 border border-zinc-400/50 aria-pressed:outline aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-blue-600"
-                    style={{ backgroundColor: preset.hex }} />
-                ))}
-              </div>
-              {([["hue", "Hue", 360, 1], ["sat", "Saturation", 100, 100], ["lit", "Lightness", 100, 100]] as const).map(([key, label, max, factor]) => (
-                <label key={key} className="block text-xs font-medium">{t(label)} <span aria-hidden>{Math.round(color[key] * factor)}{key === "hue" ? "°" : "%"}</span>
-                  <input type="range" aria-label={t(label)} min="0" max={max} className="block w-full accent-blue-600" value={Math.round(color[key] * factor)}
-                    onChange={(event) => { setColor({ ...color, [key]: Number(event.target.value) / factor }); edit(); }} />
-                </label>
-              ))}
-              <button type="button" className={BUTTON} onClick={() => { setColor(INITIAL_COLOR); edit(); }}><RotateCcw className="size-3.5" aria-hidden />{t("Reset color")}</button>
-            </section>
+            <FolderColorPanel className={PANEL} color={color} onChange={(next) => {
+              if (colorKey(next) === colorKey(color)) {
+                // Hue 0° and 360° render identically but occupy different ends of the track.
+                if (next.hue !== color.hue) setColor(next);
+                return;
+              }
+              setColor(next);
+              edit();
+            }} />
           )}
           {tab === "cover" && (
             <section className={PANEL}>
