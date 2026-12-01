@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type KeyboardEvent,
 } from "react";
-import { Check, ImagePlus, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { Check, ImagePlus, Loader2, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
 import { BADGES } from "../lib/designerAssets";
 import { DEFAULT_FOLDER_COLORS, colorKey, folderColorHex, type FolderColor } from "../lib/folderColors";
 import defaultFolder from "../assets/windows_default_folder.png";
@@ -14,16 +14,17 @@ import { loadSfSymbolWeights, type SfSymbolSelection, type SfSymbolWeightPaths }
 import { StickerPicker } from "./StickerPicker";
 import { FolderColorPanel } from "./FolderColorPanel";
 import { StickerAlignment } from "./StickerAlignment";
-import { StickerColorControl } from "./StickerColorControl";
 import { StickerTextEditor } from "./StickerTextEditor";
 
 const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
 const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
-const PANEL = "space-y-3 rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900/40";
+const PANEL_FRAME = "rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900/40";
+const PANEL = "space-y-3 " + PANEL_FRAME;
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
 const INITIAL_ALIGNMENT: { x: Alignment | null; y: Alignment | null } = { x: 1, y: null };
-const DEFAULT_TEXT_STYLE = { font: "", color: "#242424", bold: false, italic: false };
+const DEFAULT_TEXT_STYLE = { font: "", bold: false, italic: false };
+const EMOJI_STYLE = { font: "Segoe UI Emoji", color: "#242424", bold: false, italic: false };
 const BADGE_WEIGHTS = ["Thin", "Regular", "Thick"] as const;
 const BADGE_STROKE_WIDTH = { Thin: 1.25, Regular: 2, Thick: 3 };
 const TABS = [
@@ -34,6 +35,7 @@ type LayerTransform = typeof INITIAL_STICKER;
 type BadgeWeight = (typeof BADGE_WEIGHTS)[number];
 type Sticker =
   | { kind: "text" }
+  | { kind: "emoji"; id: string; value: string }
   | { kind: "badge"; id: string; symbol?: SfSymbolSelection }
   | { kind: "image"; url: string }
   | null;
@@ -115,10 +117,10 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const [stickerAlignment, setStickerAlignment] = useState(INITIAL_ALIGNMENT);
   const [opacity, setOpacity] = useState(1);
   const [text, setText] = useState("");
-  const [textStyle, setTextStyle] = useState<TextStyle>(DEFAULT_TEXT_STYLE);
-  const [badgeColor, setBadgeColor] = useState<FolderColor>({ hue: 0, sat: 0, lit: 100 });
-  const [textColor, setTextColor] = useState<FolderColor>({ hue: 0, sat: 0, lit: 14 });
-  const badgeHex = folderColorHex(badgeColor, true);
+  const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
+  const [stickerColor, setStickerColor] = useState<FolderColor>({ hue: 0, sat: 0, lit: 100 });
+  const [colorOpen, setColorOpen] = useState(false);
+  const stickerHex = folderColorHex(stickerColor, true);
   const [badgeWeight, setBadgeWeight] = useState<BadgeWeight>("Regular");
   const [loadedSfWeights, setLoadedSfWeights] = useState<{ symbol: SfSymbolSelection; paths: SfSymbolWeightPaths | null }>();
   const [fonts, setFonts] = useState<string[]>([]);
@@ -129,7 +131,9 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const canvas = useRef<HTMLCanvasElement>(null);
   const badgeSvg = useRef<SVGSVGElement>(null);
   const [badgePreview, setBadgePreview] = useState<{ id: string; weight: BadgeWeight; url: string }>();
-  const textSelection = useRef<{ start: number; end: number } | null>(null);
+  const stickerControls = useRef<HTMLDivElement>(null);
+  const colorPanel = useRef<HTMLElement>(null);
+  const colorTrigger = useRef<HTMLButtonElement>(null);
   const canvasFrame = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const request = useRef(0);
@@ -150,17 +154,19 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     ? badgePreview.url : undefined;
   const stickerUrl = sticker?.kind === "image" ? sticker.url : badgeBitmap;
   const stickerImage = useBitmap(stickerUrl);
-  const textIsActive = sticker?.kind === "text" && Boolean(text.trim());
-  const hasSticker = Boolean(stickerUrl) || textIsActive;
+  const activeEmoji = sticker?.kind === "emoji" ? sticker.value : null;
+  const activeText = activeEmoji ?? (sticker?.kind === "text" && text.trim() ? text : "");
+  const hasSticker = Boolean(stickerUrl || activeText);
+  const tintable = Boolean(badgeId || (sticker?.kind === "text" && activeText));
   const stickerSize = FLAP.width * stickerTransform.scale;
-  const firstLetter = text.match(/\p{L}/u)?.[0] ?? "";
+  const firstLetter = activeText.match(/\p{L}/u)?.[0] ?? "";
   const direction = /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(firstLetter) ? "rtl" : "ltr";
-  const { font, bold, italic } = textStyle;
+  const { font, bold, italic } = activeEmoji ? EMOJI_STYLE : textStyle;
   const bitmap = stickerImage?.image;
   const optics = useMemo(() => {
-    if (textIsActive) return measureSticker({ kind: "text", value: text, style: { font, bold, italic, color: "#fff" } }, stickerSize, direction);
+    if (activeText) return measureSticker({ kind: "text", value: activeText, style: { font, bold, italic, color: "#fff" } }, stickerSize, direction);
     if (bitmap) return measureSticker({ kind: "image", image: bitmap }, stickerSize, direction);
-  }, [textIsActive, text, font, bold, italic, bitmap, stickerSize, direction]);
+  }, [activeText, font, bold, italic, bitmap, stickerSize, direction]);
   const stickerX = stickerAlignment.x === null ? stickerTransform.x : stickerAlignmentOffset("x", stickerAlignment.x, stickerSize, optics);
   const stickerY = stickerAlignment.y === null ? stickerTransform.y : stickerAlignmentOffset("y", stickerAlignment.y, stickerSize, optics, stickerX);
   const stickerBox = useMemo(() => ({
@@ -208,11 +214,12 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
       base: base?.image,
       color,
       cover: cover?.image && coverBox ? { image: cover.image, box: coverBox } : undefined,
-      sticker: sticker?.kind === "text" && text.trim() ? { kind: "text", value: text, style: textStyle }
-        : stickerImage?.image ? { kind: "image", image: stickerImage.image, tint: badgeId ? badgeHex : undefined } : undefined,
+      sticker: activeText ? { kind: "text", value: activeText,
+        style: activeEmoji ? EMOJI_STYLE : { ...textStyle, color: stickerHex } }
+        : bitmap ? { kind: "image", image: bitmap, tint: badgeId ? stickerHex : undefined } : undefined,
       stickerBox, opacity, direction,
     });
-  }, [base, color, cover, coverBox, sticker, text, textStyle, stickerImage, stickerBox, opacity, direction, badgeId, badgeHex]);
+  }, [base, color, cover, coverBox, activeText, activeEmoji, textStyle, bitmap, stickerBox, opacity, direction, badgeId, stickerHex]);
 
   useEffect(() => () => { request.current++; stageRequest.current++; }, []);
 
@@ -232,15 +239,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     edit();
   }, [edit]);
 
-  const rememberTextSelection = (input: HTMLTextAreaElement) => {
-    textSelection.current = { start: input.selectionStart, end: input.selectionEnd };
-  };
-
-  const insertEmoji = useCallback((emoji: string) => {
-    const { start, end } = textSelection.current ?? { start: text.length, end: text.length };
-    updateText(text.slice(0, start) + emoji + text.slice(end));
-    textSelection.current = { start: start + emoji.length, end: start + emoji.length };
-  }, [text, updateText]);
+  const selectEmoji = useCallback((id: string, value: string) => {
+    request.current++;
+    setImporting(false);
+    setOnlineUrl(null);
+    setSticker({ kind: "emoji", id, value });
+    edit();
+  }, [edit]);
 
   const selectBadge = useCallback((id: string, symbol?: SfSymbolSelection) => {
     request.current++;
@@ -352,18 +357,30 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     request.current++;
     setImporting(false);
     setOnlineUrl(null);
-    setText("");
-    textSelection.current = null;
+    if (sticker?.kind === "text") setText("");
+    setColorOpen(false);
     setSticker(null);
     setStickerTransform(INITIAL_STICKER);
     setStickerAlignment(INITIAL_ALIGNMENT);
     setOpacity(1);
     edit();
   };
-  const updateStyle = (value: Partial<TextStyle>) => {
+  const updateStyle = (value: Partial<Omit<TextStyle, "color">>) => {
     setTextStyle((current) => ({ ...current, ...value }));
     if (text.trim() && sticker?.kind !== "text") updateText(text);
     else if (text.trim()) edit();
+  };
+
+  useLayoutEffect(() => {
+    const pane = stickerControls.current;
+    const target = colorPanel.current;
+    if (!colorOpen || !tintable || !pane || !target) return;
+    pane.scrollTop += target.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  }, [colorOpen, tab, tintable]);
+
+  const closeColor = () => {
+    setColorOpen(false);
+    colorTrigger.current?.focus();
   };
 
   const nudgeSticker = (event: KeyboardEvent<HTMLElement>) => {
@@ -412,16 +429,19 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         </p>
       )}
       {staged && <span className="sr-only" role="status">{t("Design staged")}</span>}
-      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto pr-0.5 @min-[390px]:grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)] @min-[390px]:grid-rows-[minmax(0,1fr)] @min-[390px]:overflow-hidden">
-        <section className={PANEL + " self-start @min-[390px]:max-h-full @min-[390px]:overflow-y-auto"} aria-labelledby="design-preview-title">
-          <div className="flex flex-wrap items-center justify-between gap-1">
+      <div className={"grid min-h-0 flex-1 gap-3 overflow-y-auto pr-0.5 @min-[390px]:grid-rows-[minmax(0,1fr)] @min-[390px]:overflow-hidden " +
+        (tab === "sticker" ? "@min-[390px]:grid-cols-[minmax(17.625rem,0.43fr)_minmax(0,1fr)]"
+          : "@min-[390px]:grid-cols-[minmax(11.5rem,0.43fr)_minmax(0,1fr)]")}>
+        <section className={PANEL + " flex min-h-0 flex-col self-start overflow-hidden @min-[390px]:max-h-full"} aria-labelledby="design-preview-title">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
             <h2 id="design-preview-title" className="text-sm font-semibold">{t("Icon canvas")}</h2>
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400">256 × 256</span>
           </div>
           <div ref={canvasFrame} tabIndex={hasSticker && tab === "sticker" ? 0 : undefined}
             aria-label={hasSticker && tab === "sticker" ? t("Move sticker with arrow keys") : undefined}
             role={hasSticker && tab === "sticker" ? "group" : undefined} onKeyDown={nudgeSticker}
-            className="relative mx-auto aspect-square w-full max-w-64 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950">
+            className={"relative mx-auto aspect-square w-full shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 " +
+              (tab === "sticker" ? "max-w-[clamp(8rem,calc(100dvh-18rem),16rem)]" : "max-w-64")}>
             <canvas ref={canvas} width={CANVAS_SIZE} height={CANVAS_SIZE} role="img" aria-label={t("Design preview")}
               className="block size-full" />
             <svg viewBox="0 0 256 256" className="absolute inset-0 size-full touch-none"
@@ -432,7 +452,9 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             </svg>
           </div>
           {hasSticker && tab === "sticker" && (
-            <div className="space-y-2">
+            <div ref={stickerControls} role="region" aria-label={t("Sticker controls")}
+              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              onKeyDown={(event) => { if (event.key === "Escape" && colorOpen) { event.stopPropagation(); closeColor(); } }}>
               <label className="block text-xs font-medium">{t("Size")} <span aria-hidden>{Math.round(stickerTransform.scale * 100)}%</span>
                 <input className="block w-full accent-blue-600" aria-label={t("Size")} type="range" min="15" max="95" value={Math.round(stickerTransform.scale * 100)}
                   onChange={(event) => { setStickerTransform({ ...stickerTransform, scale: Number(event.target.value) / 100 }); edit(); }} />
@@ -441,31 +463,46 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                 <input className="block w-full accent-blue-600" aria-label={t("Opacity")} type="range" min="0" max="100" value={Math.round(opacity * 100)}
                   onChange={(event) => { setOpacity(Number(event.target.value) / 100); edit(); }} />
               </label>
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                {badgeId ? (
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <StickerColorControl label={t("Badge color")} color={badgeColor} anchor={editor}
-                      onChange={(next) => { setBadgeColor(next); edit(); }} />
-                    {(BadgeIcon || sfWeightPaths) && (
-                      <select aria-label={t("Badge weight")} title={t("Badge weight")} className={FIELD + " w-auto px-1.5 py-1.5"}
-                        value={badgeWeight} onChange={(event) => { setBadgeWeight(event.target.value as BadgeWeight); edit(); }}>
-                        {BADGE_WEIGHTS.map((weight) => <option key={weight} value={weight}>
-                          {t(weight === "Thick" && sfSymbol ? "Bold" : weight)}
-                        </option>)}
-                      </select>
-                    )}
-                  </div>
-                ) : sticker?.kind === "text" ? (
-                  <StickerColorControl label={t("Text color")} color={textColor} anchor={editor}
-                    onChange={(next) => { setTextColor(next); updateStyle({ color: folderColorHex(next, true) }); }} />
-                ) : null}
-                <StickerAlignment alignment={stickerAlignment} onNudge={nudgeSticker}
-                  onAlign={(axis, next) => { setStickerAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {tintable && (
+                    <button ref={colorTrigger} type="button" aria-label={t("Sticker color")} title={t("Sticker color")}
+                      aria-expanded={colorOpen} aria-controls="sticker-color-panel"
+                      className="grid size-8 shrink-0 place-items-center rounded-md border border-zinc-300 hover:bg-zinc-100 aria-expanded:border-blue-500 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:aria-expanded:border-blue-400"
+                      onClick={() => setColorOpen((open) => !open)}>
+                      <span className="size-5 rounded-full border border-black/20 dark:border-white/25" style={{ backgroundColor: stickerHex }} />
+                    </button>
+                  )}
+                  {badgeId && (BadgeIcon || sfWeightPaths) && (
+                    <select aria-label={t("Badge weight")} title={t("Badge weight")} className={FIELD + " w-auto px-1.5 py-1.5"}
+                      value={badgeWeight} onChange={(event) => { setBadgeWeight(event.target.value as BadgeWeight); edit(); }}>
+                      {BADGE_WEIGHTS.map((weight) => <option key={weight} value={weight}>
+                        {t(weight === "Thick" && sfSymbol ? "Bold" : weight)}
+                      </option>)}
+                    </select>
+                  )}
+                </div>
                 <button type="button" aria-label={t("Remove sticker")} title={t("Remove sticker")}
                   onClick={clearSticker} className={BUTTON + " size-8 px-0"}>
                   <Trash2 className="size-3.5" aria-hidden />
                 </button>
               </div>
+              <StickerAlignment alignment={stickerAlignment} onNudge={nudgeSticker}
+                onAlign={(axis, next) => { setStickerAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
+              {tintable && colorOpen && (
+                <section id="sticker-color-panel" ref={colorPanel} aria-label={t("Sticker color")}
+                  className="space-y-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold">{t("Sticker color")}</h3>
+                    <button type="button" aria-label={t("Close")} onClick={closeColor}
+                      className="grid size-7 place-items-center rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  </div>
+                  <FolderColorPanel flat className="space-y-2" color={stickerColor}
+                    onChange={(next) => { setStickerColor(next); edit(); }} />
+                </section>
+              )}
             </div>
           )}
         </section>
@@ -508,18 +545,18 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             </section>
           )}
           {tab === "sticker" && <>
-            <section className={PANEL + " flex h-full min-h-0 flex-col gap-2.5 space-y-0"} aria-label={t("Browse stickers")}>
+            <section className={PANEL_FRAME + " flex h-full min-h-0 flex-col gap-2.5"} aria-label={t("Browse stickers")}>
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">{t("Browse stickers")}</h2>
-                <button type="button" className={BUTTON} disabled={importing} onClick={() => importImage("sticker")}>
-                  <ImagePlus className="size-3.5" aria-hidden />{t("Use an image")}
+                <button type="button" className={BUTTON + " @max-[520px]:size-8 @max-[520px]:px-0"}
+                  aria-label={t("Use an image")} title={t("Use an image")} disabled={importing} onClick={() => importImage("sticker")}>
+                  <ImagePlus className="size-3.5" aria-hidden /><span className="@max-[520px]:hidden">{t("Use an image")}</span>
                 </button>
               </div>
               {importing && <p role="status" className="text-xs text-zinc-600 dark:text-zinc-400">{t("Loading image…")}</p>}
-              <StickerPicker badge={badgeId} onlineUrl={onlineUrl} onEmoji={insertEmoji} onBadge={selectBadge}
+              <StickerPicker badge={badgeId} emoji={sticker?.kind === "emoji" ? sticker.id : null} onlineUrl={onlineUrl} onEmoji={selectEmoji} onBadge={selectBadge}
                 onSfSymbol={selectSfSymbol} onOnline={selectOnline} textEditor={
-                  <StickerTextEditor value={text} onText={(input) => { rememberTextSelection(input); updateText(input.value); }}
-                    onSelect={rememberTextSelection} style={textStyle} onStyle={updateStyle} fonts={fonts} fontsUnavailable={fontError} />
+                  <StickerTextEditor value={text} onText={updateText} style={textStyle} onStyle={updateStyle} fonts={fonts} fontsUnavailable={fontError} />
                 } />
             </section>
           </>}

@@ -68,7 +68,7 @@ export function FolderColorPanel({ className, color, onChange, flat = false }: {
       </div>
       <div className="@container space-y-1.5" role="group" aria-labelledby={sectionId + "-default-folder-colors"}>
         <h3 id={sectionId + "-default-folder-colors"} className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{t("Default colors")}</h3>
-        <div className="grid w-fit grid-cols-6 gap-2 @min-[29.5rem]:grid-cols-12">
+        <div className="grid w-fit grid-cols-4 gap-2 @min-[14.5rem]:grid-cols-6 @min-[29.5rem]:grid-cols-12">
           {DEFAULT_FOLDER_COLORS.map((preset) => (
             <button key={preset.name} type="button" aria-label={t(preset.name)}
               title={`${t(preset.name)} · ${renderHex(preset)}`}

@@ -41,22 +41,24 @@ export function StickerAlignment({ alignment, onAlign, onNudge }: {
     return () => { mounted = false; };
   }, []);
   return (
-    <div className="flex items-center gap-1.5" role="group" aria-label={t("Sticker alignment")}>
-      {AXES.map(({ label, key, modes }) => {
-        const index = alignment[key];
-        const [mode, symbol, Icon] = modes[index ?? 1];
-        const path = icons?.get(symbol);
-        const accessibleName = t(label) + " · " + t(index === null ? "Custom position" : mode);
-        return (
-          <button key={key} type="button" aria-label={accessibleName} title={accessibleName}
-            onClick={() => onAlign(key, index === 0 ? 1 : index === 1 ? 2 : 0)}
-            onKeyDown={onNudge}
-            className="grid size-8 place-items-center rounded-md border border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">
-            {path ? <svg viewBox="0 0 24 24" className="size-5" fill="currentColor" aria-hidden><path d={path} /></svg>
-              : <Icon className="size-4" aria-hidden />}
-          </button>
-        );
-      })}
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Sticker alignment")}>
+      {AXES.map(({ label, key, modes }) => (
+        <div key={key} role="group" aria-label={t(label)}
+          className="flex items-center gap-0.5 rounded-lg border border-zinc-200 p-0.5 dark:border-zinc-800">
+          {modes.map(([mode, symbol, Icon], index) => {
+            const path = icons?.get(symbol);
+            return (
+              <button key={mode} type="button" aria-label={t(mode)} title={t(mode)}
+                aria-pressed={alignment[key] === index} onClick={() => onAlign(key, index as Alignment)}
+                onKeyDown={onNudge}
+                className="grid size-8 place-items-center rounded-md border border-transparent hover:bg-zinc-100 aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300">
+                {path ? <svg viewBox="0 0 24 24" className="size-5" fill="currentColor" aria-hidden><path d={path} /></svg>
+                  : <Icon className="size-4" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 }

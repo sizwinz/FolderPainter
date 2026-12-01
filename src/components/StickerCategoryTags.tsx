@@ -55,12 +55,11 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
 
 type StickerCategory = { id: string; label: string; iconId?: string };
 
-export function StickerCategoryTags({ label, categories, value, onChange, collapseAtNarrowWidth = false }: {
+export function StickerCategoryTags({ label, categories, value, onChange }: {
   label: string;
   categories: readonly StickerCategory[];
   value: string;
   onChange: (id: string) => void;
-  collapseAtNarrowWidth?: boolean;
 }) {
   const { t } = useLanguage();
   const gridId = useId();
@@ -71,29 +70,32 @@ export function StickerCategoryTags({ label, categories, value, onChange, collap
 
   useEffect(() => {
     const element = grid.current;
-    if (!collapseAtNarrowWidth || !element) return;
+    if (!element) return;
     const updateColumns = () => {
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       const width = element.clientWidth;
-      setColumns(width >= 24 * rem ? Infinity : Math.max(1, Math.floor((width + 0.25 * rem) / (2.375 * rem))));
+      setColumns(Math.max(1, Math.floor((width + 0.25 * rem) / (2.375 * rem))));
     };
     updateColumns();
     const observer = new ResizeObserver(updateColumns);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [collapseAtNarrowWidth]);
+  }, []);
 
-  const canExpand = collapseAtNarrowWidth && categories.length > columns;
+  const collapsedRows = columns < 10 ? 1 : 2;
+  const collapsedCount = columns * collapsedRows;
+  const hiddenCount = Math.max(0, categories.length - collapsedCount);
+  const canExpand = hiddenCount > 0;
   const collapsed = canExpand && !expanded;
   useLayoutEffect(() => {
     if (collapsed && categoryPane.current) categoryPane.current.scrollTop = 0;
   }, [collapsed]);
   const selectedIndex = categories.findIndex(({ id }) => id === value);
   const arranged = [...categories];
-  if (collapsed && selectedIndex >= columns) {
-    [arranged[columns - 1], arranged[selectedIndex]] = [arranged[selectedIndex], arranged[columns - 1]];
+  if (collapsed && selectedIndex >= collapsedCount) {
+    [arranged[collapsedCount - 1], arranged[selectedIndex]] = [arranged[selectedIndex], arranged[collapsedCount - 1]];
   }
-  const visibleCount = collapsed ? columns : arranged.length;
+  const visibleCount = collapsed ? collapsedCount : arranged.length;
   const rows = Math.ceil(arranged.length / columns);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -116,8 +118,11 @@ export function StickerCategoryTags({ label, categories, value, onChange, collap
   return (
     <div className="relative shrink-0">
       <div ref={categoryPane} className={canExpand ? "transition-[max-height] duration-200 ease-out motion-reduce:transition-none " +
-        (collapsed ? "overflow-hidden [mask-image:linear-gradient(black_80%,transparent)]" : "overflow-y-auto") : undefined}
-        style={canExpand ? { maxHeight: collapsed ? "2.75rem" : "min(" + (2.5 * rows - 0.25) + "rem, 33vh)" } : undefined}>
+        (collapsed ? "overflow-hidden" : "overflow-y-auto") : undefined}
+        style={canExpand ? {
+          maxHeight: collapsed && collapsedRows === 1 ? "3.25rem" : (2.5 * Math.min(rows, 2) - 0.25) + "rem",
+          maskImage: collapsed && collapsedRows === 1 ? "linear-gradient(black calc(100% - 0.5rem), transparent)" : undefined,
+        } : undefined}>
         <div ref={grid} id={gridId} role="radiogroup" aria-label={label} className="grid grid-cols-[repeat(auto-fit,minmax(2.125rem,1fr))] gap-1">
           {arranged.map(({ id, label, iconId }, index) => {
             const Icon = CATEGORY_ICONS[iconId ?? id] ?? Shapes;
@@ -136,9 +141,9 @@ export function StickerCategoryTags({ label, categories, value, onChange, collap
       </div>
       {canExpand && (
         <button type="button" aria-expanded={expanded} aria-controls={gridId}
-          aria-label={expanded ? t("Fewer categories") : t("Show all {count} categories", { count: categories.length - 1 })}
-          className="ml-auto -mt-1.5 grid size-7 place-items-center rounded-md text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="ml-auto flex min-h-6 items-center gap-1 rounded-md border border-zinc-200 px-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:border-zinc-700 dark:text-blue-300 dark:hover:bg-zinc-800"
           onClick={() => setExpanded(!expanded)}>
+          <span>{expanded ? t("Fewer categories") : t("{count} more categories", { count: hiddenCount })}</span>
           <ChevronsDown className={"size-4 transition-transform motion-reduce:transition-none" + (expanded ? " rotate-180" : "")} aria-hidden />
         </button>
       )}

@@ -93,11 +93,12 @@ const OPTIONS = [
 ] as const;
 
 export const StickerPicker = memo(function StickerPicker({
-  badge, onlineUrl, onEmoji, onBadge, onSfSymbol, onOnline, textEditor,
+  badge, emoji, onlineUrl, onEmoji, onBadge, onSfSymbol, onOnline, textEditor,
 }: {
   badge: string | null;
+  emoji: string | null;
   onlineUrl: string | null;
-  onEmoji: (value: string) => void;
+  onEmoji: (id: string, value: string) => void;
   onBadge: (id: string) => void;
   onSfSymbol: (symbol: SfSymbolSelection) => void;
   onOnline: (url: string) => void;
@@ -172,7 +173,7 @@ export const StickerPicker = memo(function StickerPicker({
 
   const badgeLibrary = mode === "badges" && (
     <select aria-label={t("Badge library")} value={badgeSource}
-      className="max-w-[46%] truncate border-l border-zinc-300 bg-white py-1 pl-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+      className="max-w-[46%] truncate border-l border-zinc-300 bg-white py-1 pl-2 text-xs @max-[520px]:w-full @max-[520px]:max-w-none @max-[520px]:border-t @max-[520px]:border-l-0 @max-[520px]:pl-0 dark:border-zinc-700 dark:bg-zinc-900"
       onChange={(event) => {
         setBadgeSource(event.target.value === "sf" ? "sf" : "builtin");
       }}>
@@ -185,14 +186,14 @@ export const StickerPicker = memo(function StickerPicker({
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
       <div className="grid shrink-0 grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900" role="group" aria-label={t("Sticker source")}>
         {OPTIONS.map(({ id, label, Icon }) => (
-          <button key={id} type="button" aria-pressed={mode === id} aria-label={t(label)}
+          <button key={id} type="button" aria-pressed={mode === id} aria-label={t(label)} title={t(label)}
             onClick={() => setMode(id)}
             className="flex min-h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs font-medium text-zinc-600 hover:text-zinc-950 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm dark:text-zinc-400 dark:hover:text-white dark:aria-pressed:bg-zinc-800 dark:aria-pressed:text-white">
-            <Icon className="size-3.5 shrink-0 @max-[640px]:hidden" aria-hidden />
+            <Icon className="hidden size-3.5 shrink-0 @max-[520px]:block @min-[640px]:block" aria-hidden />
             {id === "online" ? <>
-              <span className="@min-[640px]:hidden">{t("Online")}</span>
+              <span className="hidden @min-[520px]:inline @min-[640px]:hidden">{t("Online")}</span>
               <span className="hidden @min-[640px]:inline">{t(label)}</span>
-            </> : <span>{t(label)}</span>}
+            </> : <span className="@max-[520px]:hidden">{t(label)}</span>}
           </button>
         ))}
       </div>
@@ -216,7 +217,7 @@ export const StickerPicker = memo(function StickerPicker({
               {results.slice(window.start, window.end).map((item) => {
                 if ("text" in item) {
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}
-                    onClick={() => onEmoji(item.text)} className={STICKER_TILE + " font-emoji text-[30px] leading-none"}>{item.text}</button>;
+                    aria-pressed={emoji === item.id} onClick={() => onEmoji(item.id, item.text)} className={STICKER_TILE + " font-emoji text-[30px] leading-none"}>{item.text}</button>;
                 }
                 if ("Icon" in item) {
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}

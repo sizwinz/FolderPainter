@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, type FormEvent } from "react";
+import { useDeferredValue, useState } from "react";
 import { Bold, Italic } from "lucide-react";
 import type { TextStyle } from "../lib/designerCanvas";
 import { useLanguage } from "../lib/i18n";
@@ -6,12 +6,11 @@ import { RESULTS_PANE, StickerSearch, useStickerWindow } from "./StickerResults"
 
 const STYLE_BUTTON = "grid size-8 place-items-center rounded-md border border-zinc-300 hover:bg-zinc-100 aria-pressed:border-blue-600 aria-pressed:bg-blue-50 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:aria-pressed:bg-blue-950";
 
-export function StickerTextEditor({ value, onText, onSelect, style, onStyle, fonts, fontsUnavailable }: {
+export function StickerTextEditor({ value, onText, style, onStyle, fonts, fontsUnavailable }: {
   value: string;
-  onText: (input: HTMLTextAreaElement) => void;
-  onSelect: (input: HTMLTextAreaElement) => void;
-  style: TextStyle;
-  onStyle: (value: Partial<TextStyle>) => void;
+  onText: (value: string) => void;
+  style: Omit<TextStyle, "color">;
+  onStyle: (value: Partial<Omit<TextStyle, "color">>) => void;
   fonts: string[];
   fontsUnavailable: boolean;
 }) {
@@ -21,7 +20,6 @@ export function StickerTextEditor({ value, onText, onSelect, style, onStyle, fon
   const choices = ["", ...fonts].filter((font) => (font || t("System default")).toLowerCase().includes(term));
   const virtual = useStickerWindow(choices.length, term, 118, 74);
   const sample = value.trim() || "Aa 123";
-  const rememberSelection = (event: FormEvent<HTMLTextAreaElement>) => onSelect(event.currentTarget);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
       <div className="space-y-1.5">
@@ -36,7 +34,7 @@ export function StickerTextEditor({ value, onText, onSelect, style, onStyle, fon
         </div>
         <textarea id="sticker-text" rows={2} dir="auto" value={value} placeholder={t("Type text or emoji")}
           className="block w-full resize-none select-text rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          onSelect={rememberSelection} onBlur={rememberSelection} onChange={(event) => onText(event.currentTarget)} />
+          onChange={(event) => onText(event.target.value)} />
       </div>
       <StickerSearch label={t("Search fonts")} value={query} onChange={setQuery} />
       {fontsUnavailable && <p className="text-xs text-zinc-600 dark:text-zinc-400">{t("Installed fonts are unavailable. Your system default is still available.")}</p>}

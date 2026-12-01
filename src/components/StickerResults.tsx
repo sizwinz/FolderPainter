@@ -54,10 +54,12 @@ export function StickerSearch({ label, value, onChange, trailing, placeholder = 
   placeholder?: string;
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-2 rounded-md border border-zinc-300 bg-white px-2.5 focus-within:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900">
+    <div className={"flex shrink-0 items-center gap-x-2 rounded-md border border-zinc-300 bg-white px-2.5 focus-within:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 " +
+      (trailing ? "@max-[520px]:flex-wrap" : "")}>
       <Search className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" aria-hidden />
       <input type="search" aria-label={label} placeholder={placeholder} value={value}
-        className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none"
+        className={"min-w-0 flex-1 bg-transparent py-2 text-sm outline-none " +
+          (trailing ? "@max-[520px]:basis-[calc(100%_-_1.5rem)]" : "")}
         onChange={(event) => onChange(event.target.value)} />
       {trailing}
     </div>

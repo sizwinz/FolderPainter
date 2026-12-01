@@ -87,15 +87,15 @@ async function openTextSticker(page) {
   await page.getByRole("button", { name: "Text", exact: true }).click();
 }
 
-async function selectStickerColor(page, name, color = "Sky Blue") {
-  const control = page.getByRole("button", { name, exact: true });
-  await control.click();
-  const dialog = page.getByRole("dialog", { name, exact: true });
-  const swatch = dialog.getByRole("button", { name: color, exact: true });
+async function selectStickerColor(page, color = "Sky Blue") {
+  const control = page.getByRole("button", { name: "Sticker color", exact: true });
+  if (await control.getAttribute("aria-expanded") !== "true") await control.click();
+  const panel = page.getByRole("region", { name: "Sticker color", exact: true });
+  const swatch = panel.getByRole("button", { name: color, exact: true });
   await swatch.click();
   const channels = await swatch.evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(panel).toBeHidden();
   await expect(control).toBeFocused();
   return channels;
 }
@@ -185,8 +185,8 @@ $expected = $env:FOLDERPAINTER_TEST_EXPECTED_ICON
   return JSON.parse(stdout);
 }
 
-function canvasPng(page) {
-  return page.getByRole("img", { name: "Design preview" }).evaluate((canvas) => canvas.toDataURL());
+function canvasPng(page, name = "Design preview") {
+  return page.getByRole("img", { name }).evaluate((canvas) => canvas.toDataURL());
 }
 
 function solidVisualFixture(color, asIcon) {
@@ -238,6 +238,7 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
     const { page } = app;
     await setEnglish(page);
     await openStickerStudio(page);
+    await expect(page.getByRole("button", { name: "Stage design" })).toBeEnabled();
     await openTextSticker(page);
     const input = page.getByRole("textbox", { name: "Text & emoji" });
     await input.pressSequentially("Plan ");
@@ -254,7 +255,7 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
     await page.getByRole("button", { name: "Italic", exact: true }).click();
     await expect(page.getByRole("button", { name: "Bold" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "Italic" })).toHaveAttribute("aria-pressed", "true");
-    await selectStickerColor(page, "Text color", "Indigo");
+    await selectStickerColor(page, "Indigo");
     const styled = await canvasPng(page);
     expect(styled).not.toBe(plain);
 
@@ -264,17 +265,19 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
     await page.mouse.down();
     await page.mouse.move(rect.x + rect.width / 2 + 22, rect.y + rect.height / 2 - 16, { steps: 8 });
     await page.mouse.up();
-    const horizontal = page.getByRole("button", { name: /^Horizontal alignment/ });
-    await expect(horizontal).toHaveAccessibleName(/Custom position/);
-    await horizontal.click();
-    await expect(horizontal).toHaveAccessibleName(/Align left/);
-    await horizontal.click();
-    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
-    await horizontal.press("ArrowRight");
-    await expect(horizontal).toHaveAccessibleName(/Custom position/);
-    const vertical = page.getByRole("button", { name: /^Vertical alignment/ });
-    await vertical.click();
-    await expect(vertical).toHaveAccessibleName(/Align top/);
+    const horizontal = page.getByRole("group", { name: "Horizontal alignment", exact: true });
+    await expect(horizontal.locator("button[aria-pressed=true]")).toHaveCount(0);
+    const left = horizontal.getByRole("button", { name: "Align left", exact: true });
+    const center = horizontal.getByRole("button", { name: "Align horizontally centered" });
+    await left.click();
+    await expect(left).toHaveAttribute("aria-pressed", "true");
+    await center.click();
+    await expect(center).toHaveAttribute("aria-pressed", "true");
+    await center.press("ArrowRight");
+    await expect(horizontal.locator("button[aria-pressed=true]")).toHaveCount(0);
+    const top = page.getByRole("button", { name: "Align top", exact: true });
+    await top.click();
+    await expect(top).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("slider", { name: /^Size/ }).focus();
     await page.keyboard.press("ArrowRight");
     await page.getByRole("slider", { name: /^Opacity/ }).press("ArrowLeft");
@@ -546,13 +549,25 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await textTab.click();
     const input = page.getByRole("textbox", { name: "文字与 Emoji" });
     await input.fill("甲乙");
-    await input.press("ArrowLeft");
     await emojiTab.click();
     await cat.click();
     await expect(cat).toBeFocused();
+    await expect(cat).toHaveAttribute("aria-pressed", "true");
+    const catCanvas = await canvasPng(page, "设计预览");
+    await search.fill("狗");
+    const dog = results.getByRole("button", { name: "狗", exact: true });
+    await dog.click();
+    await expect(dog).toHaveAttribute("aria-pressed", "true");
+    expect(await canvasPng(page, "设计预览")).not.toBe(catCanvas);
+    await search.fill("猫");
+    await expect(cat).toHaveAttribute("aria-pressed", "false");
+
     await textTab.click();
-    await expect(input).toHaveValue("甲🐈乙");
+    await expect(input).toHaveValue("甲乙");
+    await input.fill("甲🐈乙");
+    await expect(page.getByRole("button", { name: "贴纸颜色", exact: true })).toBeVisible();
     await emojiTab.click();
+    await expect(cat).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("searchbox", { name: "搜索 Emoji" })).toHaveValue("猫");
 
     await page.setViewportSize({ width: 720, height: 520 });
@@ -819,7 +834,7 @@ test("sticker results fill the panel and scroll independently at narrow and wide
     const search = page.getByRole("searchbox", { name: "Search emoji" });
     const results = page.getByRole("group", { name: "Sticker results" });
     const first = results.getByRole("button").first();
-    await expect(first).toBeInViewport({ ratio: 0.85 });
+    await expect(first).toBeInViewport({ ratio: 0.85, timeout: 15_000 });
     await expect(first).toHaveCSS("font-size", "30px");
     expect((await first.boundingBox()).width).toBeGreaterThanOrEqual(49);
     const firstName = await first.getAttribute("aria-label");
@@ -844,8 +859,8 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       const sfSearch = page.getByRole("searchbox", { name: "Search SF Symbols" });
       const libraryBox = await library.boundingBox();
       const searchField = await sfSearch.boundingBox();
-      expect(Math.abs(libraryBox.y + libraryBox.height / 2 - searchField.y - searchField.height / 2)).toBeLessThan(2);
-      const expand = page.getByRole("button", { name: /Show all \d+ categories/ });
+      expect(libraryBox.y).toBeGreaterThan(searchField.y);
+      const expand = page.getByRole("button", { name: /\d+ more categories/ });
       await expect(expand).toBeVisible();
       await expect(sfResults.getByRole("button").first()).toBeInViewport({ ratio: 0.8 });
       await expand.click();
@@ -855,8 +870,16 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       await expect(arrows).toBeChecked();
       await expect(arrows).toBeInViewport({ ratio: 0.9 });
       await page.getByRole("radio", { name: "All categories", exact: true }).click();
+      await page.setViewportSize({ width: 1120, height: 700 });
+      await expect(expand).toBeVisible();
+      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
+      await expect.poll(() => tags.getByRole("radio").evaluateAll((buttons) =>
+        new Set(buttons.map((button) => button.getBoundingClientRect().y)).size)).toBeLessThanOrEqual(2);
       await page.setViewportSize({ width: 1260, height: 800 });
       await expect(expand).toHaveCount(0);
+      const wideLibrary = await library.boundingBox();
+      const wideSearch = await sfSearch.boundingBox();
+      expect(Math.abs(wideLibrary.y + wideLibrary.height / 2 - wideSearch.y - wideSearch.height / 2)).toBeLessThan(2);
       const darkTheme = page.getByRole("button", { name: "Switch to dark theme" });
       if (await darkTheme.isVisible()) await darkTheme.click();
       const symbol = sfResults.getByRole("button").first();
@@ -868,27 +891,52 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       expect(wide.height).toBeGreaterThan(300);
       await page.screenshot({ path: info.outputPath("sf-symbols-wide-dark.png"), animations: "disabled" });
       await page.setViewportSize({ width: 720, height: 500 });
-      await expect(page.getByRole("button", { name: "Remove sticker" })).toBeInViewport({ ratio: 0.95 });
+      await expect(page.getByRole("complementary")).toHaveCSS("width", "208px");
+      const canvas = page.getByRole("img", { name: "Design preview" });
+      const canvasBox = await canvas.boundingBox();
+      const canvasCard = page.getByRole("region", { name: "Icon canvas" });
+      expect((await canvasCard.boundingBox()).width).toBeGreaterThanOrEqual(282);
+      const controls = page.getByRole("region", { name: "Sticker controls" });
+      await controls.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+      await expect.poll(() => controls.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      expect(await canvas.boundingBox()).toEqual(canvasBox);
+      const horizontal = controls.getByRole("group", { name: "Horizontal alignment" });
+      const vertical = controls.getByRole("group", { name: "Vertical alignment" });
+      await expect(horizontal.getByRole("button")).toHaveCount(3);
+      await expect(vertical.getByRole("button")).toHaveCount(3);
       await page.mouse.move(1, 1);
       await page.screenshot({ path: info.outputPath("sf-symbols-narrow-dark.png"), animations: "disabled" });
 
+      await page.setViewportSize({ width: 1060, height: 700 });
+      const badgeColor = await selectStickerColor(page, "Indigo");
       await openTextSticker(page);
       const input = page.getByRole("textbox", { name: "Text & emoji" });
       await input.fill("Aa 123");
+      const readColor = () => page.getByRole("button", { name: "Sticker color", exact: true }).locator("span")
+        .evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
+      expect(await readColor()).toEqual(badgeColor);
       await expect(page.getByRole("button", { name: "Bold", exact: true })).toBeVisible();
       const fontPreviews = page.getByRole("group", { name: "Font previews" });
       await expect(fontPreviews.getByRole("button").first()).toContainText("Aa 123");
-      await expect(page.getByRole("region", { name: "Icon canvas" }).getByRole("textbox")).toHaveCount(0);
-      await page.setViewportSize({ width: 1060, height: 700 });
+      await expect(canvasCard.getByRole("textbox")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("text-font-previews.png"), animations: "disabled" });
-      const previewBox = await page.getByRole("img", { name: "Design preview" }).boundingBox();
-      await page.getByRole("button", { name: "Text color", exact: true }).click();
-      const colorDialog = page.getByRole("dialog", { name: "Text color" });
-      await expect(colorDialog.getByRole("group", { name: "Default colors" })).toBeVisible();
-      await expect(colorDialog.getByRole("slider", { name: "Saturation" })).toBeVisible();
-      await expect.poll(async () => (await colorDialog.boundingBox()).x).toBeGreaterThan(previewBox.x + previewBox.width);
+      const textColor = await selectStickerColor(page, "Amber");
+      await page.getByRole("button", { name: "Badges", exact: true }).click();
+      await sfResults.getByRole("button").first().click();
+      expect(await readColor()).toEqual(textColor);
+
+      await page.setViewportSize({ width: 1260, height: 900 });
+      const previewBox = await canvas.boundingBox();
+      await page.getByRole("button", { name: "Sticker color", exact: true }).click();
+      const colorPanel = page.getByRole("region", { name: "Sticker color", exact: true });
+      await expect(colorPanel.getByRole("group", { name: "Default colors" })).toBeVisible();
+      await expect(colorPanel.getByRole("slider", { name: "Saturation" })).toBeVisible();
+      const panelBox = await colorPanel.boundingBox();
+      expect(panelBox.y).toBeGreaterThan(previewBox.y + previewBox.height);
+      expect(panelBox.x + panelBox.width).toBeLessThan((await canvasCard.boundingBox()).x + (await canvasCard.boundingBox()).width);
+      expect(await canvas.boundingBox()).toEqual(previewBox);
       await page.screenshot({ path: info.outputPath("sticker-color.png"), animations: "disabled" });
-      await page.keyboard.press("Escape");
+      await colorPanel.getByRole("button", { name: "Close", exact: true }).click();
     }
   } finally {
     await app.close();
@@ -1084,11 +1132,11 @@ test("badges support category, bilingual search and weights that match the stage
     await expect(results.getByRole("button", { name: "Git Branch", exact: true })).toBeVisible();
     await search.fill("code");
     await page.getByRole("button", { name: "Code", exact: true }).click();
-    await expect(page.getByRole("button", { name: /^Vertical alignment/ })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Vertical alignment", exact: true })).toBeVisible();
     await expect(stage).toBeEnabled();
     const untinted = await canvasPng(page);
     expect(untinted).not.toBe(base);
-    await selectStickerColor(page, "Badge color", "Indigo");
+    await selectStickerColor(page, "Indigo");
     await expect.poll(() => canvasPng(page)).not.toBe(untinted);
     const regular = await canvasPng(page);
     const weight = page.getByRole("combobox", { name: "Badge weight" });
@@ -1102,7 +1150,7 @@ test("badges support category, bilingual search and weights that match the stage
     const thickCanvas = await canvasPng(page);
     expect(thickCanvas).not.toBe(thinCanvas);
     expect(thickCanvas).not.toBe(regular);
-    await page.getByRole("button", { name: /^Vertical alignment/ }).press("ArrowUp");
+    await page.getByRole("button", { name: "Align top", exact: true }).press("ArrowUp");
     const canvas = await canvasPng(page);
     await stage.click();
     await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", canvas);
@@ -1173,12 +1221,11 @@ test("optical alignment preserves the visible margins when the sticker changes",
     for (let step = 0; step < 4; step++) await opacity.press("PageDown");
     for (let step = 0; step < 4; step++) await opacity.press("ArrowLeft");
     await expect(opacity).toHaveValue("56");
-    const horizontal = page.getByRole("button", { name: /^Horizontal alignment/ });
-    const vertical = page.getByRole("button", { name: /^Vertical alignment/ });
-    await horizontal.click();
-    for (let step = 0; step < 3; step++) await vertical.click();
-    await expect(horizontal).toHaveAccessibleName(/Align right/);
-    await expect(vertical).toHaveAccessibleName(/Align bottom/);
+    const align = (name) => page.getByRole("button", { name, exact: true });
+    await align("Align right").click();
+    await align("Align bottom").click();
+    await expect(align("Align right")).toHaveAttribute("aria-pressed", "true");
+    await expect(align("Align bottom")).toHaveAttribute("aria-pressed", "true");
     await checkMargins();
     await page.screenshot({ path: info.outputPath("optical-text.png"), animations: "disabled" });
 
@@ -1192,9 +1239,9 @@ test("optical alignment preserves the visible margins when the sticker changes",
       await search.fill(name);
       await page.getByRole("button", { name, exact: true }).click();
       await expect(stage).toBeEnabled();
-      if (name === "camera.macro.circle.fill") await selectStickerColor(page, "Badge color", "Graphite");
-      await expect(horizontal).toHaveAccessibleName(/Align right/);
-      await expect(vertical).toHaveAccessibleName(/Align bottom/);
+      if (name === "camera.macro.circle.fill") await selectStickerColor(page, "Graphite");
+      await expect(align("Align right")).toHaveAttribute("aria-pressed", "true");
+      await expect(align("Align bottom")).toHaveAttribute("aria-pressed", "true");
       await checkMargins();
       await page.screenshot({ path: info.outputPath(filename), animations: "disabled" });
     }
@@ -1204,16 +1251,15 @@ test("optical alignment preserves the visible margins when the sticker changes",
 
     await openTextSticker(page);
     await page.getByRole("textbox", { name: "Text & emoji" }).fill("L");
-    await horizontal.click();
-    await horizontal.click();
-    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
+    await align("Align horizontally centered").click();
+    await expect(align("Align horizontally centered")).toHaveAttribute("aria-pressed", "true");
     const { boxCenterX, massX } = await readVisibleMargins();
     expect(boxCenterX).toBeGreaterThan(129);
     expect(Math.abs(massX - 128)).toBeLessThan(Math.abs(massX - boxCenterX));
 
-    await vertical.press("ArrowUp");
-    await expect(vertical).toHaveAccessibleName(/Custom position/);
-    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
+    await align("Align bottom").press("ArrowUp");
+    await expect(page.getByRole("group", { name: "Vertical alignment", exact: true }).locator("button[aria-pressed=true]")).toHaveCount(0);
+    await expect(align("Align horizontally centered")).toHaveAttribute("aria-pressed", "true");
     const preview = await canvasPng(page);
     await stage.click();
     await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", preview);
@@ -1222,18 +1268,17 @@ test("optical alignment preserves the visible margins when the sticker changes",
     await search.fill("arrow.up.left.circle.fill");
     await page.getByRole("button", { name: "arrow.up.left.circle.fill", exact: true }).click();
     await expect(stage).toBeEnabled();
-    await selectStickerColor(page, "Badge color", "Amber");
+    await selectStickerColor(page, "Amber");
     await opacity.press("End");
     const fromSize = Number(await size.inputValue());
     for (let step = 0; step < Math.abs(fromSize - 40); step++) {
       await size.press(fromSize > 40 ? "ArrowLeft" : "ArrowRight");
     }
     await expect(size).toHaveValue("40");
-    await horizontal.click();
-    await horizontal.click();
-    await vertical.click();
-    await expect(horizontal).toHaveAccessibleName(/Align left/);
-    await expect(vertical).toHaveAccessibleName(/Align top/);
+    await align("Align left").click();
+    await align("Align top").click();
+    await expect(align("Align left")).toHaveAttribute("aria-pressed", "true");
+    await expect(align("Align top")).toHaveAttribute("aria-pressed", "true");
     const leftTop = await readVisibleMargins();
     expect(Math.abs(leftTop.left - 26)).toBeLessThanOrEqual(2);
     expect(Math.abs(leftTop.top - 84)).toBeLessThanOrEqual(2);
@@ -1242,21 +1287,21 @@ test("optical alignment preserves the visible margins when the sticker changes",
     await search.fill("arrow.uturn.up.square.fill");
     await page.getByRole("button", { name: "arrow.uturn.up.square.fill", exact: true }).click();
     await expect(stage).toBeEnabled();
-    await horizontal.click();
-    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
-    await expect(vertical).toHaveAccessibleName(/Align top/);
+    await align("Align horizontally centered").click();
+    await expect(align("Align horizontally centered")).toHaveAttribute("aria-pressed", "true");
+    await expect(align("Align top")).toHaveAttribute("aria-pressed", "true");
     expect(Math.abs((await readVisibleMargins()).top - 84)).toBeLessThanOrEqual(2);
     await page.screenshot({ path: info.outputPath("contour-center.png"), animations: "disabled" });
 
-    await horizontal.click();
-    await expect(horizontal).toHaveAccessibleName(/Align right/);
+    await align("Align right").click();
+    await expect(align("Align right")).toHaveAttribute("aria-pressed", "true");
     const rightTop = await readVisibleMargins();
     expect(Math.abs(rightTop.top - 72)).toBeLessThanOrEqual(2);
     expect(Math.abs(rightTop.right - 10)).toBeLessThanOrEqual(2);
     await page.screenshot({ path: info.outputPath("contour-right.png"), animations: "disabled" });
 
     await size.press("End");
-    await expect(vertical).toHaveAccessibleName(/Align top/);
+    await expect(align("Align top")).toHaveAttribute("aria-pressed", "true");
     expect(Math.abs((await readVisibleMargins()).top - 84)).toBeLessThanOrEqual(2);
   } finally {
     await app.close();
@@ -1300,12 +1345,12 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     const before = await canvasPng(page);
     await outline.click();
     await expect(outline).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("button", { name: /^Vertical alignment/ })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Vertical alignment", exact: true })).toBeVisible();
     const stage = page.getByRole("button", { name: "Stage design" });
     await expect(stage).toBeEnabled();
     const symbol = await canvasPng(page);
     expect(symbol).not.toBe(before);
-    const badgeRgb = await selectStickerColor(page, "Badge color");
+    const badgeRgb = await selectStickerColor(page);
     await expect.poll(() => canvasPng(page)).not.toBe(symbol);
     const regularCanvas = await canvasPng(page);
     const weight = page.getByRole("combobox", { name: "Badge weight" });

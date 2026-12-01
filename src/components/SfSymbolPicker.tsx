@@ -75,7 +75,7 @@ export function SfSymbolPicker({ selected, onSelect, searchTrailing, query, cate
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
       <StickerSearch label={t("Search SF Symbols")} placeholder={t("Search")} value={query} onChange={onQuery} trailing={searchTrailing} />
-      <StickerCategoryTags collapseAtNarrowWidth label={t("SF Symbols category")} value={category}
+      <StickerCategoryTags label={t("SF Symbols category")} value={category}
         onChange={onCategory}
         categories={[{ id: "all", label: t("All categories") }, ...categories]} />
       {blockFailed && (
