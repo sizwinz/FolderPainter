@@ -172,6 +172,34 @@ function canvasPng(page) {
   return page.getByRole("img", { name: "Design preview" }).evaluate((canvas) => canvas.toDataURL());
 }
 
+function solidVisualFixture(color, asIcon) {
+  const size = 48;
+  const prefix = asIcon ? 22 : 14;
+  const pixels = size * size * 4;
+  const mask = asIcon ? Math.ceil(size / 32) * 4 * size : 0;
+  const file = Buffer.alloc(prefix + 40 + pixels + mask);
+  if (asIcon) {
+    file.writeUInt16LE(1, 2);
+    file.writeUInt16LE(1, 4);
+    file[6] = file[7] = size;
+    file.writeUInt16LE(1, 10);
+    file.writeUInt16LE(32, 12);
+    file.writeUInt32LE(file.length - prefix, 14);
+    file.writeUInt32LE(prefix, 18);
+  } else {
+    file.write("BM");
+    file.writeUInt32LE(file.length, 2);
+    file.writeUInt32LE(prefix + 40, 10);
+  }
+  file.writeUInt32LE(40, prefix);
+  file.writeInt32LE(size, prefix + 4);
+  file.writeInt32LE(asIcon ? size * 2 : size, prefix + 8);
+  file.writeUInt16LE(1, prefix + 12);
+  file.writeUInt16LE(32, prefix + 14);
+  file.fill(Buffer.from([color & 255, (color >> 8) & 255, color >> 16, 255]), prefix + 40, prefix + 40 + pixels);
+  return file;
+}
+
 async function cachePage(root, catalog, offset, limit, key, total, items) {
   const dir = path.join(root, "data", "cache");
   await mkdir(dir, { recursive: true });
@@ -377,6 +405,72 @@ test("Windows picks up successive icons and repair restores missing folder custo
     await expect(page.getByText(/Saved icon file is missing:/)).toBeAttached();
   } finally {
     await app.close();
+  }
+});
+
+test("real desktop pixels show successive custom icons in folders with thumbnails", async ({ scratch }, info) => {
+  const probe = process.env.FOLDERPAINTER_DESKTOP_PIXEL_PROBE;
+  test.skip(!probe, "Set FOLDERPAINTER_DESKTOP_PIXEL_PROBE to the compiled Windows desktop pixel probe.");
+  test.setTimeout(60_000);
+  const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('DesktopDirectory')"], { windowsHide: true });
+  const desktop = stdout.trim();
+  expect(path.isAbsolute(desktop)).toBe(true);
+  const fixturePrefix = path.join(desktop, "FolderPainter visual test ");
+  const folders = [];
+  let app;
+  const photoColor = 0x04e3ff;
+  const colors = [0xf22a80, 0x08b82d, 0x802eea];
+  const capture = async (folder, label, color) => {
+    const { stdout } = await runFile(probe, [folder, info.outputPath(`${label}.bmp`), color.toString(16)], { windowsHide: true });
+    return Number(stdout.trim());
+  };
+  const expectPaint = async (folder, label, color) => {
+    await expect.poll(() => capture(folder, label, color).catch(() => 0), {
+      message: `The desktop screenshot should contain the expected color at test item ${label}`, timeout: 9000,
+    }).toBeGreaterThan(45);
+  };
+
+  try {
+    for (let index = 0; index < colors.length; index++) {
+      const folder = await mkdtemp(fixturePrefix);
+      folders.push(folder);
+      await writeFile(path.join(folder, "photo.bmp"), solidVisualFixture(photoColor, false));
+    }
+    await runFile(probe, ["--refresh"], { windowsHide: true });
+    for (const [index, folder] of folders.entries()) await expectPaint(folder, `before-${index + 1}`, photoColor);
+    app = await startApp(scratch);
+    const { page } = app;
+    await setEnglish(page);
+    for (const [index, folder] of folders.entries()) {
+      const iconPath = path.join(scratch, `fixture-${index}.ico`);
+      await writeFile(iconPath, solidVisualFixture(colors[index], true));
+      const count = await page.evaluate((options) => window.__TAURI_INTERNALS__.invoke("apply_icon_tracked", options),
+        { folderPath: folder, iconPath });
+      expect(count).toBe(1);
+      await expectPaint(folder, `applied-${index + 1}`, colors[index]);
+    }
+    for (const [index, folder] of folders.entries()) await expectPaint(folder, `final-${index + 1}`, colors[index]);
+
+    // Simulate a previously saved desktop.ini that was written without the Shell API.
+    const target = folders[1];
+    const ini = path.join(target, "desktop.ini");
+    const repairedColor = 0x1b57e8;
+    const repairIcon = path.join(scratch, "repair.ico");
+    await writeFile(repairIcon, solidVisualFixture(repairedColor, true));
+    await runFile("attrib.exe", ["-h", "-s", ini], { windowsHide: true });
+    await writeFile(ini, `\uFEFF[.ShellClassInfo]\r\nIconResource=${repairIcon},0\r\n`, "utf16le");
+    await dropTestFolder(page, target);
+    await page.getByRole("button", { name: "Repair Icons" }).click();
+    await expect(page.getByText("Windows recognized the saved folder icon.", { exact: true })).toBeVisible();
+    await expectPaint(target, "repaired", repairedColor);
+  } finally {
+    await app?.close();
+    for (const folder of folders) {
+      if (path.dirname(folder) === desktop && path.resolve(folder).startsWith(fixturePrefix)) {
+        await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      }
+    }
   }
 });
 

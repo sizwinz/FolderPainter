@@ -204,6 +204,14 @@ cd ..
 npm run build
 ```
 
+To run the visual desktop regression, use a Visual Studio Developer PowerShell on an interactive Windows desktop with thumbnails enabled. The test creates three temporary desktop folders, applies distinct icons, and compares the actual desktop pixels. It also checks the Repair Icons button. Only the test icons' cropped screenshots are saved in `test-results`.
+
+```powershell
+cl /nologo /EHsc e2e\windows-desktop-pixels.cpp /Fo"$env:TEMP\folderpainter-desktop-pixels.obj" /Fe"$env:TEMP\folderpainter-desktop-pixels.exe" /link Ole32.lib OleAut32.lib Shell32.lib Shlwapi.lib User32.lib Gdi32.lib Uuid.lib
+$env:FOLDERPAINTER_DESKTOP_PIXEL_PROBE = "$env:TEMP\folderpainter-desktop-pixels.exe"
+npm run test:e2e -- --grep 'real desktop pixels'
+```
+
 ---
 
 ## Contributing

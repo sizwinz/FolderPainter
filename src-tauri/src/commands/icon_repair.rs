@@ -33,10 +33,10 @@ fn repair_folder_icon(folder: &Path) -> Result<RepairResult, String> {
     if !resource.is_file() {
         return Err(format!("Saved icon file is missing: {}", resource.display()));
     }
-    desktop_ini::repair_attributes(folder)
-        .map_err(|error| format!("Could not repair {}: {error}", ini.display()))?;
     attributes::set_folder_system(folder)
         .map_err(|error| format!("Could not repair folder attributes for {}: {error}", folder.display()))?;
+    desktop_ini::reapply_icon_resource(folder, &icon)
+        .map_err(|error| format!("Could not repair {}: {error}", ini.display()))?;
     notify::notify_ini(folder, true, true);
     notify::refresh_folders(&[folder.to_path_buf()]);
 

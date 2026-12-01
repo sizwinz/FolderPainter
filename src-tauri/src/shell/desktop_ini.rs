@@ -13,7 +13,9 @@ use windows::Win32::Storage::FileSystem::{
     ReplaceFileW, SetFileAttributesW,
 };
 #[cfg(windows)]
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::UI::Shell::{FCS_FORCEWRITE, FCSM_ICONFILE, SHFOLDERCUSTOMSETTINGS, SHGetSetFolderCustomSettings};
+#[cfg(windows)]
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 static INI_WRITE: Mutex<()> = Mutex::new(());
 
@@ -59,8 +61,13 @@ pub fn read_icon_location(folder: &Path) -> Result<Option<IconLocation>> {
     Ok(legacy.map(|path| IconLocation { path, index: legacy_index.unwrap_or_default() }))
 }
 
-pub fn repair_attributes(folder: &Path) -> Result<()> {
-    retry_sharing(|| mark_hidden_system(&folder.join("desktop.ini")))
+pub fn reapply_icon_resource(folder: &Path, icon: &IconLocation) -> Result<()> {
+    let _guard = INI_WRITE.lock().map_err(|_| Error::other("desktop.ini write lock poisoned"))?;
+    let ini = folder.join("desktop.ini");
+    retry_sharing(|| {
+        mark_hidden_system(&ini)?;
+        commit_shell_icon(folder, &ini, &icon.path, icon.index)
+    })
 }
 
 pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {
@@ -126,9 +133,36 @@ fn edit_icon_resource(folder: &Path, icon: Option<&str>) -> Result<bool> {
         } else {
             mark_hidden_system(&path)?;
         }
+        if let Some(icon_path) = icon {
+            // The configuration is already saved. Keep it usable as a fallback if the
+            // Shell API is unavailable, and make sure undo can record this write.
+            let _ = commit_shell_icon(folder, &path, icon_path, 0);
+        }
         Ok(true)
     })
 }
+
+#[cfg(windows)]
+fn commit_shell_icon(folder: &Path, ini: &Path, icon_path: &str, index: i32) -> Result<()> {
+    let folder = HSTRING::from(folder.as_os_str());
+    let mut icon_file: Vec<u16> = icon_path.encode_utf16().chain([0]).collect();
+    let mut settings = SHFOLDERCUSTOMSETTINGS {
+        dwSize: std::mem::size_of::<SHFOLDERCUSTOMSETTINGS>() as u32,
+        dwMask: FCSM_ICONFILE,
+        pszIconFile: PWSTR(icon_file.as_mut_ptr()),
+        iIconIndex: index,
+        ..Default::default()
+    };
+    // Explorer can keep the content thumbnail after a raw desktop.ini edit.
+    // Submitting the icon through the Shell applies the same setting as folder Properties.
+    with_replaceable_attributes(ini, || {
+        unsafe { SHGetSetFolderCustomSettings(&mut settings, &folder, FCS_FORCEWRITE) }
+            .map_err(win32_io_error)
+    })
+}
+
+#[cfg(not(windows))]
+fn commit_shell_icon(_: &Path, _: &Path, _: &str, _: i32) -> Result<()> { Ok(()) }
 
 fn section_name(line: &str) -> Option<&str> {
     line.trim().strip_prefix('[')?.strip_suffix(']').map(str::trim)
