@@ -98,6 +98,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const [coverFill, setCoverFill] = useState<CoverFill>("front");
   const [coverTransform, setCoverTransform] = useState(INITIAL_COVER);
   const [coverAlignment, setCoverAlignment] = useState(CENTERED);
+  const [coverSaturation, setCoverSaturation] = useState(1);
   const [coverOpacity, setCoverOpacity] = useState(1);
   const [sticker, setSticker] = useState<Sticker>(null);
   const [stickerTransform, setStickerTransform] = useState(INITIAL_STICKER);
@@ -199,13 +200,16 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     paintDesign(context, {
       base: base?.image,
       color,
-      cover: cover?.image && coverBox ? { image: cover.image, box: coverBox, fill: coverFill, opacity: coverOpacity } : undefined,
+      cover: cover?.image && coverBox ? {
+        image: cover.image, box: coverBox, fill: coverFill, saturation: coverSaturation, opacity: coverOpacity,
+      } : undefined,
       sticker: activeText ? { kind: "text", value: activeText,
         style: activeEmoji ? EMOJI_STYLE : { ...textStyle, color: stickerHex } }
         : bitmap ? { kind: "image", image: bitmap, tint: badgeId ? stickerHex : undefined } : undefined,
       stickerBox, opacity, direction,
     });
-  }, [base, color, cover, coverBox, coverFill, coverOpacity, activeText, activeEmoji, textStyle, bitmap, stickerBox, opacity, direction, badgeId, stickerHex]);
+  }, [base, color, cover, coverBox, coverFill, coverSaturation, coverOpacity,
+    activeText, activeEmoji, textStyle, bitmap, stickerBox, opacity, direction, badgeId, stickerHex]);
 
   useEffect(() => () => { request.current++; stageRequest.current++; }, []);
 
@@ -274,6 +278,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         setCoverUrl(url);
         setCoverTransform(INITIAL_COVER);
         setCoverAlignment(CENTERED);
+        setCoverSaturation(1);
         setCoverOpacity(1);
       } else {
         setOnlineUrl(null);
@@ -511,6 +516,10 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                 <label className="block text-xs font-medium">{t("Image size")} <span aria-hidden>{Math.round(coverTransform.scale * 100)}%</span>
                   <input type="range" aria-label={t("Image size")} min="100" max="500" value={Math.round(coverTransform.scale * 100)} className="block w-full accent-blue-600"
                     onChange={(event) => { setCoverTransform({ ...coverTransform, scale: Number(event.target.value) / 100 }); edit(); }} />
+                </label>
+                <label className="block text-xs font-medium">{t("Saturation")} <span aria-hidden>{Math.round(coverSaturation * 100)}%</span>
+                  <input type="range" aria-label={t("Saturation")} min="0" max="100" value={Math.round(coverSaturation * 100)} className="block w-full accent-blue-600"
+                    onChange={(event) => { setCoverSaturation(Number(event.target.value) / 100); edit(); }} />
                 </label>
                 <label className="block text-xs font-medium">{t("Opacity")} <span aria-hidden>{Math.round(coverOpacity * 100)}%</span>
                   <input type="range" aria-label={t("Opacity")} min="0" max="100" value={Math.round(coverOpacity * 100)} className="block w-full accent-blue-600"

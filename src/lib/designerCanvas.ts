@@ -278,7 +278,7 @@ export function stickerAlignmentOffset(
   return size / 2 - center;
 }
 
-type CoverLayer = { image: HTMLImageElement; box: Box; fill: CoverFill; opacity: number };
+type CoverLayer = { image: HTMLImageElement; box: Box; fill: CoverFill; saturation: number; opacity: number };
 const COVER_LIGHTING = Array.from({ length: 511 }, (_, tone) => {
   // The front's midtone uses the source exposure. The folder texture sets
   // the relative brightness of highlights and shadows around that point.
@@ -305,6 +305,10 @@ function coverGain(data: Uint8ClampedArray, offset: number, shadow: number, high
   return exposure * (shadow + highlight * headroom);
 }
 
+function coverLuma(data: Uint8ClampedArray, offset: number) {
+  return data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
+}
+
 function compositeCover(texture: FolderTexture, cover: CoverLayer) {
   if (!cover.opacity) return texture.pixels;
   if (coverContext === undefined) {
@@ -319,6 +323,7 @@ function compositeCover(texture: FolderTexture, cover: CoverLayer) {
   const output = result.data;
   const base = texture.pixels.data;
   const whole = cover.fill === "whole";
+  const desaturation = 1 - cover.saturation;
   for (let pixel = 0; pixel < texture.tones.length; pixel++) {
     const offset = pixel * 4;
     const alpha = base[offset + 3];
@@ -335,9 +340,13 @@ function compositeCover(texture: FolderTexture, cover: CoverLayer) {
     const { shadow, highlight } = COVER_LIGHTING[texture.tones[pixel]];
     const frontGain = frontAmount ? coverGain(output, offset, shadow, highlight) * frontAmount : 0;
     const backGain = backAmount ? coverGain(output, backOffset, shadow * REAR_SHADE, highlight * REAR_SHADE) * backAmount : 0;
+    const gray = desaturation ? desaturation * (coverLuma(output, offset) * frontGain +
+      coverLuma(output, backOffset) * backGain) : 0;
+    const frontChroma = frontGain * cover.saturation;
+    const backChroma = backGain * cover.saturation;
     for (let channel = 0; channel < 3; channel++) {
       output[offset + channel] = base[offset + channel] * baseAmount +
-        output[offset + channel] * frontGain + output[backOffset + channel] * backGain;
+        output[offset + channel] * frontChroma + output[backOffset + channel] * backChroma + gray;
     }
     output[offset + 3] = alpha;
   }

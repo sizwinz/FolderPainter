@@ -1021,6 +1021,11 @@ test("cover modes preserve the folder contour and texture without clipping highl
     }, base);
     await page.getByRole("button", { name: "Choose image" }).click();
     await expect.poll(() => canvasPng(page)).not.toBe(base);
+    const saturation = page.getByRole("slider", { name: "Saturation", exact: true });
+    expect(await page.getByRole("slider").evaluateAll((sliders) => sliders.map((slider) => slider.getAttribute("aria-label"))))
+      .toEqual(["Image size", "Saturation", "Opacity"]);
+    await expect(saturation).toHaveValue("100");
+    await expect(saturation).toHaveAttribute("max", "100");
     const fill = page.getByRole("group", { name: "Fill area" });
     await expect(fill.getByRole("button", { name: "Front", exact: true })).toHaveAttribute("aria-pressed", "true");
     const front = await compare();
@@ -1064,9 +1069,29 @@ test("cover modes preserve the folder contour and texture without clipping highl
     expect(await canvasPng(page)).not.toBe(topPreview);
     await expect(page.getByRole("spinbutton")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("cover-whole.png"), animations: "disabled" });
+
+    const fullColor = await canvasPng(page);
+    const chroma = (sample) => Math.max(...sample) - Math.min(...sample);
+    const fullChroma = chroma((await compare()).orange);
+    expect(fullChroma).toBeGreaterThan(100);
+    await saturation.fill("50");
+    expect(Math.abs(chroma((await compare()).orange) - fullChroma / 2)).toBeLessThanOrEqual(1);
+    await saturation.press("End");
+    expect(await canvasPng(page)).toBe(fullColor);
+    await saturation.press("Home");
+    await expect(saturation).toHaveValue("0");
+    const grayscale = await compare();
+    expect(grayscale.sameSilhouette).toBe(true);
+    for (const sample of [grayscale.tab, grayscale.orange, grayscale.litOrange]) {
+      expect(chroma(sample)).toBe(0);
+    }
+    expect(grayscale.litOrange[0]).toBeGreaterThan(grayscale.orange[0]);
+    await page.screenshot({ path: info.outputPath("cover-grayscale.png"), animations: "disabled" });
     const preview = await canvasPng(page);
     await stage.click();
     await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", preview);
+    await saturation.press("End");
+    await expect(stage).toBeEnabled();
   } finally {
     await app.close();
   }
