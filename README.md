@@ -145,6 +145,8 @@ Windows Explorer renders custom folder glyphs based on a four-stage shell protoc
 
 On Windows, double-click [`Start-Dev.cmd`](Start-Dev.cmd) to start the desktop app with hot reload. The launcher installs missing JavaScript dependencies and uses the project-local Rust toolchain when available. It stores the development profile and icon history under `src-tauri/target/dev-data`.
 
+After installing FolderPainter, right-click a folder in File Explorer and choose **Edit folder icon with FolderPainter**. On Windows 11, open **Show more options** to find it. FolderPainter opens the Icon Designer with the folder selected, or switches the current window to that folder.
+
 ```powershell
 # Clone the repository
 git clone https://github.com/sizwinz/FolderPainter.git
@@ -159,7 +161,7 @@ npm run tauri dev
 
 ### Local SF Symbols badge library
 
-In **Icon Designer → Stickers & emoji → Badges → SF Symbols**, the local pack provides monochrome vector previews, category filtering, and offline search. Canonical symbol names and English keywords are indexed, along with Chinese category names and common Chinese search terms.
+In **Icon Designer → Stickers → Badges → SF Symbols**, the local pack provides monochrome vector previews, category filtering, and offline search. Canonical symbol names and English keywords are indexed, along with Chinese category names and common Chinese search terms.
 
 The generated pack lives in `public/sf-symbols.local` and is kept local to this checkout. Vite includes it in builds from this checkout. The [pinned vector exports](https://github.com/brendanballon/sfsymbols-svg/tree/97cfe9934f0795e8d179bf88b966ad759afbc0b0) identify the 6,404 symbols in the catalog and provide a fallback. Category and search metadata come from the [Apple SF Symbols installer](https://developer.apple.com/sf-symbols/).
 

@@ -16,6 +16,7 @@ export function useStickerWindow(count: number, filter: string, tile?: { width: 
   useLayoutEffect(() => {
     if (!element) return;
     const update = () => {
+      if (element.clientWidth === 0) return;
       const next = { width: element.clientWidth, height: element.clientHeight, top: element.scrollTop };
       setViewport((prev) => prev.width === next.width && prev.height === next.height && prev.top === next.top ? prev : next);
     };

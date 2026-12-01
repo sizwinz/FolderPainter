@@ -18,11 +18,11 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function startApp(root, extraEnv = {}) {
+async function startApp(root, extraEnv = {}, args = []) {
   const portReservation = net.createServer();
   const port = await listen(portReservation);
   await new Promise((resolve) => portReservation.close(resolve));
-  const child = spawn(EXE, [], {
+  const launch = (args) => spawn(EXE, args, {
     windowsHide: true,
     env: {
       ...process.env,
@@ -32,6 +32,7 @@ async function startApp(root, extraEnv = {}) {
       ...extraEnv,
     },
   });
+  const child = launch(args);
   let errors = "";
   let spawnFailed = false;
   child.on("error", (error) => { spawnFailed = true; errors += error.message; });
@@ -54,7 +55,7 @@ async function startApp(root, extraEnv = {}) {
     await expect.poll(() => context.pages().length).toBeGreaterThan(0);
     const page = context.pages()[0];
     await page.getByRole("combobox", { name: /^(Language|语言)$/ }).waitFor({ state: "visible" });
-    return { page, close };
+    return { page, close, launch };
   } catch (error) {
     await close();
     throw error;
@@ -90,7 +91,7 @@ async function setChinese(page) {
 
 async function openStickerStudio(page) {
   await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
-  await page.getByRole("button", { name: "Stickers & emoji" }).click();
+  await page.getByRole("button", { name: "Stickers", exact: true }).click();
 }
 
 async function openTextSticker(page) {
@@ -103,6 +104,35 @@ async function selectStickerColor(page, color = "Sky Blue") {
   await swatch.click();
   return swatch.evaluate((element) => getComputedStyle(element).backgroundColor.match(/\d+/g).map(Number));
 }
+
+test("a folder edit request opens the designer and reuses the running window", async ({ scratch }) => {
+  const first = path.join(scratch, "Folder with spaces & 中文");
+  const second = path.join(scratch, "另一个 folder");
+  await Promise.all([mkdir(first), mkdir(second)]);
+  const app = await startApp(scratch, {}, ["--edit-folder", first]);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    const target = page.getByTestId("folder-drop-zone");
+    await expect(target.getByText(first, { exact: true })).toBeVisible();
+    const designer = page.getByRole("button", { name: "Icon Designer", exact: true });
+    await expect(designer).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByRole("button", { name: "Icon Library", exact: true }).click();
+    const forwarded = app.launch(["--edit-folder", second]);
+    const closed = new Promise((resolve) => forwarded.once("close", resolve));
+    try {
+      await expect(target.getByText(second, { exact: true })).toBeVisible();
+      await expect(designer).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => forwarded.exitCode).toBe(0);
+    } finally {
+      if (forwarded.exitCode === null) forwarded.kill();
+      await closed;
+    }
+  } finally {
+    await app.close();
+  }
+});
 
 async function emitNativeDrag(page, event, paths, inside = true, zoneId = "folder-drop-zone") {
   await page.getByTestId(zoneId).evaluate(async (zone, options) => {
@@ -525,7 +555,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (route) => route.abort());
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
-    await page.getByRole("button", { name: "贴纸与 Emoji" }).click();
+    await page.getByRole("button", { name: "贴纸", exact: true }).click();
     const search = page.getByRole("searchbox", { name: "搜索 Emoji" });
     await search.fill("猫");
     const results = page.getByLabel("贴纸结果");
@@ -1085,7 +1115,7 @@ test("only the latest staged design can be applied and import accepts a native d
     const apply = page.getByRole("button", { name: "Apply to Folder", exact: true });
     await expect(apply).toBeEnabled();
 
-    await page.getByRole("button", { name: "Stickers & emoji" }).click();
+    await page.getByRole("button", { name: "Stickers", exact: true }).click();
     await openTextSticker(page);
     const input = page.getByRole("textbox", { name: "Text & emoji" });
     await input.fill("Latest");
@@ -1528,6 +1558,29 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     await expect(top.locator("path")).toHaveAttribute("d", await readPath("align.vertical.top"));
     await top.click();
     await expect(top.locator("path")).toHaveAttribute("d", await readPath("align.vertical.top.fill"));
+
+    await search.fill("arrow");
+    const arrows = category.getByRole("radio", { name: "Arrows", exact: true });
+    await arrows.click();
+    await expect(first).toBeEnabled();
+    await first.click();
+    const selectedName = await first.getAttribute("aria-label");
+    await page.getByRole("button", { name: "Base color", exact: true }).click();
+    await page.getByRole("button", { name: "Indigo", exact: true }).click();
+    const stickers = page.getByRole("button", { name: "Stickers", exact: true });
+    await stickers.click();
+    await expect(page.getByRole("combobox", { name: "Badge library" })).toHaveText("SF Symbols");
+    await expect(arrows).toBeChecked();
+    await expect(search).toHaveValue("arrow");
+    await expect(results.getByRole("button", { name: selectedName, exact: true })).toHaveAttribute("aria-pressed", "true");
+
+    const list = page.getByTestId("sticker-scroll");
+    await list.evaluate((element) => { element.scrollTop = 660; });
+    const scroll = await list.evaluate((element) => element.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Cover image", exact: true }).click();
+    await stickers.click();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(scroll);
   } finally {
     await app.close();
   }

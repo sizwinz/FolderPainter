@@ -29,7 +29,7 @@ const EMOJI_STYLE = { font: "Segoe UI Emoji", color: "#242424", bold: false, ita
 const BADGE_WEIGHTS = ["Thin", "Regular", "Thick"] as const;
 const BADGE_STROKE_WIDTH = { Thin: 1.25, Regular: 2, Thick: 3 };
 const TABS = [
-  ["color", "Base color"], ["cover", "Cover image"], ["sticker", "Stickers & emoji"],
+  ["color", "Base color"], ["cover", "Cover image"], ["sticker", "Stickers"],
 ] as const;
 
 type LayerTransform = typeof INITIAL_STICKER;
@@ -109,6 +109,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
 }) {
   const { t } = useLanguage();
   const [tab, setTab] = useState<StudioTab>("color");
+  const [stickerBrowserOpened, setStickerBrowserOpened] = useState(false);
   const [color, setColor] = useState<FolderColor>(DEFAULT_FOLDER_COLORS[0]);
   const [coverUrl, setCoverUrl] = useState<string>();
   const [coverFit, setCoverFit] = useState<"cover" | "contain">("cover");
@@ -135,7 +136,6 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const drag = useRef<Drag | null>(null);
   const request = useRef(0);
   const stageRequest = useRef(0);
-  const editor = useRef<HTMLDivElement>(null);
 
   const base = useBitmap(defaultFolder);
   const cover = useBitmap(coverUrl);
@@ -394,7 +394,10 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1" role="group" aria-label={t("Design tools")}>
           {TABS.map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={tab === id} onClick={() => { if (tab !== id) { setTab(id); editor.current?.scrollTo(0, 0); } }}
+            <button key={id} type="button" aria-pressed={tab === id} onClick={() => {
+              if (id === "sticker") setStickerBrowserOpened(true);
+              setTab(id);
+            }}
               className={BUTTON + " border-transparent aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-200"}>
               {t(label)}
             </button>
@@ -471,7 +474,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             </div>
           )}
         </section>
-        <div ref={editor} className={"min-h-0 min-w-0 px-0.5 " + (tab === "sticker" ? "overflow-hidden" : "overflow-y-auto pb-1")}>
+        <div className={"min-h-0 min-w-0 px-0.5 " + (tab === "sticker" ? "overflow-hidden" : "overflow-y-auto pb-1")}>
           {tab === "color" && (
             <FolderColorPanel className={PANEL} color={color} onChange={(next) => {
               if (colorKey(next) === colorKey(color)) {
@@ -510,8 +513,9 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
               </>}
             </section>
           )}
-          {tab === "sticker" && <>
-            <section className={PANEL_FRAME + " flex h-full min-h-0 flex-col gap-2.5 [@media(max-height:560px)]:py-2"} aria-label={t("Browse stickers")}>
+          {stickerBrowserOpened && (
+            <section className={PANEL_FRAME + " h-full min-h-0 flex-col gap-2.5 [@media(max-height:560px)]:py-2 " + (tab === "sticker" ? "flex" : "hidden")}
+              aria-label={t("Browse stickers")}>
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">{t("Browse stickers")}</h2>
                 <button type="button" className={BUTTON + " @max-[520px]:size-8 @max-[520px]:px-0"}
@@ -525,7 +529,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                   <StickerTextEditor value={text} onText={updateText} style={textStyle} onStyle={updateStyle} fonts={fonts} fontsUnavailable={fontError} />
                 } />
             </section>
-          </>}
+          )}
         </div>
       </div>
     </div>

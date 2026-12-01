@@ -115,7 +115,7 @@ export const zh: Record<string, string> = {
   "Supported images": "支持的图片格式",
   "Base color": "底色",
   "Cover image": "封面图片",
-  "Stickers & emoji": "贴纸与 Emoji",
+  "Stickers": "贴纸",
   "Design tools": "设计工具",
   "Stage design": "暂存设计",
   "Preparing design…": "正在准备设计…",

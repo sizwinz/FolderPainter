@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import {
   FolderOpen,
   Check,
@@ -31,7 +32,7 @@ import { SelectMenu } from "./components/SelectMenu";
 import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
-import { repairIconCache, selectFolderDialog } from "./lib/invoke";
+import { repairIconCache, selectFolderDialog, takeFolderLaunch } from "./lib/invoke";
 import { useLanguage } from "./lib/i18n";
 import type { MainTabType } from "./lib/types";
 
@@ -43,6 +44,7 @@ export default function App() {
   const [isDragOver, setIsDragOver] = useState(false);
   const folderDropZone = useRef<HTMLDivElement>(null);
   const onFolderDrop = useRef<(paths: string[]) => void>(null);
+  const selectLaunchFolder = useRef<(path: string) => void>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [isStagingDesign, setIsStagingDesign] = useState(false);
   const historyDialog = useRef<HTMLDialogElement>(null);
@@ -120,11 +122,41 @@ export default function App() {
   };
 
   useEffect(() => {
+    selectLaunchFolder.current = selectFolder;
     onFolderDrop.current = (paths) => {
       if (paths.length === 1) void selectFolder(paths[0]);
       else showStatus({ text: "Drop one folder at a time.", type: "error" });
     };
   }, [selectFolder, showStatus]);
+
+  useEffect(() => {
+    let disposed = false;
+    let stopListening: (() => void) | undefined;
+    let requests = Promise.resolve();
+    const openTarget = () => {
+      requests = requests.then(async () => {
+        if (disposed) return;
+        const target = await takeFolderLaunch();
+        if (disposed || !target) return;
+        setCurrentTab("designer");
+        selectLaunchFolder.current?.(target);
+      }).catch((error) => console.error("Could not open the requested folder:", error));
+    };
+    listen("folder-edit-requested", openTarget).then((stop) => {
+      if (disposed) stop();
+      else {
+        stopListening = stop;
+        openTarget();
+      }
+    }).catch((error) => {
+      console.error("Could not listen for folder edit requests:", error);
+      openTarget();
+    });
+    return () => {
+      disposed = true;
+      stopListening?.();
+    };
+  }, []);
 
   useEffect(() => {
     let disposed = false;

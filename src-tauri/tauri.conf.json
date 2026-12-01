@@ -41,8 +41,18 @@
         "headerImage": "nsis/header.bmp",
         "sidebarImage": "nsis/sidebar.bmp",
         "installerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/folder-context-menu.nsh",
+        "languages": ["English", "SimpChinese"],
         "installMode": "currentUser",
         "displayLanguageSelector": false
+      },
+      "wix": {
+        "fragmentPaths": ["wix/folder-context-menu.wxs"],
+        "componentRefs": ["FolderPainterFolderContextMenu"],
+        "language": {
+          "en-US": { "localePath": "wix/en-US.wxl" },
+          "zh-CN": { "localePath": "wix/zh-CN.wxl" }
+        }
       }
     }
   },

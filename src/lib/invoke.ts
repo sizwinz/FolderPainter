@@ -11,6 +11,10 @@ import type {
   UndoStateInfo,
 } from "./types";
 
+export function takeFolderLaunch(): Promise<string | null> {
+  return invoke("take_folder_launch");
+}
+
 export async function selectFolderDialog(title = "Select Folder to Customize"): Promise<string | null> {
   const selected = await open({
     directory: true,

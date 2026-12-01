@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://schemas.microsoft.com/wix/2006/localization" Culture="zh-CN">
+  <String Id="FolderPainterEditIcon">使用 FolderPainter 编辑图标</String>
+</WixLocalization>

@@ -74,6 +74,7 @@ export function StickerCategoryTags({ label, categories, value, onChange }: {
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
       const minColumnWidth = parseFloat(getComputedStyle(element).getPropertyValue("--category-width")) * rem;
       const width = element.clientWidth;
+      if (!width) return;
       setColumns(Math.max(1, Math.floor((width + 0.25 * rem) / (minColumnWidth + 0.25 * rem))));
     };
     updateColumns();

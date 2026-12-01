@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://schemas.microsoft.com/wix/2006/localization" Culture="en-US">
+  <String Id="FolderPainterEditIcon">Edit folder icon with FolderPainter</String>
+</WixLocalization>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- The Explorer verb and its executable must belong to the same feature. -->
+    <FeatureRef Id="External">
+      <ComponentRef Id="Path" />
+    </FeatureRef>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="FolderPainterFolderContextMenu" Guid="*">
+        <RegistryKey Root="HKMU" Key="Software\Classes\Directory\shell\FolderPainter.EditIcon" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="MUIVerb" Type="string" Value="!(loc.FolderPainterEditIcon)" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[#Path]&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Single" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[#Path]&quot; --edit-folder &quot;%1&quot;" KeyPath="yes" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

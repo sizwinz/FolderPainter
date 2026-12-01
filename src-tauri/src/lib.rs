@@ -1,4 +1,5 @@
 pub mod commands;
+mod folder_launch;
 pub mod shell;
 
 use commands::color_icons::{
@@ -18,6 +19,7 @@ use commands::icon_designer::{generate_designed_icon, save_designed_icon};
 use commands::system_fonts::list_system_fonts;
 use commands::icon_repair::repair_icon_cache;
 use commands::window_theme::set_window_theme;
+use folder_launch::{edit_folder_arg, take_folder_launch, FolderLaunch};
 use std::sync::Mutex;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -32,6 +34,8 @@ pub fn run() {
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|port| *port >= 1024)
         {
+            // Each automated WebView starts with an isolated profile and instance.
+            context.config_mut().identifier.push_str(&format!(".e2e-{port}"));
             if let Some(window) = context.config_mut().app.windows.first_mut() {
                 let arguments = window.additional_browser_args.get_or_insert_with(String::new);
                 arguments.push_str(&format!(
@@ -41,7 +45,14 @@ pub fn run() {
         }
         context
     };
-    tauri::Builder::default()
+    let builder = tauri::Builder::default().manage(FolderLaunch(Mutex::new(edit_folder_arg(
+        std::env::args_os(),
+    ))));
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        folder_launch::forward_folder_launch(app, args);
+    }));
+    builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -52,6 +63,7 @@ pub fn run() {
             restore_icon,
             get_current_icon,
             get_folder_current_icon_preview,
+            take_folder_launch,
             list_preset_colors,
             generate_color_icon,
             get_default_folder_preview,
