@@ -17,7 +17,6 @@ import pinkFolderPng from "../assets/windows11_folders/pink.png";
 import redFolderPng from "../assets/windows11_folders/red.png";
 import violetFolderPng from "../assets/windows11_folders/violet.png";
 import whiteFolderPng from "../assets/windows11_folders/white.png";
-import yellowFolderPng from "../assets/windows11_folders/yellow.png";
 
 interface VectorStickerItem {
   id: string;
@@ -82,31 +81,33 @@ export const FOLDER_COLORS = [
   { name: "White/Silver", hex: "#E2E8F0", hue: 210, sat: 0.2, lit: 0.91 },
 ];
 
-export function folderTexture(folderHue: number, folderSat: number, folderLit: number) {
-    const h = Math.round(folderHue);
-    if (Math.abs(folderHue - 44) <= 2.5 && folderSat >= 0.94 && Math.abs(folderLit - 0.725) <= 0.05) {
-      return { folderBaseImage: defaultFolderPng, folderBaseFilter: undefined };
-    }
-    if (h >= 195 && h <= 204 && folderSat >= 0.8) return { folderBaseImage: azureFolderPng, folderBaseFilter: undefined };
-    if (h >= 205 && h <= 220 && folderSat >= 0.6) return { folderBaseImage: blueFolderPng, folderBaseFilter: undefined };
-    if (h >= 115 && h <= 135 && folderSat >= 0.3) return { folderBaseImage: greenFolderPng, folderBaseFilter: undefined };
-    if (h >= 80 && h <= 95 && folderSat >= 0.3) return { folderBaseImage: lemonFolderPng, folderBaseFilter: undefined };
-    if ((h >= 350 || h <= 10) && folderSat >= 0.6) return { folderBaseImage: redFolderPng, folderBaseFilter: undefined };
-    if (h >= 330 && h <= 348 && folderSat >= 0.6) return { folderBaseImage: pinkFolderPng, folderBaseFilter: undefined };
-    if (h >= 275 && h <= 300 && folderSat >= 0.5) return { folderBaseImage: violetFolderPng, folderBaseFilter: undefined };
-    if (h >= 25 && h <= 40 && folderSat >= 0.8) return { folderBaseImage: orangeFolderPng, folderBaseFilter: undefined };
-    if (folderSat < 0.05 && folderLit < 0.25) return { folderBaseImage: blackFolderPng, folderBaseFilter: undefined };
-    if (folderSat < 0.25 && folderLit > 0.85) return { folderBaseImage: whiteFolderPng, folderBaseFilter: undefined };
-    if (folderSat < 0.25 && folderLit >= 0.3 && folderLit <= 0.6) return { folderBaseImage: grayFolderPng, folderBaseFilter: undefined };
-    if (h >= 11 && h <= 19 && folderSat <= 0.35) return { folderBaseImage: brownFolderPng, folderBaseFilter: undefined };
-    if (h >= 57 && h <= 63 && folderSat >= 0.9 && folderLit >= 0.42 && folderLit <= 0.56) {
-      return { folderBaseImage: yellowFolderPng, folderBaseFilter: undefined };
-    }
+const PRESET_TEXTURES: Record<string, string> = {
+  Default: defaultFolderPng,
+  "Sky Blue": azureFolderPng,
+  "Navy Blue": blueFolderPng,
+  Emerald: greenFolderPng,
+  "Lime Green": lemonFolderPng,
+  "Ruby Red": redFolderPng,
+  Crimson: pinkFolderPng,
+  Purple: violetFolderPng,
+  Amber: orangeFolderPng,
+  Graphite: blackFolderPng,
+  Slate: grayFolderPng,
+  "White/Silver": whiteFolderPng,
+};
 
-    // Custom HSL: tint the authentic Windows default folder with real-time CSS filter
-    const hueRotate = Math.round(folderHue - 44);
-    const saturate = Math.round((folderSat / 0.98) * 100);
-    const brightness = Math.round((folderLit / 0.725) * 100);
-    const filter = `hue-rotate(${hueRotate}deg) saturate(${saturate}%) brightness(${brightness}%)`;
-    return { folderBaseImage: defaultFolderPng, folderBaseFilter: filter };
+export function folderTexture(folderHue: number, folderSat: number, folderLit: number) {
+  const preset = FOLDER_COLORS.find(({ hue, sat, lit }) => hue === folderHue && sat === folderSat && lit === folderLit);
+  const image = preset && PRESET_TEXTURES[preset.name];
+  if (image) return { folderBaseImage: image, folderBaseFilter: undefined };
+  if (folderHue === 14 && folderSat === 0.25 && folderLit === 0.34) {
+    return { folderBaseImage: brownFolderPng, folderBaseFilter: undefined };
+  }
+
+  // Preserve the folder shading while responding to individual HSL steps.
+  const hueRotate = folderHue - 44;
+  const saturate = folderSat * 100;
+  const brightness = folderLit / 0.73 * 100;
+  const filter = 'hue-rotate(' + hueRotate + 'deg) saturate(' + saturate + '%) brightness(' + brightness + '%)';
+  return { folderBaseImage: defaultFolderPng, folderBaseFilter: filter };
 }

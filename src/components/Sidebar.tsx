@@ -1,5 +1,5 @@
 import React from "react";
-import { Palette, Image, Sun, Moon, Folder } from "lucide-react";
+import { Wand2, Image, Sun, Moon, Folder } from "lucide-react";
 import type { TabType } from "../lib/types";
 import type { Theme } from "../hooks/useTheme";
 
@@ -19,7 +19,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   undoCount: _undoCount,
 }) => {
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "presets", label: "Color & HSL", icon: <Palette className="w-4 h-4" /> },
+    { id: "designer", label: "Icon Designer", icon: <Wand2 className="w-4 h-4" /> },
     { id: "import_image", label: "Import Image", icon: <Image className="w-4 h-4" /> },
   ];
 

@@ -14,7 +14,6 @@ import {
   CheckCircle2,
   Info,
   Sparkles,
-  Palette,
   Image,
   ArrowDownCircle,
   Download,
@@ -24,9 +23,8 @@ import {
 } from "lucide-react";
 import logoUrl from "./assets/logo.png";
 import { IconLibraryTab } from "./components/IconLibraryTab";
-import { IconGrid, WindowsFolderIcon } from "./components/IconGrid";
+import { WindowsFolderIcon } from "./components/WindowsFolderIcon";
 import { CachedIconImage } from "./components/CachedIconImage";
-import { ColorWheel } from "./components/ColorWheel";
 import { CustomIconTab } from "./components/CustomIconTab";
 import { IconDesignerTab } from "./components/IconDesignerTab";
 import { useTheme } from "./hooks/useTheme";
@@ -41,17 +39,15 @@ export default function App() {
   const { theme, toggleTheme } = useTheme();
   const updater = useUpdater();
   const [currentTab, setCurrentTab] = useState<MainTabType>("library");
-  const [syncedHsl, setSyncedHsl] = useState<{
-    hue: number;
-    saturation: number;
-    lightness: number;
-  } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const folderDropZone = useRef<HTMLDivElement>(null);
   const onFolderDrop = useRef<(paths: string[]) => void>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [isStagingDesign, setIsStagingDesign] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const historyDialog = useRef<HTMLDialogElement>(null);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const [stagedDesignPath, setStagedDesignPath] = useState<string | null>(null);
+  const [designEdited, setDesignEdited] = useState(false);
 
   // Silent auto-check for updates on application launch
   useEffect(() => {
@@ -67,18 +63,18 @@ export default function App() {
     folderCurrentPreviewUrl,
     showingFolderCurrentIcon,
     selectedIconPath,
-    remoteAssetUrl,
+    selectedCatalogId,
     previewColorHex,
     previewImageUrl,
     applyToSubfolders,
     setApplyToSubfolders,
     isApplying,
+    appliedToTarget,
     isSelectingFolder,
     isPreparingIcon,
     undoInfo,
     statusMessage,
     selectFolder,
-    selectColorPreset,
     selectRemoteIcon,
     selectCustomImagePath,
     apply,
@@ -154,6 +150,13 @@ export default function App() {
     };
   }, []);
 
+  const designSelected = Boolean(stagedDesignPath && stagedDesignPath === selectedIconPath);
+  const staleDesign = designSelected && designEdited;
+  const stageDesign = (path: string, preview: string) => {
+    setStagedDesignPath(path);
+    setDesignEdited(false);
+    selectCustomImagePath(path, preview);
+  };
   const hasStagedSelection = Boolean(
     selectedIconPath || isPreparingIcon || (!showingFolderCurrentIcon && previewColorHex)
   );
@@ -165,6 +168,8 @@ export default function App() {
       !isSelectingFolder &&
       !isPreparingIcon &&
       !isStagingDesign &&
+      !staleDesign &&
+      !appliedToTarget &&
       !showingFolderCurrentIcon
   );
   const canRestore = Boolean(selectedFolder && !isApplying && !isRepairing && !isSelectingFolder);
@@ -183,28 +188,25 @@ export default function App() {
       className="flex h-screen w-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 antialiased overflow-hidden select-none"
     >
       {/* Left Workspace Panel */}
-      <aside className="w-64 lg:w-72 shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-4 transition-all overflow-y-auto no-scrollbar">
+      <aside className="w-52 min-[840px]:w-56 min-[1040px]:w-64 xl:w-72 shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-4 transition-all overflow-y-auto no-scrollbar">
         <div className="space-y-2.5">
           {/* App Brand Header */}
-          <div className="flex items-center gap-2.5 px-1 pt-0.5 pb-1">
+          <div className="flex items-center gap-1.5 pt-0.5 pb-1">
             <img
               src={logoUrl}
-              alt="FolderPainter"
-              className="w-8 h-8 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.30)] dark:drop-shadow-[0_4px_12px_rgba(0,0,0,0.60)] select-none transition-transform hover:scale-105"
+              alt=""
+              className="size-6 shrink-0 object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.30)] dark:drop-shadow-[0_4px_12px_rgba(0,0,0,0.60)] select-none transition-transform hover:scale-105"
             />
             <div className="min-w-0 flex-1">
-              <h1 className="font-bold text-sm tracking-tight text-zinc-900 dark:text-zinc-100 leading-tight">
+              <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-zinc-900 dark:text-zinc-100 leading-tight">
                 FolderPainter
               </h1>
-              <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-medium">
-                {t("Icon Studio")}
-              </p>
             </div>
             <select
               value={language}
               aria-label={t("Language")}
               onChange={(event) => setLanguage(event.target.value === "zh-CN" ? "zh-CN" : "en")}
-              className="max-w-24 rounded-md border border-zinc-300 bg-white px-1.5 py-1 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+              className="w-[4.5rem] shrink-0 rounded-md border border-zinc-300 bg-white px-1 py-1 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
             >
               <option value="en" lang="en">English</option>
               <option value="zh-CN" lang="zh-CN">简体中文</option>
@@ -227,6 +229,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={resetToDefaultIcon}
+                aria-label={t("Reset preview to default Windows folder")}
                 title={t("Reset preview to default Windows folder")}
                 className="absolute top-2 right-2 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors z-10"
               >
@@ -251,14 +254,18 @@ export default function App() {
               />
             )}
 
-            <div className="mt-1 flex items-center justify-center">
-              {isStagingDesign ? null : showingFolderCurrentIcon ? (
+            <div role="status" className="mt-1 flex items-center justify-center text-center">
+              {isStagingDesign || isPreparingIcon ? null : staleDesign ? (
+                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">{t("Design changed. Stage again.")}</span>
+              ) : appliedToTarget ? (
+                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{t("Applied to this folder")}</span>
+              ) : showingFolderCurrentIcon ? (
                 currentFolderIcon ? (
                   <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-900">
                     {t("Active Custom Icon")}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
+                  <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
                     {t("Active: Standard Folder")}
                   </span>
                 )
@@ -267,7 +274,7 @@ export default function App() {
                   {t("New Icon Ready to Apply")}
                 </span>
               ) : (
-                <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
+                <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
                   {t("Default Windows Folder")}
                 </span>
               )}
@@ -355,6 +362,7 @@ export default function App() {
           <div className="space-y-1.5">
             <button
               onClick={apply}
+              aria-label={t(appliedToTarget && !staleDesign ? "Applied to this folder" : "Apply to Folder")}
               disabled={!canApply}
               className="w-full py-2.5 px-3 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 shadow-xs shadow-blue-500/20"
             >
@@ -363,7 +371,7 @@ export default function App() {
               ) : (
                 <Check className="w-4 h-4 stroke-[3]" />
               )}
-              <span>{t("Apply to Folder")}</span>
+              <span>{t(isApplying ? "Applying…" : appliedToTarget && !staleDesign ? "Applied to this folder" : "Apply to Folder")}</span>
             </button>
 
             <button
@@ -400,7 +408,10 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => setShowHistoryModal(true)}
+              ref={historyButton}
+              aria-haspopup="dialog"
+              onClick={() => historyDialog.current?.showModal()}
+              aria-label={t("View recent update history")}
               title={t("View recent update history")}
               className="p-1.5 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 rounded-lg transition-colors flex items-center justify-center"
             >
@@ -495,7 +506,7 @@ export default function App() {
         {/* Top Header with Responsive Segmented Navigation and Theme Toggle */}
         <header className="h-14 border-b border-zinc-200 dark:border-zinc-800 px-3 sm:px-5 flex items-center justify-between shrink-0 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-xs gap-2 min-w-0">
           {/* Segmented Tab Controls (Horizontally scrollable without scrollbars) */}
-          <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl border border-zinc-200/80 dark:border-zinc-800 overflow-x-auto no-scrollbar shrink min-w-0">
+          <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl border border-zinc-200/80 dark:border-zinc-800 min-w-0">
             <button
               onClick={() => setCurrentTab("library")}
               aria-label={t("Icon Library")}
@@ -507,23 +518,8 @@ export default function App() {
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{t("Icon Library")}</span>
-              <span className="md:hidden">{t("Icons")}</span>
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("presets")}
-              aria-label={t("Color & HSL")}
-              aria-pressed={currentTab === "presets"}
-              className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
-                currentTab === "presets"
-                  ? "bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-xs"
-                  : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
-              }`}
-            >
-              <Palette className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{t("Color & HSL")}</span>
-              <span className="md:hidden">{t("Colors")}</span>
+              <span className="hidden min-[1200px]:inline">{t("Icon Library")}</span>
+              <span className="min-[1200px]:hidden">{t("Icons")}</span>
             </button>
 
             <button
@@ -537,8 +533,8 @@ export default function App() {
               }`}
             >
               <Wand2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{t("Icon Designer")}</span>
-              <span className="md:hidden">{t("Designer")}</span>
+              <span className="hidden min-[1200px]:inline">{t("Icon Designer")}</span>
+              <span className="min-[1200px]:hidden">{t("Designer")}</span>
             </button>
 
             <button
@@ -552,8 +548,8 @@ export default function App() {
               }`}
             >
               <Image className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{t("Import Image")}</span>
-              <span className="md:hidden">{t("Import")}</span>
+              <span className="hidden min-[1200px]:inline">{t("Import Image")}</span>
+              <span className="min-[1200px]:hidden">{t("Import")}</span>
             </button>
           </div>
 
@@ -563,18 +559,19 @@ export default function App() {
             <button
               onClick={handleRepairIcons}
               disabled={isRepairing || isApplying || isSelectingFolder}
+              aria-label={t(isRepairing ? "Repairing..." : "Repair Icons")}
               title={t("Rebuild Windows icon cache and refresh shell")}
               className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
             >
               {isRepairing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden sm:inline">{t("Repairing...")}</span>
+                  <span className="hidden min-[1200px]:inline">{t("Repairing...")}</span>
                 </>
               ) : (
                 <>
                   <Wrench className="w-3.5 h-3.5 text-zinc-500" />
-                  <span className="hidden sm:inline">{t("Repair Icons")}</span>
+                  <span className="hidden min-[1200px]:inline">{t("Repair Icons")}</span>
                 </>
               )}
             </button>
@@ -582,18 +579,19 @@ export default function App() {
             <button
               onClick={() => updater.checkForUpdates(true)}
               disabled={updater.status.state === "checking" || updater.status.state === "downloading"}
+              aria-label={t("Check for application updates")}
               title={t("Check for application updates")}
               className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
             >
               {updater.status.state === "checking" ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden sm:inline">{t("Checking...")}</span>
+                  <span className="hidden min-[1200px]:inline">{t("Checking...")}</span>
                 </>
               ) : (
                 <>
                   <ArrowDownCircle className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{t("Updates")}</span>
+                  <span className="hidden min-[1200px]:inline">{t("Updates")}</span>
                 </>
               )}
             </button>
@@ -695,50 +693,34 @@ export default function App() {
         )}
 
         {/* Tab Content Body */}
-        <section className="flex-1 overflow-hidden p-5">
+        <section className="flex-1 overflow-hidden px-3 py-3 min-[1000px]:p-5">
           {currentTab === "library" && (
             <IconLibraryTab
-              selectedImageUrl={remoteAssetUrl}
+              selectedCatalogId={selectedCatalogId}
               onSelectIcon={selectRemoteIcon}
             />
           )}
 
-          {currentTab === "presets" && (
-            <div className="overflow-y-auto h-full pr-2 space-y-6">
-              <IconGrid
-                selectedIconPath={selectedIconPath}
-                onSelectIcon={selectColorPreset}
-                onSyncHsl={setSyncedHsl}
-              />
-              <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800">
-                <ColorWheel
-                  onSelectIcon={selectColorPreset}
-                  syncedHsl={syncedHsl}
-                />
-              </div>
-            </div>
-          )}
-
           <div hidden={currentTab !== "designer"} className="h-full">
-            <IconDesignerTab onSelectDesignedIcon={selectCustomImagePath}
-              generating={isStagingDesign} onGeneratingChange={setIsStagingDesign} />
+            <IconDesignerTab onSelectDesignedIcon={stageDesign} onEdited={setDesignEdited}
+              staged={designSelected && !designEdited} generating={isStagingDesign} onGeneratingChange={setIsStagingDesign} />
           </div>
 
           {currentTab === "import_image" && (
             <div className="overflow-y-auto h-full pr-2">
-              <CustomIconTab onSelectIcon={selectCustomImagePath} />
+              <CustomIconTab selectedIconPath={selectedIconPath} onSelectIcon={selectCustomImagePath} />
             </div>
           )}
         </section>
       </main>
 
       {/* Visual Recent Updates History Modal */}
-      {showHistoryModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-lg shadow-xl overflow-hidden flex flex-col max-h-[80vh]">
+      <dialog ref={historyDialog} aria-labelledby="history-title" onClose={() => historyButton.current?.focus()}
+        className="m-auto w-[calc(100%-2rem)] max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white text-zinc-900 shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+          <div className="flex max-h-[80vh] flex-col">
             <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                <h3 id="history-title" className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
                   {t("Recent Icon Updates")}
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -746,8 +728,10 @@ export default function App() {
                 </p>
               </div>
               <button
-                onClick={() => setShowHistoryModal(false)}
-                className="p-1.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg"
+                onClick={() => historyDialog.current?.close()}
+                aria-label={t("Close")}
+                autoFocus
+                className="p-1.5 text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200 rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -836,15 +820,14 @@ export default function App() {
 
             <div className="p-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 flex justify-end">
               <button
-                onClick={() => setShowHistoryModal(false)}
+                onClick={() => historyDialog.current?.close()}
                 className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-colors"
               >
                 {t("Close")}
               </button>
             </div>
           </div>
-        </div>
-      )}
+      </dialog>
     </div>
   );
 }

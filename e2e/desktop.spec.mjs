@@ -83,8 +83,8 @@ async function openStickerStudio(page) {
   await page.getByRole("button", { name: "Stickers & emoji" }).click();
 }
 
-async function emitNativeDrag(page, event, paths, inside = true) {
-  await page.getByTestId("folder-drop-zone").evaluate(async (zone, options) => {
+async function emitNativeDrag(page, event, paths, inside = true, zoneId = "folder-drop-zone") {
+  await page.getByTestId(zoneId).evaluate(async (zone, options) => {
     const box = zone.getBoundingClientRect();
     const position = options.inside ? {
       x: Math.round((box.left + box.width / 2) * window.devicePixelRatio),
@@ -226,6 +226,7 @@ test("edits keyboard text and emoji, then writes the exact preview to a Windows 
     await page.keyboard.insertText("项目 👩‍💻");
     await expect(input).toHaveValue("Plan 项目 👩‍💻");
 
+    await page.getByRole("button", { name: "Text formatting" }).click();
     const font = page.getByRole("combobox", { name: "Font", exact: true });
     await expect(font.locator("option").filter({ hasText: /^Arial$/ })).toHaveCount(1);
     await expect(font.locator("option").count()).resolves.toBeGreaterThan(5);
@@ -338,7 +339,7 @@ test("one staged icon applies to three different folders dropped into the target
       expect(icon).toBeTruthy();
       appliedIcon ??= icon;
       expect(icon).toBe(appliedIcon);
-      await expect(page.getByText("New Icon Ready to Apply")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Applied to this folder" })).toBeDisabled();
     }
     expect(await readDesktopIni(second)).toContain("LocalizedResourceName=保留名称");
     expect(await readDesktopIni(backing)).toContain("IconResource=" + appliedIcon);
@@ -516,7 +517,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await input.press("ArrowLeft");
     await cat.click();
     await expect(input).toHaveValue("甲🐈乙");
-    await expect(input).toBeFocused();
+    await expect(cat).toBeFocused();
     await expect(page.getByRole("searchbox", { name: "搜索 Emoji" })).toHaveValue("猫");
 
     await page.setViewportSize({ width: 720, height: 520 });
@@ -539,6 +540,146 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await page.getByRole("button", { name: "图标库", exact: true }).click();
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
     await expect(input).toHaveValue("甲🐈乙");
+  } finally {
+    await app.close();
+  }
+});
+
+test("sticker grids, pagination and primary navigation fit a 720px Windows viewport", async ({ scratch }, info) => {
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await page.setViewportSize({ width: 720, height: 500 });
+    for (const name of ["Icon Library", "Icon Designer", "Import Image"]) {
+      await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await expect(page.getByRole("button", { name: "Color & HSL" })).toHaveCount(0);
+    await openStickerStudio(page);
+
+    const results = page.getByRole("group", { name: "Sticker results" });
+    const first = results.getByRole("button").first();
+    await expect(first).toBeInViewport({ ratio: 0.9 });
+    await expect(first).toHaveCSS("font-size", "30px");
+    expect((await first.boundingBox()).width).toBeGreaterThanOrEqual(50);
+    await expect(results.getByRole("button")).toHaveCount(36);
+    const firstName = await first.getAttribute("aria-label");
+    const pages = page.getByRole("group", { name: "Result pages" });
+    const previous = pages.getByRole("button", { name: "Previous page" });
+    const next = pages.getByRole("button", { name: "Next page" });
+    await expect(previous).toBeDisabled();
+    await next.press("Enter");
+    await expect(next).toBeFocused();
+    await expect(first).not.toHaveAttribute("aria-label", firstName);
+    await previous.click();
+    await expect(first).toHaveAttribute("aria-label", firstName);
+    await page.screenshot({ path: info.outputPath("emoji-720-light.png"), animations: "disabled" });
+
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await expect(first).toBeInViewport({ ratio: 0.9 });
+    await expect(first.locator("svg")).toHaveCSS("width", "28px");
+    await expect(page.getByRole("button", { name: "Show more" })).toHaveCount(0);
+
+    if (existsSync("public/sf-symbols.local/index.json")) {
+      await page.getByRole("button", { name: "SF Symbols" }).click();
+      const sfResults = page.getByRole("group", { name: "SF Symbols results" });
+      const expand = page.getByRole("button", { name: /Show all \d+ categories/ });
+      await expect(expand).toBeVisible();
+      await expect(sfResults.getByRole("button").first()).toBeInViewport({ ratio: 0.8 });
+      await page.screenshot({ path: info.outputPath("sf-symbols-720-light.png"), animations: "disabled" });
+      await expand.click();
+      const arrows = page.getByRole("radio", { name: "Arrows", exact: true });
+      await arrows.click();
+      await page.getByRole("button", { name: "Fewer categories" }).click();
+      await expect(arrows).toBeChecked();
+      await expect(arrows).toBeInViewport({ ratio: 0.95 });
+      await page.getByRole("radio", { name: "All categories", exact: true }).click();
+      await page.setViewportSize({ width: 920, height: 640 });
+      await expect(expand).toHaveCount(0);
+      const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
+      const tags = page.getByRole("radiogroup", { name: "SF Symbols category" });
+      await expect(tags.getByRole("radio", { name: "Arrows", exact: true })).toBeVisible();
+      const row = await tags.getByRole("radio").evaluateAll((buttons) => {
+        const boxes = buttons.map((button) => button.getBoundingClientRect().toJSON());
+        return boxes.filter(({ y }) => y === boxes[0].y);
+      });
+      expect(row.length).toBeGreaterThan(2);
+      const field = await search.boundingBox();
+      expect(Math.abs(row.at(-1).right - (field.x + field.width))).toBeLessThan(2);
+      const darkTheme = page.getByRole("button", { name: "Switch to dark theme" });
+      if (await darkTheme.isVisible()) await darkTheme.click();
+      const symbol = page.getByRole("group", { name: "SF Symbols results" }).getByRole("button").first();
+      await expect(symbol).toBeEnabled();
+      await expect(symbol.locator("svg")).toHaveCSS("width", "32px");
+      await search.evaluate((element) => { element.closest("section").parentElement.scrollTop = 0; });
+      await page.screenshot({ path: info.outputPath("sf-symbols-920-dark.png"), animations: "disabled" });
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("only the latest staged design can be applied and import accepts a native drop", async ({ scratch }) => {
+  const target = path.join(scratch, "Icon workflow");
+  const fixture = path.join(scratch, "Import test.bmp");
+  await mkdir(target);
+  await writeFile(fixture, solidVisualFixture(0x05ae81, false));
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await setEnglish(page);
+    await page.setViewportSize({ width: 720, height: 500 });
+    await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
+    const mint = page.getByRole("button", { name: "Teal Mint" });
+    await mint.click();
+    await expect(mint).toHaveAttribute("aria-pressed", "true");
+    const mintPreview = await canvasPng(page);
+    await page.getByRole("slider", { name: "Lightness" }).press("ArrowRight");
+    await expect.poll(() => canvasPng(page)).not.toBe(mintPreview);
+    const stage = page.getByRole("button", { name: "Stage design" });
+    await stage.click();
+    await dropTestFolder(page, target);
+    const apply = page.getByRole("button", { name: "Apply to Folder", exact: true });
+    await expect(apply).toBeEnabled();
+
+    await page.getByRole("button", { name: "Stickers & emoji" }).click();
+    const input = page.getByRole("textbox", { name: "Text & emoji" });
+    await input.fill("Latest");
+    await expect(page.getByText("Design changed. Stage again.")).toBeInViewport();
+    await expect(apply).toBeDisabled();
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await page.getByRole("button", { name: "Warning", exact: true }).click();
+    await expect(stage).toBeEnabled();
+    const badge = await canvasPng(page);
+    await input.focus();
+    expect(await canvasPng(page)).toBe(badge);
+    await stage.click();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", badge);
+    await apply.click();
+    const applied = page.getByRole("button", { name: "Applied to this folder" });
+    await expect(applied).toBeDisabled();
+    await expect(applied).toBeInViewport();
+
+    const history = page.getByRole("button", { name: "View recent update history" });
+    await history.press("Enter");
+    const historyDialog = page.getByRole("dialog", { name: "Recent Icon Updates" });
+    await expect(historyDialog).toBeVisible();
+    await expect(historyDialog.getByRole("button", { name: "Close", exact: true }).first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(history).toBeFocused();
+
+    await page.getByRole("button", { name: "Reset preview to default Windows folder" }).click();
+    await expect(stage).toBeEnabled();
+    await page.getByRole("button", { name: "Import Image", exact: true }).click();
+    const importButton = page.getByRole("button", { name: /Drop image here or click to browse/ });
+    await importButton.focus();
+    await expect(importButton).toBeFocused();
+    await expect.poll(async () => {
+      await emitNativeDrag(page, "enter", [fixture], true, "image-drop-zone");
+      return importButton.getAttribute("data-drag-over");
+    }).toBe("true");
+    await emitNativeDrag(page, "drop", [fixture], true, "image-drop-zone");
+    await expect(page.getByText("New Icon Ready to Apply")).toBeVisible();
   } finally {
     await app.close();
   }
@@ -579,6 +720,8 @@ test("catalog requests stalled at the network keep Windows font IPC and navigati
     await page.keyboard.press("Escape");
     await expect(cache).toBeFocused();
     await openStickerStudio(page);
+    await page.getByRole("textbox", { name: "Text & emoji" }).pressSequentially("responsive");
+    await page.getByRole("button", { name: "Text formatting" }).click();
     const font = page.getByRole("combobox", { name: "Font", exact: true });
     await expect(font.locator("option").filter({ hasText: /^Arial$/ })).toHaveCount(1, { timeout: 2000 });
     const duration = Math.round(performance.now() - start);
@@ -588,7 +731,6 @@ test("catalog requests stalled at the network keep Windows font IPC and navigati
       contentType: "application/json",
     });
     expect(pending.size).toBeGreaterThan(0);
-    await page.getByRole("textbox", { name: "Text & emoji" }).pressSequentially("responsive");
     await expect(page.getByRole("textbox", { name: "Text & emoji" })).toHaveValue("responsive");
 
     await page.getByRole("button", { name: "Icon Library", exact: true }).click();
@@ -607,12 +749,10 @@ test("catalog requests stalled at the network keep Windows font IPC and navigati
   }
 });
 
-test("online sticker filters read real collection IDs across catalog pages", async ({ scratch }) => {
-  await cachePage(scratch, "stickers", 0, 500, ":", 4, [
-    catalogEntry("grin", "Happy face", "smileys-emotion"),
-    catalogEntry("wink", "Winking face", "smileys-emotion"),
-  ]);
-  await cachePage(scratch, "stickers", 2, 2, ":", 4, [
+test("online stickers share the result pager and filter collections across catalog pages", async ({ scratch }) => {
+  await cachePage(scratch, "stickers", 0, 500, ":", 38,
+    Array.from({ length: 36 }, (_, index) => catalogEntry("face-" + index, "Face " + index, "smileys-emotion")));
+  await cachePage(scratch, "stickers", 36, 36, ":", 38, [
     catalogEntry("cat", "Cat face", "animals-nature"),
     catalogEntry("apple", "Green apple", "food-drink"),
   ]);
@@ -622,9 +762,12 @@ test("online sticker filters read real collection IDs across catalog pages", asy
     await setEnglish(page);
     await openStickerStudio(page);
     await page.getByRole("button", { name: "Online stickers" }).click();
+    const items = page.getByLabel("Sticker results");
+    await expect(items.getByRole("button")).toHaveCount(36);
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(items.getByRole("button")).toHaveCount(2);
     const category = page.getByRole("radiogroup", { name: "Sticker category" });
     await category.getByRole("radio", { name: "Animals & Nature" }).click();
-    const items = page.getByLabel("Sticker results");
     await expect(items.getByRole("button")).toHaveCount(1);
     await expect(items.getByRole("button", { name: "Cat face" })).toBeVisible();
     await category.getByRole("radio", { name: "Food & Drink" }).click();
@@ -708,7 +851,7 @@ test("the local SF Symbols pack supports search and Apple weights that stage off
     const results = page.getByLabel("SF Symbols results");
     const category = page.getByRole("radiogroup", { name: "SF Symbols category" });
     const search = page.getByRole("searchbox", { name: "Search SF Symbols" });
-    await expect(results.getByRole("button")).toHaveCount(72);
+    await expect(results.getByRole("button")).toHaveCount(36);
     const firstPageName = await results.getByRole("button").first().getAttribute("aria-label");
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(results.getByRole("button").first()).not.toHaveAttribute("aria-label", firstPageName);

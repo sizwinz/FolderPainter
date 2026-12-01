@@ -83,5 +83,5 @@ export interface CatalogResponse {
   items: IconItem[];
 }
 
-export type MainTabType = "library" | "presets" | "designer" | "import_image";
+export type MainTabType = "library" | "designer" | "import_image";
 export type TabType = MainTabType;

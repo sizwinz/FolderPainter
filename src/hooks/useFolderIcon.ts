@@ -30,9 +30,15 @@ export function useFolderIcon() {
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [applyToSubfolders, setApplyToSubfolders] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState(false);
+  const [lastApplied, setLastApplied] = useState<{
+    folder: string; selection: string; installedIcon: string | null; recursive: boolean;
+  } | null>(null);
+  const appliedToTarget = Boolean(lastApplied && lastApplied.folder === selectedFolder &&
+    lastApplied.selection === selectedIconPath && lastApplied.installedIcon === currentFolderIcon &&
+    lastApplied.recursive === applyToSubfolders);
   const [isSelectingFolder, setIsSelectingFolder] = useState(false);
   const [isPreparingIcon, setIsPreparingIcon] = useState(false);
-  const [remoteAssetUrl, setRemoteAssetUrl] = useState<string | null>(null);
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
   const selectionVersion = useRef(0);
   const folderVersion = useRef(0);
   const folderSelectionVersion = useRef(0);
@@ -67,7 +73,7 @@ export function useFolderIcon() {
     setCurrentFolderIcon(preview.icon_path);
     setFolderCurrentPreviewUrl(preview.preview_data_url);
     if (setAsActivePreview) {
-      setRemoteAssetUrl(null);
+      setSelectedCatalogId(null);
       setPreviewImageUrl(preview.preview_data_url);
       setPreviewColorHex(null);
       setSelectedIconPath(null);
@@ -140,7 +146,7 @@ export function useFolderIcon() {
   const selectColorPreset = (iconPath: string, previewUrl: string, colorHex?: string) => {
     selectionVersion.current++;
     setIsPreparingIcon(false);
-    setRemoteAssetUrl(null);
+    setSelectedCatalogId(null);
     setStatusMessage(null);
     setSelectedIconPath(iconPath);
     setPreviewImageUrl(previewUrl);
@@ -148,10 +154,10 @@ export function useFolderIcon() {
     setShowingFolderCurrentIcon(false);
   };
 
-  const selectRemoteIcon = async (assetUrl: string) => {
+  const selectRemoteIcon = async (assetUrl: string, catalogId: string) => {
     const selection = ++selectionVersion.current;
     setStatusMessage(null);
-    setRemoteAssetUrl(assetUrl);
+    setSelectedCatalogId(catalogId);
     setSelectedIconPath(null);
     setPreviewImageUrl(assetUrl);
     setPreviewColorHex(null);
@@ -169,7 +175,7 @@ export function useFolderIcon() {
     } catch (error) {
       if (selectionVersion.current !== selection) return;
       console.error(error);
-      setRemoteAssetUrl(null);
+      setSelectedCatalogId(null);
       setStatusMessage({
         text: "Failed to prepare icon asset.",
         type: "error",
@@ -182,7 +188,7 @@ export function useFolderIcon() {
   const resetToDefaultIcon = async () => {
     const selection = ++selectionVersion.current;
     setIsPreparingIcon(false);
-    setRemoteAssetUrl(null);
+    setSelectedCatalogId(null);
     setSelectedIconPath(null);
     setPreviewColorHex(null);
     setShowingFolderCurrentIcon(Boolean(selectedFolder && !currentFolderIcon));
@@ -211,7 +217,13 @@ export function useFolderIcon() {
 
     try {
       const count = await applyIcon(selectedFolder, selectedIconPath, applyToSubfolders);
-      await loadFolderIcon(selectedFolder, false);
+      const preview = await loadFolderIcon(selectedFolder, false);
+      if (preview) {
+        setLastApplied({
+          folder: selectedFolder, selection: selectedIconPath,
+          installedIcon: preview.icon_path, recursive: applyToSubfolders,
+        });
+      }
       await refreshUndoState();
       setStatusMessage({
         text:
@@ -368,12 +380,13 @@ export function useFolderIcon() {
     folderCurrentPreviewUrl,
     showingFolderCurrentIcon,
     selectedIconPath,
-    remoteAssetUrl,
+    selectedCatalogId,
     previewColorHex,
     previewImageUrl,
     applyToSubfolders,
     setApplyToSubfolders,
     isApplying,
+    appliedToTarget,
     isSelectingFolder,
     isPreparingIcon,
     undoInfo,

@@ -1,6 +1,6 @@
 import React from "react";
 import { Check, RotateCcw, Undo, Redo, Loader2, AlertCircle, CheckCircle2, Info } from "lucide-react";
-import { WindowsFolderIcon } from "./IconGrid";
+import { WindowsFolderIcon } from "./WindowsFolderIcon";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 import type { UndoStateInfo } from "../lib/types";
 

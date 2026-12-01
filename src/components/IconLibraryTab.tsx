@@ -24,9 +24,9 @@ function requestPage(offset: number, query: string) {
   return request;
 }
 
-export function IconLibraryTab({ selectedImageUrl, onSelectIcon }: {
-  selectedImageUrl: string | null;
-  onSelectIcon: (assetUrl: string, name: string) => void;
+export function IconLibraryTab({ selectedCatalogId, onSelectIcon }: {
+  selectedCatalogId: string | null;
+  onSelectIcon: (assetUrl: string, catalogId: string) => void;
 }) {
   const { t } = useLanguage();
   const [collections, setCollections] = useState<CollectionItem[]>([]);
@@ -224,7 +224,7 @@ export function IconLibraryTab({ selectedImageUrl, onSelectIcon }: {
                   const full = item.assets.find((asset) => asset.size === 256) ?? thumb;
                   if (!thumb || !full) return null;
                   return <button key={item.id} type="button" title={item.name} aria-label={item.name}
-                    aria-pressed={selectedImageUrl === full.url} onClick={() => onSelectIcon(full.url, item.name)}
+                    aria-pressed={selectedCatalogId === item.id} onClick={() => onSelectIcon(full.url, item.id)}
                     className="flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-700 hover:border-blue-400 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 aria-pressed:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-blue-600 dark:hover:bg-blue-950">
                     <CachedIconImage src={thumb.url} alt="" className="size-9 object-contain" />
                     <span className="block w-full truncate text-[10px]">{item.name}</span>

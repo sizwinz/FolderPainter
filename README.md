@@ -49,16 +49,15 @@ Modern Windows folder customization studio. Transform directories into organized
 - **Two-Tier Asset Caching:** High-speed IndexedDB and local file caching with infinite scroll loading.
 - **Safe Cache Management:** Purge cache anytime with modal confirmation and keyboard dismissal.
 
-### 2. Interactive Icon Design Studio (FolderIco Studio Parity)
+### 2. Interactive Icon Design Studio
 - **Folder Flap Masking:** Upload any photo, texture, or brand graphic and mask it precisely onto the front flap of the Windows 11 folder (`x: 20..236, y: 82..222, rx: 16`), preserving the 3D back plate, top tab, and interior documents.
 - **Interactive Canvas Transformations:** Direct pointer manipulation on the 256x256 SVG canvas with 4 corner resize handles (`nw`, `ne`, `se`, `sw`) and center drag to pan in real time at 60 FPS.
 - **Floating Quick-Action Bar:** Instant fit mode switching (`Cover` fill flap, `Contain` fit inside, `Custom`) and layer removal.
-- **Full Emoji & Sticker Catalog:** Over 500 color emojis across 7 categories (Smileys, People, Animals, Food, Activities, Objects, Symbols) powered by native Windows Segoe UI Emoji, alongside developer vector icons with badge tinting.
+- **Folder Base Color:** Choose a preset or adjust hue, saturation, and lightness. Apply a plain colored folder by leaving the cover and sticker layers empty.
+- **Emoji, Badges, and Stickers:** Browse searchable categories with a shared pager. Enter text and emoji directly, or choose built-in badges, a locally installed SF Symbols pack, or online stickers.
 - **Multi-Resolution Native `.ico` Engine:** Mathematical alpha blending and Lanczos3 resampling in Rust compiling genuine Windows multi-res `.ico` binaries (16 to 256px).
 
-### 3. Procedural Color & HSL Studio
-- **12 Windows Explorer Presets:** Calibrated shades (Cobalt Blue, Emerald Green, Crimson Red, Sunflower Yellow, Violet, Slate) optimized for high contrast against Explorer backgrounds.
-- **Dynamic HSL Wheel:** Procedural color generator rendering bespoke folder icons for any Hue, Saturation, and Lightness combination.
+### 3. Import Image
 - **Custom Image Converter:** Convert arbitrary PNG, JPG, JPEG, WebP, or BMP images into multi-resolution `.ico` binaries preserving transparency and aspect ratios.
 
 ### 4. Tree Recursion, Shell Maintenance & Selective Undo
@@ -88,10 +87,9 @@ FolderPainter/
 │   ├── assets/                       # Branding logos and vector graphics
 │   ├── components/                   # Modular UI components
 │   │   ├── CachedIconImage.tsx       # IndexedDB and HTTP image cache renderer
-│   │   ├── ColorWheel.tsx            # Interactive procedural HSL color picker
 │   │   ├── CustomIconTab.tsx         # Drag-and-drop image-to-ICO converter
 │   │   ├── IconDesignerTab.tsx       # Interactive icon studio with cover masking & emoji stickers
-│   │   ├── IconGrid.tsx              # Authentic 3D folder rendering component
+│   │   ├── WindowsFolderIcon.tsx     # Windows folder preview
 │   │   └── IconLibraryTab.tsx        # Infinite-scrolling catalog browser
 │   ├── hooks/                        # Custom React state machines
 │   │   ├── useFolderIcon.ts          # Core icon assignment & undo/redo logic
