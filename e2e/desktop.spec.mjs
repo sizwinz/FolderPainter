@@ -674,6 +674,79 @@ test("folder colors render continuously and custom swatches survive restarts", a
   }
 });
 
+test("extreme folder colors retain a smooth gradient across the whole front face", async ({ scratch }, info) => {
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await page.locator("select[aria-label='Language'], select[aria-label='语言']").selectOption("zh-CN");
+    await page.getByRole("button", { name: "图标设计", exact: true }).click();
+    const darkTheme = page.getByRole("button", { name: "切换到深色主题" });
+    if (await darkTheme.isVisible()) await darkTheme.click();
+    await page.setViewportSize({ width: 1160, height: 650 });
+    await expect(page.getByRole("button", { name: "暂存设计" })).toBeEnabled();
+
+    const saturation = page.getByRole("slider", { name: "饱和度", exact: true });
+    const lightness = page.getByRole("slider", { name: "亮度", exact: true });
+    const cases = [
+      { preset: "石墨灰", hue: 218, lightness: 0, key: "Home", name: "dark-blue" },
+      { preset: "翡翠绿", hue: 143, lightness: 100, key: "End", name: "light-green" },
+    ];
+    for (const sample of cases) {
+      await page.getByRole("button", { name: sample.preset, exact: true }).click();
+      await saturation.press("End");
+      await lightness.press(sample.key);
+      await expect(page.getByRole("slider", { name: "色相", exact: true })).toHaveValue(String(sample.hue));
+      await expect(saturation).toHaveValue("100");
+      await expect(lightness).toHaveValue(String(sample.lightness));
+      sample.stats = await page.getByRole("img", { name: "设计预览" }).evaluate((canvas) => {
+        const context = canvas.getContext("2d");
+        const { data, width } = context.getImageData(0, 0, canvas.width, canvas.height);
+        let min = 255;
+        let max = 0;
+        for (let y = 94; y <= 194; y++) {
+          for (let x = 39; x <= 217; x++) {
+            const offset = (y * width + x) * 4;
+            for (let channel = 0; channel < 3; channel++) {
+              const tone = data[offset + channel];
+              min = Math.min(min, tone);
+              max = Math.max(max, tone);
+            }
+          }
+        }
+
+        const diagonal = Array.from({ length: 9 }, (_, index) => {
+          const x = Math.round(42 + 172 * index / 8);
+          const y = Math.round(98 + 90 * index / 8);
+          let brightness = 0;
+          for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+              const offset = ((y + dy) * width + x + dx) * 4;
+              brightness += data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
+            }
+          }
+          return brightness / 49;
+        });
+        return { min, max, diagonal };
+      });
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: info.outputPath(sample.name + ".png"), animations: "disabled" });
+    }
+    for (const { name, stats } of cases) {
+      const { diagonal, min, max } = stats;
+      const steps = diagonal.slice(1).map((value, index) => diagonal[index] - value);
+      expect(Math.min(...steps), name + " minimum tonal change").toBeGreaterThan(1.5);
+      expect(Math.max(...steps) / Math.min(...steps), name + " contrast between neighboring areas").toBeLessThan(2.1);
+      expect(diagonal[0] - diagonal.at(-1), name + " total visible gradient").toBeGreaterThan(17);
+      expect(min, name + " shadow channel headroom").toBeGreaterThan(1);
+      expect(max, name + " highlight channel headroom").toBeLessThan(254);
+    }
+    expect(cases[0].stats.diagonal.at(-1)).toBeGreaterThan(24);
+    expect(cases[1].stats.diagonal[0]).toBeLessThan(242);
+  } finally {
+    await app.close();
+  }
+});
+
 test("sticker grids, pagination and primary navigation fit a 720px Windows viewport", async ({ scratch }, info) => {
   const app = await startApp(scratch);
   try {

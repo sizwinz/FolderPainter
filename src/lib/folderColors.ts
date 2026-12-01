@@ -29,22 +29,28 @@ export function isFolderColor(value: unknown): value is FolderColor {
 
 export function folderLightness(lit: number) {
   const lightness = lit / 100;
-  // Ease the ends of the range to retain texture in very dark and very light colors.
-  const shadow = Math.max(0, (0.22 - lightness) / 0.22);
-  const highlight = Math.max(0, (lightness - 0.78) / 0.22);
-  return lightness + 0.08 * (shadow * shadow - highlight * highlight);
+  // Keep the midtones responsive and reserve room around the light and dark endpoints for shading.
+  const shadow = Math.max(0, (0.44 - lightness) / 0.44);
+  const highlight = Math.max(0, (lightness - 0.66) / 0.34);
+  return lightness + 0.2 * shadow ** 2 - 0.16 * highlight ** 2;
+}
+
+export function folderSaturation({ sat, lit }: FolderColor) {
+  const distanceFromMidtone = 2 * lit / 100 - 1;
+  return sat / 100 * (0.94 - 0.23 * distanceFromMidtone ** 4);
 }
 
 export function hslChannels(hue: number, saturation: number, lightness: number) {
-  const amplitude = saturation * Math.min(lightness, 1 - lightness);
+  // Round off the HSL chroma peak so the ramp keeps a continuous slope through its midtone.
+  const amplitude = saturation * (0.5 - Math.hypot(lightness - 0.5, 0.04));
   const channel = (offset: number) => {
     const sector = (offset + hue / 30) % 12;
-    return Math.round(255 * (lightness - amplitude * Math.max(-1, Math.min(sector - 3, 9 - sector, 1))));
+    return 255 * (lightness - amplitude * Math.max(-1, Math.min(sector - 3, 9 - sector, 1)));
   };
   return [channel(0), channel(8), channel(4)] as const;
 }
 
-export function folderColorHex({ hue, sat, lit }: FolderColor) {
-  return "#" + hslChannels(hue, sat / 100, folderLightness(lit))
-    .map((channel) => channel.toString(16).padStart(2, "0")).join("").toUpperCase();
+export function folderColorHex(color: FolderColor) {
+  return "#" + hslChannels(color.hue, folderSaturation(color), folderLightness(color.lit))
+    .map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("").toUpperCase();
 }

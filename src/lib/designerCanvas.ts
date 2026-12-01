@@ -1,4 +1,4 @@
-import { colorKey, folderLightness, hslChannels, type FolderColor } from "./folderColors";
+import { colorKey, folderLightness, folderSaturation, hslChannels, type FolderColor } from "./folderColors";
 
 export const CANVAS_SIZE = 256;
 export const FLAP = { x: 16, y: 62, width: 224, height: 148, radius: 16 };
@@ -16,8 +16,18 @@ const folderTextures = new WeakMap<HTMLImageElement, {
   tones: Uint16Array;
   color: string;
 }>();
-// The original yellow front face is centered near HSL lightness 73%.
-const FACE_TONE = 0.73;
+// The original front face is centered near .73. Keep the same slope on both sides
+// of that tone and ease only the deepest shadows and the brightest highlights.
+const FOLDER_SHADING = Array.from({ length: 511 }, (_, tone) =>
+  0.12 * Math.tanh((tone / 510 - 0.73) / 0.15),
+);
+// Apply the same sub-code-value offset to all channels before 8-bit quantization.
+const FOLDER_DITHER = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+].map((rank) => (rank + 0.5) / 16 - 0.5);
 
 function shadeFolder(image: HTMLImageElement, color: FolderColor) {
   let texture = folderTextures.get(image);
@@ -41,21 +51,20 @@ function shadeFolder(image: HTMLImageElement, color: FolderColor) {
   const key = colorKey(color);
   if (texture.color === key) return texture.pixels;
   const base = folderLightness(color.lit);
-  const saturation = color.sat / 100;
-  const palette = Array.from({ length: 511 }, (_, tone) => {
-    const source = tone / 510;
-    const delta = source - FACE_TONE;
-    const lightness = base + delta * (delta < 0 ? base / FACE_TONE : (1 - base) / (1 - FACE_TONE));
-    return hslChannels(color.hue, saturation, lightness);
-  });
+  const saturation = folderSaturation(color);
+  const palette = FOLDER_SHADING.map((shade) => hslChannels(color.hue, saturation, base + shade));
   const { pixels, tones } = texture;
-  for (let pixel = 0; pixel < tones.length; pixel++) {
-    const offset = pixel * 4;
-    if (pixels.data[offset + 3] === 0) continue;
-    const [r, g, b] = palette[tones[pixel]];
-    pixels.data[offset] = r;
-    pixels.data[offset + 1] = g;
-    pixels.data[offset + 2] = b;
+  for (let y = 0; y < pixels.height; y++) {
+    for (let x = 0; x < pixels.width; x++) {
+      const pixel = y * pixels.width + x;
+      const offset = pixel * 4;
+      if (pixels.data[offset + 3] === 0) continue;
+      const [r, g, b] = palette[tones[pixel]];
+      const dither = FOLDER_DITHER[(y % 4) * 4 + x % 4];
+      pixels.data[offset] = r + dither;
+      pixels.data[offset + 1] = g + dither;
+      pixels.data[offset + 2] = b + dither;
+    }
   }
   texture.color = key;
   return pixels;
