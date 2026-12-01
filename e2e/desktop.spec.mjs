@@ -54,7 +54,7 @@ async function startApp(root, extraEnv = {}, args = []) {
     const context = browser.contexts()[0];
     await expect.poll(() => context.pages().length).toBeGreaterThan(0);
     const page = context.pages()[0];
-    await page.getByRole("combobox", { name: /^(Language|语言)$/ }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /^(Settings|设置)$/ }).waitFor({ state: "visible" });
     return { page, close, launch };
   } catch (error) {
     await close();
@@ -81,12 +81,32 @@ async function chooseOption(control, name) {
   await control.page().getByRole("listbox").getByRole("option", { name, exact: true }).click();
 }
 
+async function openSettings(page) {
+  await page.getByRole("button", { name: /^(Settings|设置)$/ }).click();
+  return page.getByRole("dialog", { name: /^(Settings|设置)$/ });
+}
+
+async function closeSettings(settings) {
+  await settings.getByRole("button", { name: /^(Close|关闭)$/ }).click();
+  await expect(settings).toBeHidden();
+}
+
+async function setAppearance(page, label) {
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: label, exact: true }).click();
+  await closeSettings(settings);
+}
+
 async function setEnglish(page) {
-  await chooseOption(page.getByRole("combobox", { name: /^(Language|语言)$/ }), "English");
+  const settings = await openSettings(page);
+  await chooseOption(settings.getByRole("combobox", { name: /^(Language|语言)$/ }), "English");
+  await closeSettings(settings);
 }
 
 async function setChinese(page) {
-  await chooseOption(page.getByRole("combobox", { name: /^(Language|语言)$/ }), "简体中文");
+  const settings = await openSettings(page);
+  await chooseOption(settings.getByRole("combobox", { name: /^(Language|语言)$/ }), "简体中文");
+  await closeSettings(settings);
 }
 
 async function openStickerStudio(page) {
@@ -427,7 +447,6 @@ test("Windows picks up successive icons and repair restores missing folder custo
     await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
     const stage = page.getByRole("button", { name: "Stage design" });
     const apply = page.getByRole("button", { name: "Apply to Folder" });
-    const repair = page.getByRole("button", { name: "Repair Icons" });
     let previous;
     for (const color of ["Sky Blue", "Ruby Red", "Emerald"]) {
       await page.getByRole("button", { name: color, exact: true }).click();
@@ -461,6 +480,8 @@ test("Windows picks up successive icons and repair restores missing folder custo
     await runFile("attrib.exe", ["-r", "-s", target], { windowsHide: true });
     await runFile("attrib.exe", ["-h", "-s", ini], { windowsHide: true });
     expect((await shellIcon(target, previous)).matches).toBe(false);
+    const settings = await openSettings(page);
+    const repair = settings.getByRole("button", { name: "Repair Icons" });
     await repair.click();
     await expect(page.getByText("Windows recognized the saved folder icon.", { exact: true })).toBeVisible();
     expect(await shellIcon(target, previous)).toEqual({ location: previous.toLowerCase(), matches: true });
@@ -528,7 +549,8 @@ test("real desktop pixels show successive custom icons in folders with thumbnail
     await runFile("attrib.exe", ["-h", "-s", ini], { windowsHide: true });
     await writeFile(ini, `\uFEFF[.ShellClassInfo]\r\nIconResource=${repairIcon},0\r\n`, "utf16le");
     await dropTestFolder(page, target);
-    await page.getByRole("button", { name: "Repair Icons" }).click();
+    const settings = await openSettings(page);
+    await settings.getByRole("button", { name: "Repair Icons" }).click();
     await expect(page.getByText("Windows recognized the saved folder icon.", { exact: true })).toBeVisible();
     await expectPaint(target, "repaired", repairedColor);
   } finally {
@@ -551,7 +573,9 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     await app.close();
     app = await startApp(scratch);
     ({ page } = app);
-    await expect(page.getByRole("combobox", { name: "语言" })).toHaveText("简体中文");
+    const settings = await openSettings(page);
+    await expect(settings.getByRole("combobox", { name: "语言" })).toHaveText("简体中文");
+    await closeSettings(settings);
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (route) => route.abort());
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
@@ -616,8 +640,7 @@ test("offline Emoji search and category filters support Chinese and keep keyboar
     expect(audit.violations.map((item) => ({ id: item.id, nodes: item.nodes.map((node) => node.target) }))).toEqual([]);
 
     await page.setViewportSize({ width: 920, height: 640 });
-    const darkTheme = page.getByRole("button", { name: "切换到深色主题" });
-    if (await darkTheme.isVisible()) await darkTheme.click();
+    await setAppearance(page, "深色");
     await expect(page.locator("html")).toHaveClass(/dark/);
     await page.screenshot({ path: info.outputPath("studio-zh-dark.png"), animations: "disabled" });
 
@@ -744,7 +767,7 @@ test("folder colors render continuously and custom swatches survive restarts", a
     await expect(lightness).toBeInViewport({ ratio: 0.95 });
     await page.screenshot({ path: info.outputPath("base-colors-min-width-light.png"), animations: "disabled" });
     await page.setViewportSize({ width: 1060, height: 680 });
-    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await setAppearance(page, "Dark");
     await setChinese(page);
     await page.getByRole("button", { name: /^选择自定义色 / }).first().hover();
     await expect(page.getByRole("button", { name: /^删除自定义色 / }).first()).toHaveCSS("opacity", "1");
@@ -783,8 +806,7 @@ test("extreme folder colors retain a smooth gradient across the whole front face
     const { page } = app;
     await setChinese(page);
     await page.getByRole("button", { name: "图标设计", exact: true }).click();
-    const darkTheme = page.getByRole("button", { name: "切换到深色主题" });
-    if (await darkTheme.isVisible()) await darkTheme.click();
+    await setAppearance(page, "深色");
     await page.setViewportSize({ width: 1160, height: 650 });
     await expect(page.getByRole("button", { name: "暂存设计" })).toBeEnabled();
 
@@ -851,14 +873,19 @@ test("extreme folder colors retain a smooth gradient across the whole front face
 });
 
 test("shared menus keep selection, dismiss outside and respect reduced motion", async ({ scratch }, info) => {
-  const fixture = path.join(scratch, "Cover.bmp");
-  await writeFile(fixture, solidVisualFixture(0x05ae81, false));
   const collections = [{ id: "test", title: "Sample collection" }];
   await cachePage(scratch, "catalog", 0, 100, "", 1, [catalogEntry("home", "Source folder", "test")]);
   await writeFile(path.join(scratch, "data", "cache", "collections_cache.json"), JSON.stringify({ total: 1, collections }));
   const app = await startApp(scratch);
   try {
     const { page } = app;
+    await page.evaluate(() => {
+      const updater = window.__TAURI_INTERNALS__.convertFileSrc("plugin:updater|check", "ipc");
+      const original = window.fetch;
+      window.fetch = (input, options) => input === updater
+        ? Promise.resolve(Response.json(null, { headers: { "Tauri-Response": "ok" } }))
+        : original(input, options);
+    });
     await setEnglish(page);
     await page.setViewportSize({ width: 960, height: 650 });
     const collection = page.getByRole("combobox", { name: "Icon collection" });
@@ -877,28 +904,130 @@ test("shared menus keep selection, dismiss outside and respect reduced motion", 
     await expect(catalogMenu).toHaveCount(0);
     await expect(search).toBeFocused();
 
-    await page.evaluate((chosenPath) => {
+    await page.setViewportSize({ width: MIN_WINDOW_WIDTH, height: 500 });
+    const settings = await openSettings(page);
+    await expect(settings.getByText(/^v\d+\.\d+\.\d+$/)).toBeVisible();
+    await expect(settings.getByRole("button", { name: "Repair Icons" })).toBeInViewport({ ratio: 0.95 });
+    await expect(settings.getByRole("button", { name: "Check for updates" })).toBeVisible();
+    await settings.getByRole("button", { name: "Check for updates" }).click();
+    await expect(settings.getByText("FolderPainter is up to date.")).toBeVisible();
+    await expect(settings.getByRole("checkbox", { name: "Show in folder context menu" })).toBeVisible();
+    await settings.getByRole("button", { name: "Follow system", exact: true }).click();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    const language = settings.getByRole("combobox", { name: "Language" });
+    await language.press("ArrowDown");
+    const languageMenu = settings.getByRole("listbox", { name: "Language" });
+    await expect(languageMenu).toHaveCSS("transition-duration", "0s");
+    await language.press("End");
+    await language.press("Enter");
+    await expect(settings.getByRole("combobox", { name: "语言" })).toHaveText("简体中文");
+    await expect(settings.getByRole("listbox")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("settings-zh-dark.png"), animations: "disabled" });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+    await page.screenshot({ path: info.outputPath("settings-zh-light.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    await expect(page.getByRole("button", { name: "设置", exact: true })).toBeFocused();
+  } finally {
+    await app.close();
+  }
+});
+
+test("cover modes preserve the folder contour and texture without clipping highlights", async ({ scratch }, info) => {
+  const white = path.join(scratch, "White.bmp");
+  const striped = path.join(scratch, "Cover.bmp");
+  const pattern = solidVisualFixture(0, false);
+  for (let y = 0; y < 48; y++) {
+    for (let x = 0; x < 48; x++) {
+      const pixel = 54 + (y * 48 + x) * 4;
+      pattern[pixel] = 180 + x;
+      pattern[pixel + 1] = 70 + y * 3;
+      pattern[pixel + 2] = 225 - x * 3;
+    }
+  }
+  await Promise.all([writeFile(white, solidVisualFixture(0xffffff, false)), writeFile(striped, pattern)]);
+  const app = await startApp(scratch);
+  try {
+    const { page } = app;
+    await page.evaluate((paths) => {
       const dialog = window.__TAURI_INTERNALS__.convertFileSrc("plugin:dialog|open", "ipc");
-      const fetchOriginal = window.fetch;
+      const original = window.fetch;
       window.fetch = (input, options) => input === dialog
-        ? Promise.resolve(Response.json(chosenPath, { headers: { "Tauri-Response": "ok" } }))
-        : fetchOriginal(input, options);
-    }, fixture);
+        ? Promise.resolve(Response.json(paths.shift(), { headers: { "Tauri-Response": "ok" } }))
+        : original(input, options);
+    }, [white, striped]);
+    await setEnglish(page);
+    await setAppearance(page, "Dark");
+    await page.setViewportSize({ width: 1100, height: 700 });
     await page.getByRole("button", { name: "Icon Designer", exact: true }).click();
     await page.getByRole("button", { name: "Cover image", exact: true }).click();
-    await page.getByRole("button", { name: "Choose image", exact: true }).click();
-    const fit = page.getByRole("combobox", { name: "Image fit" });
-    await expect(fit).toHaveText("Fill folder front");
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await fit.press("ArrowDown");
-    const fitMenu = page.getByRole("listbox", { name: "Image fit" });
-    await expect(fitMenu).toHaveCSS("transition-duration", "0s");
-    await page.screenshot({ path: info.outputPath("cover-fit-menu.png"), animations: "disabled" });
-    await fit.press("End");
-    await fit.press("Enter");
-    await expect(fit).toHaveText("Fit whole image");
-    await expect(fit).toBeFocused();
-    await expect(fitMenu).toHaveCount(0);
+    const stage = page.getByRole("button", { name: "Stage design" });
+    await expect(stage).toBeEnabled();
+    const base = await canvasPng(page);
+    const compare = () => page.getByRole("img", { name: "Design preview" }).evaluate(async (canvas, base) => {
+      const original = new Image();
+      original.src = base;
+      await original.decode();
+      const reference = document.createElement("canvas");
+      reference.width = reference.height = canvas.width;
+      const context = reference.getContext("2d");
+      context.drawImage(original, 0, 0);
+      const former = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const next = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      const read = (data, x, y) => [...data.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3)];
+      return {
+        sameSilhouette: next.every((value, index) => index % 4 !== 3 || former[index] === value),
+        sameOpaquePixels: next.every((value, index) => next[index - index % 4 + 3] !== 255 || former[index] === value),
+        originalTab: read(former, 50, 50),
+        tab: read(next, 50, 50),
+        belowTab: read(next, 50, 80),
+        shoulder: read(next, 165, 64),
+        lowerLeft: read(next, 23, 202),
+        lowerRight: read(next, 232, 201),
+        bottom: read(next, 180, 202),
+        brightest: Math.max(...Array.from({ length: 110 }, (_, y) => read(next, 180, y + 65)[0])),
+      };
+    }, base);
+    await page.getByRole("button", { name: "Choose image" }).click();
+    await expect.poll(() => canvasPng(page)).not.toBe(base);
+    const fill = page.getByRole("group", { name: "Fill area" });
+    await expect(fill.getByRole("button", { name: "Front", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const front = await compare();
+    expect(front.sameSilhouette).toBe(true);
+    expect(front.tab).toEqual(front.originalTab);
+    for (const sample of [front.belowTab, front.shoulder, front.lowerLeft, front.lowerRight, front.bottom]) {
+      expect(new Set(sample).size).toBe(1);
+    }
+    expect(front.brightest).toBeLessThan(250);
+    expect(front.shoulder[0] - front.bottom[0]).toBeGreaterThan(8);
+    await page.screenshot({ path: info.outputPath("cover-front.png"), animations: "disabled" });
+
+    await fill.getByRole("button", { name: "Whole folder" }).click();
+    const whole = await compare();
+    expect(whole.sameSilhouette).toBe(true);
+    expect(new Set(whole.tab).size).toBe(1);
+    expect(whole.tab).not.toEqual(front.tab);
+    const opacity = page.getByRole("slider", { name: "Opacity", exact: true });
+    await opacity.press("Home");
+    await expect(opacity).toHaveValue("0");
+    await expect.poll(async () => (await compare()).sameOpaquePixels).toBe(true);
+    await opacity.press("End");
+
+    await page.getByRole("button", { name: "Replace image" }).click();
+    await expect.poll(async () => new Set((await compare()).tab).size).toBeGreaterThan(1);
+    const align = page.getByRole("group", { name: "Cover alignment" });
+    const top = align.getByRole("button", { name: "Align top", exact: true });
+    await top.click();
+    const topPreview = await canvasPng(page);
+    await align.getByRole("button", { name: "Align bottom", exact: true }).click();
+    expect(await canvasPng(page)).not.toBe(topPreview);
+    await expect(page.getByRole("spinbutton")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("cover-whole.png"), animations: "disabled" });
+    const preview = await canvasPng(page);
+    await stage.click();
+    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", preview);
   } finally {
     await app.close();
   }
@@ -986,8 +1115,7 @@ test("sticker results fill the panel and scroll independently at narrow and wide
       const wideLibrary = await library.boundingBox();
       const wideSearch = await sfSearch.boundingBox();
       expect(Math.abs(wideLibrary.y + wideLibrary.height / 2 - wideSearch.y - wideSearch.height / 2)).toBeLessThan(2);
-      const darkTheme = page.getByRole("button", { name: "Switch to dark theme" });
-      if (await darkTheme.isVisible()) await darkTheme.click();
+      await setAppearance(page, "Dark");
       const symbol = sfResults.getByRole("button").first();
       await expect(symbol).toBeEnabled();
       await expect(symbol.locator("svg")).toHaveCSS("width", "32px");
@@ -1315,8 +1443,7 @@ test("optical alignment preserves the visible margins when the sticker changes",
     const { page } = app;
     await setEnglish(page);
     await page.setViewportSize({ width: 1240, height: 725 });
-    const dark = page.getByRole("button", { name: "Switch to dark theme" });
-    if (await dark.isVisible()) await dark.click();
+    await setAppearance(page, "Dark");
     await openStickerStudio(page);
     const stage = page.getByRole("button", { name: "Stage design" });
     await expect(stage).toBeEnabled();

@@ -6,8 +6,8 @@ import { Check, ImagePlus, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-r
 import { BADGES } from "../lib/designerAssets";
 import { DEFAULT_FOLDER_COLORS, colorKey, folderColorHex, type FolderColor } from "../lib/folderColors";
 import defaultFolder from "../assets/windows_default_folder.png";
-import { CANVAS_SIZE, FLAP, fittedBox, loadBitmap, measureSticker, paintDesign, stickerAlignmentOffset,
-  type Alignment, type Box, type TextStyle } from "../lib/designerCanvas";
+import { CANVAS_SIZE, COVER_FRAMES, FLAP, coverPosition, fittedBox, loadBitmap, measureSticker, paintDesign, stickerAlignmentOffset,
+  type Box, type CoverFill, type LayerAlignment, type TextStyle } from "../lib/designerCanvas";
 import { getIconPreviewDataUrl, listSystemFonts, loadStickerImage, saveDesignedIcon, selectImageDialog } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolWeights, type SfSymbolSelection, type SfSymbolWeightPaths } from "../lib/sfSymbols";
@@ -18,12 +18,12 @@ import { StickerTextEditor } from "./StickerTextEditor";
 import { SelectMenu } from "./SelectMenu";
 
 const BUTTON = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800";
-const FIELD = "w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2.5 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:bg-zinc-900";
 const PANEL_FRAME = "rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900/40";
 const PANEL = "space-y-3 " + PANEL_FRAME;
 const INITIAL_COVER = { x: 0, y: 0, scale: 1 };
 const INITIAL_STICKER = { x: 0, y: 10, scale: 0.38 };
-const INITIAL_ALIGNMENT: { x: Alignment | null; y: Alignment | null } = { x: 1, y: null };
+const INITIAL_ALIGNMENT: LayerAlignment = { x: 1, y: null };
+const CENTERED: LayerAlignment = { x: 1, y: 1 };
 const DEFAULT_TEXT_STYLE = { font: "", bold: false, italic: false };
 const EMOJI_STYLE = { font: "Segoe UI Emoji", color: "#242424", bold: false, italic: false };
 const BADGE_WEIGHTS = ["Thin", "Regular", "Thick"] as const;
@@ -74,23 +74,6 @@ function TransformHandles({
   );
 }
 
-function LayerPositionFields({ value, onChange }: {
-  value: LayerTransform;
-  onChange: (value: LayerTransform) => void;
-}) {
-  const { t } = useLanguage();
-  return (
-    <div className="grid grid-cols-2 gap-2">
-      {(["x", "y"] as const).map((axis) => (
-        <label key={axis} className="min-w-0 text-xs font-medium">{t(axis === "x" ? "Position X" : "Position Y")}
-          <input type="number" min="-224" max="224" className={FIELD + " mt-1"} value={value[axis]}
-            onChange={(event) => onChange({ ...value, [axis]: Math.max(-224, Math.min(224, Number(event.target.value))) })} />
-        </label>
-      ))}
-    </div>
-  );
-}
-
 let systemFonts: Promise<string[]> | undefined;
 function loadSystemFonts() {
   systemFonts ??= listSystemFonts().catch((error) => {
@@ -112,8 +95,10 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
   const [stickerBrowserOpened, setStickerBrowserOpened] = useState(false);
   const [color, setColor] = useState<FolderColor>(DEFAULT_FOLDER_COLORS[0]);
   const [coverUrl, setCoverUrl] = useState<string>();
-  const [coverFit, setCoverFit] = useState<"cover" | "contain">("cover");
+  const [coverFill, setCoverFill] = useState<CoverFill>("front");
   const [coverTransform, setCoverTransform] = useState(INITIAL_COVER);
+  const [coverAlignment, setCoverAlignment] = useState(CENTERED);
+  const [coverOpacity, setCoverOpacity] = useState(1);
   const [sticker, setSticker] = useState<Sticker>(null);
   const [stickerTransform, setStickerTransform] = useState(INITIAL_STICKER);
   const [stickerAlignment, setStickerAlignment] = useState(INITIAL_ALIGNMENT);
@@ -177,9 +162,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     width: Math.max(16, optics.bounds.width),
     height: Math.max(16, optics.bounds.height),
   } : stickerBox;
-  const coverBox = useMemo(() => cover?.image && fittedBox(cover.image, {
-    ...FLAP, x: FLAP.x + coverTransform.x, y: FLAP.y + coverTransform.y,
-  }, coverFit, coverTransform.scale), [cover, coverFit, coverTransform]);
+  const coverFrame = COVER_FRAMES[coverFill];
+  const fittedCover = useMemo(() => cover?.image && fittedBox(cover.image, coverFrame, "cover", coverTransform.scale),
+    [cover, coverFrame, coverTransform.scale]);
+  const coverX = fittedCover ? coverPosition(coverFrame.width, fittedCover.width, coverTransform.x, coverAlignment.x) : 0;
+  const coverY = fittedCover ? coverPosition(coverFrame.height, fittedCover.height, coverTransform.y, coverAlignment.y) : 0;
+  const coverBox = useMemo(() => fittedCover && ({ ...fittedCover, x: fittedCover.x + coverX, y: fittedCover.y + coverY }),
+    [fittedCover, coverX, coverY]);
   const imageFailed = Boolean((base && !base.image) || (cover && !cover.image) || (stickerImage && !stickerImage.image));
   const canStage = Boolean(base?.image && (!coverUrl || cover?.image) && (!(stickerUrl || badgeId) || stickerImage?.image));
   useEffect(() => {
@@ -210,13 +199,13 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     paintDesign(context, {
       base: base?.image,
       color,
-      cover: cover?.image && coverBox ? { image: cover.image, box: coverBox } : undefined,
+      cover: cover?.image && coverBox ? { image: cover.image, box: coverBox, fill: coverFill, opacity: coverOpacity } : undefined,
       sticker: activeText ? { kind: "text", value: activeText,
         style: activeEmoji ? EMOJI_STYLE : { ...textStyle, color: stickerHex } }
         : bitmap ? { kind: "image", image: bitmap, tint: badgeId ? stickerHex : undefined } : undefined,
       stickerBox, opacity, direction,
     });
-  }, [base, color, cover, coverBox, activeText, activeEmoji, textStyle, bitmap, stickerBox, opacity, direction, badgeId, stickerHex]);
+  }, [base, color, cover, coverBox, coverFill, coverOpacity, activeText, activeEmoji, textStyle, bitmap, stickerBox, opacity, direction, badgeId, stickerHex]);
 
   useEffect(() => () => { request.current++; stageRequest.current++; }, []);
 
@@ -284,6 +273,8 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
       if (layer === "cover") {
         setCoverUrl(url);
         setCoverTransform(INITIAL_COVER);
+        setCoverAlignment(CENTERED);
+        setCoverOpacity(1);
       } else {
         setOnlineUrl(null);
         setSticker({ kind: "image", url });
@@ -316,11 +307,11 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    if (layer === "sticker") canvasFrame.current?.focus({ preventScroll: true });
+    canvasFrame.current?.focus({ preventScroll: true });
     drag.current = {
       layer, grip, startX: event.clientX, startY: event.clientY,
       factor: CANVAS_SIZE / (canvas.current?.getBoundingClientRect().width || CANVAS_SIZE),
-      initial: layer === "cover" ? coverTransform : { ...stickerTransform, x: stickerX, y: stickerY },
+      initial: layer === "cover" ? { ...coverTransform, x: coverX, y: coverY } : { ...stickerTransform, x: stickerX, y: stickerY },
     };
   };
 
@@ -339,14 +330,16 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
         change({ ...initial, x: Math.max(-224, Math.min(224, initial.x + moveX)),
           y: Math.max(-180, Math.min(180, initial.y + moveY)) });
         setStickerAlignment((current) => ({ x: moveX ? null : current.x, y: moveY ? null : current.y }));
-      } else {
-        change({ ...initial, x: Math.round(Math.max(-224, Math.min(224, initial.x + dx))),
-          y: Math.round(Math.max(-180, Math.min(180, initial.y + dy))) });
+      } else if (fittedCover) {
+        const x = coverPosition(coverFrame.width, fittedCover.width, initial.x + dx, null);
+        const y = coverPosition(coverFrame.height, fittedCover.height, initial.y + dy, null);
+        change({ ...initial, x, y });
+        setCoverAlignment((current) => ({ x: x === initial.x ? current.x : null, y: y === initial.y ? current.y : null }));
       }
     } else {
       const delta = ((grip.endsWith("e") ? dx : -dx) + (grip.startsWith("s") ? dy : -dy)) / 2;
       const scale = initial.scale * (1 + delta / 80);
-      change({ ...initial, scale: Math.max(0.15, Math.min(layer === "cover" ? 5 : 0.95, scale)) });
+      change({ ...initial, scale: layer === "cover" ? Math.max(1, Math.min(5, scale)) : Math.max(0.15, Math.min(0.95, scale)) });
     }
   };
 
@@ -367,12 +360,21 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     else if (text.trim()) edit();
   };
 
-  const nudgeSticker = (event: KeyboardEvent<HTMLElement>) => {
+  const nudgeLayer = (event: KeyboardEvent<HTMLElement>) => {
     const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (!hasSticker || !delta) return;
+    if (!delta || (tab === "cover" ? !fittedCover : !hasSticker)) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 1;
     const [dx, dy] = delta;
+    if (tab === "cover" && fittedCover) {
+      const x = coverPosition(coverFrame.width, fittedCover.width, coverX + dx * step, null);
+      const y = coverPosition(coverFrame.height, fittedCover.height, coverY + dy * step, null);
+      if (x === coverX && y === coverY) return;
+      setCoverTransform({ ...coverTransform, x, y });
+      setCoverAlignment((current) => ({ x: x === coverX ? current.x : null, y: y === coverY ? current.y : null }));
+      edit();
+      return;
+    }
     setStickerTransform({ ...stickerTransform,
       x: Math.max(-224, Math.min(224, stickerX + dx * step)),
       y: Math.max(-180, Math.min(180, stickerY + dy * step)),
@@ -380,6 +382,8 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     setStickerAlignment((current) => ({ x: dx ? null : current.x, y: dy ? null : current.y }));
     edit();
   };
+  const canMoveCover = tab === "cover" && Boolean(coverBox);
+  const canMoveSticker = tab === "sticker" && hasSticker;
 
   return (
     <div className="@container flex h-full min-h-0 flex-col gap-3">
@@ -426,9 +430,9 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             <h2 id="design-preview-title" className="text-sm font-semibold">{t("Icon canvas")}</h2>
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400">256 × 256</span>
           </div>
-          <div ref={canvasFrame} tabIndex={hasSticker && tab === "sticker" ? 0 : undefined}
-            aria-label={hasSticker && tab === "sticker" ? t("Move sticker with arrow keys") : undefined}
-            role={hasSticker && tab === "sticker" ? "group" : undefined} onKeyDown={nudgeSticker}
+          <div ref={canvasFrame} tabIndex={canMoveCover || canMoveSticker ? 0 : undefined}
+            aria-label={canMoveCover ? t("Move cover with arrow keys") : canMoveSticker ? t("Move sticker with arrow keys") : undefined}
+            role={canMoveCover || canMoveSticker ? "group" : undefined} onKeyDown={nudgeLayer}
             className={"relative mx-auto aspect-square w-full shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 " +
               (tab === "sticker" && hasSticker ? "max-w-[clamp(6rem,calc(100dvh-22rem),16rem)]" : "max-w-64")}>
             <canvas ref={canvas} width={CANVAS_SIZE} height={CANVAS_SIZE} role="img" aria-label={t("Design preview")}
@@ -460,7 +464,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
                       value: weight, label: t(weight === "Thick" && sfSymbol ? "Bold" : weight),
                     }))} />
                 )}
-                <StickerAlignment alignment={stickerAlignment} onNudge={nudgeSticker}
+                <StickerAlignment alignment={stickerAlignment} onNudge={nudgeLayer}
                   onAlign={(axis, next) => { setStickerAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
                 <button type="button" aria-label={t("Remove sticker")} title={t("Remove sticker")}
                   onClick={clearSticker} className={BUTTON + " ml-auto size-8 shrink-0 px-0"}>
@@ -487,29 +491,38 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
             }} />
           )}
           {tab === "cover" && (
-            <section className={PANEL}>
+            <section className={PANEL} aria-label={t("Cover image")}>
               <h2 className="text-sm font-semibold">{t("Cover image")}</h2>
-              <p className="text-xs text-zinc-600 dark:text-zinc-400">{t("The image is clipped to the front of the folder.")}</p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={BUTTON} disabled={importing} onClick={() => importImage("cover")}><ImagePlus className="size-3.5" aria-hidden />{t(coverUrl ? "Replace image" : "Choose image")}</button>
                 {coverUrl && <button type="button" className={BUTTON} onClick={() => { setCoverUrl(undefined); setCoverTransform(INITIAL_COVER); edit(); }}><Trash2 className="size-3.5" aria-hidden />{t("Remove cover")}</button>}
               </div>
               {coverUrl && <>
-                <div className="space-y-1 text-xs font-medium">
-                  <div>{t("Image fit")}</div>
-                  <SelectMenu label={t("Image fit")} value={coverFit} className="min-h-8 w-full"
-                    onChange={(fit) => { setCoverFit(fit); setCoverTransform(INITIAL_COVER); edit(); }}
-                    options={[{ value: "cover", label: t("Fill folder front") },
-                      { value: "contain", label: t("Fit whole image") }]} />
+                <div className="space-y-1.5 text-xs font-medium">
+                  <div>{t("Fill area")}</div>
+                  <div role="group" aria-label={t("Fill area")} className="inline-grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                    {([["front", "Front"], ["whole", "Whole folder"]] as const).map(([fill, label]) => (
+                      <button key={fill} type="button" aria-pressed={coverFill === fill}
+                        className="min-h-8 rounded-md px-3 text-zinc-600 hover:text-zinc-900 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm dark:text-zinc-400 dark:hover:text-white dark:aria-pressed:bg-zinc-800 dark:aria-pressed:text-blue-300"
+                        onClick={() => { if (coverFill !== fill) { setCoverFill(fill); edit(); } }}>{t(label)}</button>
+                    ))}
+                  </div>
                 </div>
                 <label className="block text-xs font-medium">{t("Image size")} <span aria-hidden>{Math.round(coverTransform.scale * 100)}%</span>
-                  <input type="range" aria-label={t("Image size")} min="15" max="500" value={Math.round(coverTransform.scale * 100)} className="block w-full accent-blue-600"
+                  <input type="range" aria-label={t("Image size")} min="100" max="500" value={Math.round(coverTransform.scale * 100)} className="block w-full accent-blue-600"
                     onChange={(event) => { setCoverTransform({ ...coverTransform, scale: Number(event.target.value) / 100 }); edit(); }} />
                 </label>
-                <LayerPositionFields value={coverTransform} onChange={(value) => { setCoverTransform(value); edit(); }} />
-                <button type="button" className={BUTTON} onClick={() => { setCoverTransform(INITIAL_COVER); edit(); }}>
-                  <RotateCcw className="size-3.5" aria-hidden />{t("Reset image position")}
-                </button>
+                <label className="block text-xs font-medium">{t("Opacity")} <span aria-hidden>{Math.round(coverOpacity * 100)}%</span>
+                  <input type="range" aria-label={t("Opacity")} min="0" max="100" value={Math.round(coverOpacity * 100)} className="block w-full accent-blue-600"
+                    onChange={(event) => { setCoverOpacity(Number(event.target.value) / 100); edit(); }} />
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StickerAlignment label="Cover alignment" alignment={coverAlignment} onNudge={nudgeLayer}
+                    onAlign={(axis, next) => { setCoverAlignment((current) => ({ ...current, [axis]: next })); edit(); }} />
+                  <button type="button" className={BUTTON} onClick={() => { setCoverTransform(INITIAL_COVER); setCoverAlignment(CENTERED); edit(); }}>
+                    <RotateCcw className="size-3.5" aria-hidden />{t("Reset image position")}
+                  </button>
+                </div>
               </>}
             </section>
           )}

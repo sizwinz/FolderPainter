@@ -8,6 +8,7 @@ pub mod nsis_assets;
 pub mod icon_repair;
 pub mod icon_designer;
 pub mod system_fonts;
+pub mod folder_menu;
 
 fn data_dir() -> Option<std::path::PathBuf> {
     #[cfg(debug_assertions)]

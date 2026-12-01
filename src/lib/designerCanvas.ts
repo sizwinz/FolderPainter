@@ -14,6 +14,12 @@ const FLAP_TOP = [
 export type Box = { x: number; y: number; width: number; height: number };
 export type TextStyle = { font: string; color: string; bold: boolean; italic: boolean };
 export type Alignment = 0 | 1 | 2;
+export type LayerAlignment = { x: Alignment | null; y: Alignment | null };
+export type CoverFill = "front" | "whole";
+export const COVER_FRAMES: Record<CoverFill, Box> = {
+  front: FLAP,
+  whole: { x: 16, y: 34, width: 224, height: 176 },
+};
 export type Sticker =
   | { kind: "text"; value: string; style: TextStyle }
   | { kind: "image"; image: HTMLImageElement; tint?: string };
@@ -21,11 +27,13 @@ type StickerOptics = { bounds: Box; centerX: number; centerY: number };
 
 const tintedBadges = new WeakMap<HTMLImageElement, { color: string; bitmap: HTMLCanvasElement }>();
 
-const folderTextures = new WeakMap<HTMLImageElement, {
+type FolderTexture = {
   pixels: ImageData;
   tones: Uint16Array;
+  front: Uint8Array;
   color: string;
-}>();
+};
+const folderTextures = new WeakMap<HTMLImageElement, FolderTexture>();
 // The original front face is centered near .73. Keep the same slope on both sides
 // of that tone and ease only the deepest shadows and the brightest highlights.
 const FOLDER_SHADING = Array.from({ length: 511 }, (_, tone) =>
@@ -38,6 +46,35 @@ const FOLDER_DITHER = [
   3, 11, 1, 9,
   15, 7, 13, 5,
 ].map((rank) => (rank + 0.5) / 16 - 0.5);
+
+function frontFaceMask({ data, width, height }: ImageData) {
+  const mask = new Uint8Array(width * height);
+  // The source artwork's raised lip separates the golden tab from the lighter
+  // front. Recover its subpixel coverage from the blue channel along the lip.
+  const blue = (x: number, y: number) => data[(y * width + x) * 4 + 2];
+  for (let x = FLAP.x; x < FLAP.x + FLAP.width; x++) {
+    const estimate = Math.round(flapTopAt(x + 0.5));
+    let edge = estimate;
+    let strongestRise = 0;
+    for (let y = estimate - 7; y <= estimate + 7; y++) {
+      const offset = (y * width + x) * 4;
+      if (data[offset + 3] < 32 || data[offset + 3 - width * 4] < 32) continue;
+      const rise = blue(x, y) - blue(x, y - 1);
+      if (rise > strongestRise) {
+        edge = y;
+        strongestRise = rise;
+      }
+    }
+    const tab = Math.min(blue(x, edge - 2), blue(x, edge - 1));
+    const face = Math.max(blue(x, edge), blue(x, edge + 1), blue(x, edge + 2));
+    for (let y = edge - 1; y < height; y++) {
+      mask[y * width + x] = y > edge + 1 || face <= tab
+        ? 255
+        : Math.round(255 * Math.max(0, Math.min(1, (blue(x, y) - tab) / (face - tab))));
+    }
+  }
+  return mask;
+}
 
 function shadeFolder(image: HTMLImageElement, color: FolderColor) {
   let texture = folderTextures.get(image);
@@ -54,12 +91,12 @@ function shadeFolder(image: HTMLImageElement, color: FolderColor) {
       const [r, g, b] = [pixels.data[offset], pixels.data[offset + 1], pixels.data[offset + 2]];
       tones[pixel] = Math.min(r, g, b) + Math.max(r, g, b);
     }
-    texture = { pixels, tones, color: "" };
+    texture = { pixels, tones, front: frontFaceMask(pixels), color: "" };
     folderTextures.set(image, texture);
   }
 
   const key = colorKey(color);
-  if (texture.color === key) return texture.pixels;
+  if (texture.color === key) return texture;
   const palette = FOLDER_SHADING.map(createFolderColorSampler(color));
   const { pixels, tones } = texture;
   for (let y = 0; y < pixels.height; y++) {
@@ -75,7 +112,7 @@ function shadeFolder(image: HTMLImageElement, color: FolderColor) {
     }
   }
   texture.color = key;
-  return pixels;
+  return texture;
 }
 
 export function loadBitmap(url: string): Promise<HTMLImageElement> {
@@ -100,6 +137,11 @@ export function fittedBox(
     width,
     height,
   };
+}
+
+export function coverPosition(span: number, imageSpan: number, offset: number, alignment: Alignment | null) {
+  const limit = Math.max(0, (imageSpan - span) / 2);
+  return alignment === null ? Math.max(-limit, Math.min(limit, offset)) : (1 - alignment) * limit;
 }
 
 function drawImage(context: CanvasRenderingContext2D, image: CanvasImageSource, box: Box) {
@@ -236,12 +278,49 @@ export function stickerAlignmentOffset(
   return size / 2 - center;
 }
 
+type CoverLayer = { image: HTMLImageElement; box: Box; fill: CoverFill; opacity: number };
+const COVER_LIGHTING = Array.from({ length: 511 }, (_, tone) => {
+  const light = Math.max(0, Math.min(1, (tone / 510 - 0.5) / 0.38));
+  const black = 2 + 15 * light;
+  const white = 207 + 40 * light;
+  return { gain: (white - black) / 255, black };
+});
+let coverContext: CanvasRenderingContext2D | null | undefined;
+
+function compositeCover(texture: FolderTexture, cover: CoverLayer) {
+  if (!cover.opacity) return texture.pixels;
+  if (coverContext === undefined) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = CANVAS_SIZE;
+    coverContext = canvas.getContext("2d", { willReadFrequently: true });
+  }
+  if (!coverContext) return texture.pixels;
+  coverContext.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  drawImage(coverContext, cover.image, cover.box);
+  const result = coverContext.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  const output = result.data;
+  const base = texture.pixels.data;
+  for (let pixel = 0; pixel < texture.tones.length; pixel++) {
+    const offset = pixel * 4;
+    const alpha = base[offset + 3];
+    const mask = cover.fill === "front" ? texture.front[pixel] : 255;
+    const amount = alpha ? (output[offset + 3] / 255) * (mask / 255) * cover.opacity : 0;
+    const { gain, black } = COVER_LIGHTING[texture.tones[pixel]];
+    for (let channel = offset; channel < offset + 3; channel++) {
+      const lit = output[channel] * gain + black;
+      output[channel] = base[channel] + (lit - base[channel]) * amount;
+    }
+    output[offset + 3] = alpha;
+  }
+  return result;
+}
+
 export function paintDesign(
   context: CanvasRenderingContext2D,
   layers: {
     base?: HTMLImageElement;
     color: FolderColor;
-    cover?: { image: HTMLImageElement; box: Box };
+    cover?: CoverLayer;
     sticker?: Sticker;
     stickerBox: Box;
     opacity: number;
@@ -250,17 +329,9 @@ export function paintDesign(
 ) {
   context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
   if (layers.base) {
-    const pixels = shadeFolder(layers.base, layers.color);
-    if (pixels) context.putImageData(pixels, 0, 0);
+    const texture = shadeFolder(layers.base, layers.color);
+    if (texture) context.putImageData(layers.cover ? compositeCover(texture, layers.cover) : texture.pixels, 0, 0);
     else context.drawImage(layers.base, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  }
-  if (layers.cover) {
-    context.save();
-    context.beginPath();
-    context.roundRect(FLAP.x, FLAP.y, FLAP.width, FLAP.height, FLAP.radius);
-    context.clip();
-    drawImage(context, layers.cover.image, layers.cover.box);
-    context.restore();
   }
   if (layers.sticker) {
     context.save();

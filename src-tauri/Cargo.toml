@@ -51,3 +51,4 @@ tauri-plugin-updater = "2"
 
 [target."cfg(windows)".dependencies]
 tauri-plugin-single-instance = "2.5.5"
+winreg = "0.56"

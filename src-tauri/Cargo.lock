@@ -1070,6 +1070,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "windows 0.60.0",
+ "winreg",
 ]
 
 [[package]]

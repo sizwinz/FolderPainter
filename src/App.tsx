@@ -7,8 +7,6 @@ import {
   RotateCcw,
   Undo,
   Redo,
-  Sun,
-  Moon,
   Loader2,
   X,
   AlertCircle,
@@ -16,9 +14,7 @@ import {
   Info,
   Sparkles,
   Image,
-  ArrowDownCircle,
-  Download,
-  Wrench,
+  Settings,
   History,
   Wand2,
 } from "lucide-react";
@@ -28,17 +24,17 @@ import { WindowsFolderIcon } from "./components/WindowsFolderIcon";
 import { CachedIconImage } from "./components/CachedIconImage";
 import { CustomIconTab } from "./components/CustomIconTab";
 import { IconDesignerTab } from "./components/IconDesignerTab";
-import { SelectMenu } from "./components/SelectMenu";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { useTheme } from "./hooks/useTheme";
-import { useFolderIcon } from "./hooks/useFolderIcon";
+import { useFolderIcon, type StatusMessage } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
 import { repairIconCache, selectFolderDialog, takeFolderLaunch } from "./lib/invoke";
 import { useLanguage } from "./lib/i18n";
 import type { MainTabType } from "./lib/types";
 
 export default function App() {
-  const { language, setLanguage, t } = useLanguage();
-  const { theme, toggleTheme } = useTheme();
+  const { language, t } = useLanguage();
+  const { preference, setPreference } = useTheme();
   const updater = useUpdater();
   const [currentTab, setCurrentTab] = useState<MainTabType>("library");
   const [isDragOver, setIsDragOver] = useState(false);
@@ -46,6 +42,9 @@ export default function App() {
   const onFolderDrop = useRef<(paths: string[]) => void>(null);
   const selectLaunchFolder = useRef<(path: string) => void>(null);
   const [isRepairing, setIsRepairing] = useState(false);
+  const [repairStatus, setRepairStatus] = useState<StatusMessage | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const [isStagingDesign, setIsStagingDesign] = useState(false);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
@@ -92,9 +91,10 @@ export default function App() {
 
   const handleRepairIcons = async () => {
     setIsRepairing(true);
+    setRepairStatus(null);
     try {
       const result = await repairIconCache(selectedFolder ?? undefined);
-      showStatus({
+      setRepairStatus({
         text: {
           refresh_requested: "Windows was notified to refresh folder icons.",
           folder_verified: "Windows recognized the saved folder icon.",
@@ -104,7 +104,7 @@ export default function App() {
       });
     } catch (err: unknown) {
       console.error(err);
-      showStatus({
+      setRepairStatus({
         text: "Could not repair the folder icon.",
         detail: String(err),
         type: "error",
@@ -235,10 +235,6 @@ export default function App() {
                 FolderPainter
               </h1>
             </div>
-            <SelectMenu label={t("Language")} value={language} onChange={setLanguage}
-              className="h-7 shrink-0 px-1.5 text-[11px]"
-              options={[{ value: "en", label: "English", lang: "en" },
-                { value: "zh-CN", label: "简体中文", lang: "zh-CN" }]} />
           </div>
 
           {/* Big Folder Preview Box */}
@@ -583,143 +579,19 @@ export default function App() {
             </button>
           </div>
 
-          {/* Action Buttons: Repair + Updates + Theme */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Shell Icon Repair Button */}
-            <button
-              onClick={handleRepairIcons}
-              disabled={isRepairing || isApplying || isSelectingFolder}
-              aria-label={t(isRepairing ? "Repairing..." : "Repair Icons")}
-              title={t("Rebuild Windows icon cache and refresh shell")}
-              className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {isRepairing ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden min-[1200px]:inline">{t("Repairing...")}</span>
-                </>
-              ) : (
-                <>
-                  <Wrench className="w-3.5 h-3.5 text-zinc-500" />
-                  <span className="hidden min-[1200px]:inline">{t("Repair Icons")}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={() => updater.checkForUpdates(true)}
-              disabled={updater.status.state === "checking" || updater.status.state === "downloading"}
-              aria-label={t("Check for application updates")}
-              title={t("Check for application updates")}
-              className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {updater.status.state === "checking" ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span className="hidden min-[1200px]:inline">{t("Checking...")}</span>
-                </>
-              ) : (
-                <>
-                  <ArrowDownCircle className="w-3.5 h-3.5" />
-                  <span className="hidden min-[1200px]:inline">{t("Updates")}</span>
-                </>
-              )}
-            </button>
-
-            {/* Theme Toggle Button */}
-            <button
-              onClick={toggleTheme}
-              className="p-1.5 sm:p-2 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800"
-              title={t(theme === "dark" ? "Switch to light theme" : "Switch to dark theme")}
-            >
-              {theme === "dark" ? (
-                <Sun className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Moon className="w-4 h-4 text-zinc-600" />
-              )}
-            </button>
-          </div>
+          <button type="button" ref={settingsButton} aria-label={t("Settings")} title={t("Settings")}
+            aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}
+            className="relative inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900">
+            <Settings className="size-4" aria-hidden />
+            <span className="hidden min-[1200px]:inline">{t("Settings")}</span>
+            {updater.status.state === "available" && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-blue-500" aria-hidden />}
+          </button>
         </header>
 
-        {/* Update Notification Banners */}
-        {updater.status.state === "available" && (
-          <div className="mx-5 mt-3 p-3 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 rounded-xl flex items-center justify-between shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <Download className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-              <div>
-                <p className="text-xs font-semibold text-blue-900 dark:text-blue-200">
-                  {t("FolderPainter v{version} is ready", { version: updater.status.version ?? "" })}
-                </p>
-                <p className="text-[11px] text-blue-700 dark:text-blue-300">
-                  {updater.status.body || t("New features and enhancements are ready. Update now and restart?")}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={updater.downloadAndInstallUpdate}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors shadow-xs"
-              >
-                {t("Update & Restart")}
-              </button>
-              <button
-                onClick={updater.dismiss}
-                className="px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-zinc-800 rounded-lg transition-colors"
-              >
-                {t("Later")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {updater.status.state === "downloading" && (
-          <div className="mx-5 mt-3 p-3 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 rounded-xl flex items-center gap-3 shadow-xs">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="flex justify-between text-xs font-medium text-blue-900 dark:text-blue-200 mb-1">
-                <span>{t("Downloading update... The app will restart automatically once finished.")}</span>
-                {updater.status.total ? (
-                  <span>
-                    {Math.round(((updater.status.downloaded ?? 0) / updater.status.total) * 100)}%
-                  </span>
-                ) : null}
-              </div>
-              <div className="w-full bg-blue-200 dark:bg-blue-900/60 h-1.5 rounded-full overflow-hidden">
-                <div
-                  className="bg-blue-600 h-full rounded-full transition-all duration-200"
-                  style={{
-                    width: updater.status.total
-                      ? `${Math.round(((updater.status.downloaded ?? 0) / updater.status.total) * 100)}%`
-                      : "40%",
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {updater.status.state === "upToDate" && (
-          <div className="mx-5 mt-3 p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-300">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{t("FolderPainter is up to date.")}</span>
-            </div>
-            <button onClick={updater.dismiss} className="text-emerald-600 hover:text-emerald-800">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {updater.status.state === "error" && (
-          <div className="mx-5 mt-3 p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl flex items-center justify-between text-xs text-rose-800 dark:text-rose-300">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span title={updater.status.error}>{t("Update check failed.")}</span>
-            </div>
-            <button onClick={updater.dismiss} className="text-rose-600 hover:text-rose-800">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+        {settingsOpen && (
+          <SettingsDialog onClose={() => { setSettingsOpen(false); settingsButton.current?.focus(); }}
+            theme={preference} setTheme={setPreference} updater={updater} repair={() => void handleRepairIcons()}
+            repairing={isRepairing} repairDisabled={isRepairing || isApplying || isSelectingFolder} repairStatus={repairStatus} />
         )}
 
         {/* Tab Content Body */}

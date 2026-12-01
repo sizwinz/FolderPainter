@@ -2,7 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { AlignCenter, AlignEndVertical, AlignStartVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal } from "lucide-react";
 import { useLanguage } from "../lib/i18n";
 import { loadSfSymbolBlock, loadSfSymbolIndex } from "../lib/sfSymbols";
-import type { Alignment } from "../lib/designerCanvas";
+import type { Alignment, LayerAlignment } from "../lib/designerCanvas";
 
 const AXES = [
   { label: "Horizontal alignment", key: "x", modes: [
@@ -28,8 +28,9 @@ function alignmentSymbols() {
   return symbols;
 }
 
-export function StickerAlignment({ alignment, onAlign, onNudge }: {
-  alignment: { x: Alignment | null; y: Alignment | null };
+export function StickerAlignment({ alignment, onAlign, onNudge, label = "Sticker alignment" }: {
+  alignment: LayerAlignment;
+  label?: string;
   onAlign: (axis: "x" | "y", position: Alignment) => void;
   onNudge: (event: KeyboardEvent<HTMLElement>) => void;
 }) {
@@ -41,7 +42,7 @@ export function StickerAlignment({ alignment, onAlign, onNudge }: {
     return () => { mounted = false; };
   }, []);
   return (
-    <div className="flex flex-wrap items-center gap-1.5 @min-[21rem]/sticker-controls:gap-2" role="group" aria-label={t("Sticker alignment")}>
+    <div className="flex flex-wrap items-center gap-1.5 @min-[21rem]/sticker-controls:gap-2" role="group" aria-label={t(label)}>
       {AXES.map(({ label, key, modes }) => (
         <div key={key} role="group" aria-label={t(label)}
           className="flex items-center gap-0.5 rounded-lg border border-zinc-200 p-0.5 dark:border-zinc-800">

@@ -15,6 +15,14 @@ export function takeFolderLaunch(): Promise<string | null> {
   return invoke("take_folder_launch");
 }
 
+export function getFolderMenuVisibility(): Promise<boolean | null> {
+  return invoke("get_folder_menu_visibility");
+}
+
+export function setFolderMenuVisibility(visible: boolean): Promise<boolean | null> {
+  return invoke("set_folder_menu_visibility", { visible });
+}
+
 export async function selectFolderDialog(title = "Select Folder to Customize"): Promise<string | null> {
   const selected = await open({
     directory: true,

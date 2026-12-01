@@ -6,6 +6,7 @@ use commands::color_icons::{
     generate_color_icon, get_default_folder_preview, list_preset_colors,
 };
 use commands::folder_icon::{apply_icon, get_current_icon, get_folder_current_icon_preview, restore_icon};
+use commands::folder_menu::{get_folder_menu_visibility, set_folder_menu_visibility};
 use commands::icon_convert::{convert_image_to_icon, get_icon_preview_data_url};
 use commands::icon_library::{
     clear_icon_cache, download_and_convert_icon, fetch_collections, fetch_icons,
@@ -64,6 +65,8 @@ pub fn run() {
             get_current_icon,
             get_folder_current_icon_preview,
             take_folder_launch,
+            get_folder_menu_visibility,
+            set_folder_menu_visibility,
             list_preset_colors,
             generate_color_icon,
             get_default_folder_preview,

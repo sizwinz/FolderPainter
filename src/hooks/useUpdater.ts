@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
@@ -13,13 +13,26 @@ export interface UpdateStatus {
 
 export function useUpdater() {
   const [status, setStatus] = useState<UpdateStatus>({ state: "idle" });
+  const busy = useRef(false);
+  const checked = useRef(false);
+  const feedbackTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(feedbackTimer.current), []);
+
+  const feedback = (state: UpdateStatus, duration: number) => {
+    setStatus(state);
+    feedbackTimer.current = setTimeout(() => setStatus({ state: "idle" }), duration);
+  };
 
   const checkForUpdates = async (interactive: boolean = true) => {
+    if (busy.current || (!interactive && checked.current)) return;
+    busy.current = checked.current = true;
+    clearTimeout(feedbackTimer.current);
     try {
       setStatus({ state: "checking" });
       const update = await check();
 
       if (update?.available) {
+        await update.close().catch(() => {});
         setStatus({
           state: "available",
           version: update.version,
@@ -27,8 +40,7 @@ export function useUpdater() {
         });
       } else {
         if (interactive) {
-          setStatus({ state: "upToDate" });
-          setTimeout(() => setStatus({ state: "idle" }), 4000);
+          feedback({ state: "upToDate" }, 4000);
         } else {
           setStatus({ state: "idle" });
         }
@@ -36,18 +48,20 @@ export function useUpdater() {
     } catch (err) {
       console.warn("Update check failed:", err);
       if (interactive) {
-        setStatus({
+        feedback({
           state: "error",
           error: err instanceof Error ? err.message : String(err),
-        });
-        setTimeout(() => setStatus({ state: "idle" }), 5000);
+        }, 5000);
       } else {
         setStatus({ state: "idle" });
       }
-    }
+    } finally { busy.current = false; }
   };
 
   const downloadAndInstallUpdate = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    clearTimeout(feedbackTimer.current);
     try {
       setStatus((prev) => ({ ...prev, state: "downloading", downloaded: 0, total: 0 }));
       const update = await check();
@@ -76,15 +90,15 @@ export function useUpdater() {
 
       await relaunch();
     } catch (err) {
-      setStatus({
+      feedback({
         state: "error",
         error: err instanceof Error ? err.message : String(err),
-      });
-      setTimeout(() => setStatus({ state: "idle" }), 5000);
-    }
+      }, 5000);
+    } finally { busy.current = false; }
   };
 
   const dismiss = () => {
+    clearTimeout(feedbackTimer.current);
     setStatus({ state: "idle" });
   };
 
