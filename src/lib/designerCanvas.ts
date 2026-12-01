@@ -4,6 +4,13 @@ export const CANVAS_SIZE = 256;
 export const FLAP = { x: 16, y: 62, width: 224, height: 148, radius: 16 };
 export const STICKER_INSET = 10;
 
+// Trace the front lip of windows_default_folder.png in 256px canvas coordinates.
+// The section below the tab is lower than the shoulder on the right.
+const FLAP_TOP = [
+  [16, 86], [20, 77], [26, 74], [94, 74], [100, 72],
+  [106, 69], [112, 65], [118, 62], [230, 62], [236, 66], [240, 74],
+] as const;
+
 export type Box = { x: number; y: number; width: number; height: number };
 export type TextStyle = { font: string; color: string; bold: boolean; italic: boolean };
 export type Alignment = 0 | 1 | 2;
@@ -200,12 +207,30 @@ export function measureSticker(sticker: Sticker, size: number, direction: "ltr" 
   };
 }
 
-export function stickerAlignmentOffset(axis: "x" | "y", align: Alignment, size: number, optics?: StickerOptics) {
+function flapTopAt(x: number) {
+  const clamped = Math.max(FLAP.x, Math.min(FLAP.x + FLAP.width, x));
+  const segment = Math.max(1, FLAP_TOP.findIndex(([end]) => clamped <= end));
+  const [left, start] = FLAP_TOP[segment - 1];
+  const [right, end] = FLAP_TOP[segment];
+  return start + (end - start) * (clamped - left) / (right - left);
+}
+
+export function stickerAlignmentOffset(
+  axis: "x" | "y", align: Alignment, size: number, optics?: StickerOptics, horizontalOffset = 0,
+) {
   const horizontal = axis === "x";
   const span = horizontal ? FLAP.width : FLAP.height;
   const start = optics?.bounds[axis] ?? 0;
   const extent = (horizontal ? optics?.bounds.width : optics?.bounds.height) ?? size;
-  if (align === 0) return size / 2 - span / 2 + STICKER_INSET - start;
+  if (align === 0) {
+    const regularOffset = size / 2 - span / 2 + STICKER_INSET - start;
+    if (horizontal) return regularOffset;
+    const left = FLAP.x + FLAP.width / 2 + horizontalOffset - size / 2 + (optics?.bounds.x ?? 0);
+    const right = left + (optics?.bounds.width ?? size);
+    // The lip rises toward the right, then rounds down at that corner. Either end
+    // of the visible sticker span can require the lower top alignment.
+    return regularOffset + Math.max(flapTopAt(left), flapTopAt(right)) - FLAP.y;
+  }
   if (align === 2) return size / 2 + span / 2 - STICKER_INSET - start - extent;
   const center = (horizontal ? optics?.centerX : optics?.centerY) ?? size / 2;
   return size / 2 - center;

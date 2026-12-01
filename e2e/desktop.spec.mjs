@@ -1136,6 +1136,7 @@ test("optical alignment preserves the visible margins when the sticker changes",
       const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
       let left = canvas.width;
       let right = 0;
+      let top = canvas.height;
       let bottom = 0;
       let mass = 0;
       let weightedX = 0;
@@ -1150,12 +1151,13 @@ test("optical alignment preserves the visible margins when the sticker changes",
           if (difference < 25) continue;
           left = Math.min(left, x);
           right = Math.max(right, x + 1);
+          top = Math.min(top, y);
           bottom = Math.max(bottom, y + 1);
           mass += difference;
           weightedX += (x + 0.5) * difference;
         }
       }
-      return { right: 240 - right, bottom: 210 - bottom, boxCenterX: (left + right) / 2, massX: weightedX / mass };
+      return { left, top, right: 240 - right, bottom: 210 - bottom, boxCenterX: (left + right) / 2, massX: weightedX / mass };
     }, background);
     const checkMargins = async () => {
       const { right, bottom } = await readVisibleMargins();
@@ -1215,6 +1217,47 @@ test("optical alignment preserves the visible margins when the sticker changes",
     const preview = await canvasPng(page);
     await stage.click();
     await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", preview);
+
+    await page.getByRole("button", { name: "Badges", exact: true }).click();
+    await search.fill("arrow.up.left.circle.fill");
+    await page.getByRole("button", { name: "arrow.up.left.circle.fill", exact: true }).click();
+    await expect(stage).toBeEnabled();
+    await selectStickerColor(page, "Badge color", "Amber");
+    await opacity.press("End");
+    const fromSize = Number(await size.inputValue());
+    for (let step = 0; step < Math.abs(fromSize - 40); step++) {
+      await size.press(fromSize > 40 ? "ArrowLeft" : "ArrowRight");
+    }
+    await expect(size).toHaveValue("40");
+    await horizontal.click();
+    await horizontal.click();
+    await vertical.click();
+    await expect(horizontal).toHaveAccessibleName(/Align left/);
+    await expect(vertical).toHaveAccessibleName(/Align top/);
+    const leftTop = await readVisibleMargins();
+    expect(Math.abs(leftTop.left - 26)).toBeLessThanOrEqual(2);
+    expect(Math.abs(leftTop.top - 84)).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: info.outputPath("contour-left.png"), animations: "disabled" });
+
+    await search.fill("arrow.uturn.up.square.fill");
+    await page.getByRole("button", { name: "arrow.uturn.up.square.fill", exact: true }).click();
+    await expect(stage).toBeEnabled();
+    await horizontal.click();
+    await expect(horizontal).toHaveAccessibleName(/Align horizontally centered/);
+    await expect(vertical).toHaveAccessibleName(/Align top/);
+    expect(Math.abs((await readVisibleMargins()).top - 84)).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: info.outputPath("contour-center.png"), animations: "disabled" });
+
+    await horizontal.click();
+    await expect(horizontal).toHaveAccessibleName(/Align right/);
+    const rightTop = await readVisibleMargins();
+    expect(Math.abs(rightTop.top - 72)).toBeLessThanOrEqual(2);
+    expect(Math.abs(rightTop.right - 10)).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: info.outputPath("contour-right.png"), animations: "disabled" });
+
+    await size.press("End");
+    await expect(vertical).toHaveAccessibleName(/Align top/);
+    expect(Math.abs((await readVisibleMargins()).top - 84)).toBeLessThanOrEqual(2);
   } finally {
     await app.close();
   }

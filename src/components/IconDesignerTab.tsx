@@ -162,7 +162,7 @@ export function IconDesignerTab({ onSelectDesignedIcon, onEdited, staged, genera
     if (bitmap) return measureSticker({ kind: "image", image: bitmap }, stickerSize, direction);
   }, [textIsActive, text, font, bold, italic, bitmap, stickerSize, direction]);
   const stickerX = stickerAlignment.x === null ? stickerTransform.x : stickerAlignmentOffset("x", stickerAlignment.x, stickerSize, optics);
-  const stickerY = stickerAlignment.y === null ? stickerTransform.y : stickerAlignmentOffset("y", stickerAlignment.y, stickerSize, optics);
+  const stickerY = stickerAlignment.y === null ? stickerTransform.y : stickerAlignmentOffset("y", stickerAlignment.y, stickerSize, optics, stickerX);
   const stickerBox = useMemo(() => ({
     x: FLAP.x + FLAP.width / 2 + stickerX - stickerSize / 2,
     y: FLAP.y + FLAP.height / 2 + stickerY - stickerSize / 2,
