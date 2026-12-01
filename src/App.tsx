@@ -184,7 +184,6 @@ export default function App() {
   }, []);
 
   const designSelected = Boolean(stagedDesignPath && stagedDesignPath === selectedIconPath);
-  const staleDesign = designSelected && designEdited;
   const stageDesign = (path: string, preview: string) => {
     setStagedDesignPath(path);
     setDesignEdited(false);
@@ -201,7 +200,6 @@ export default function App() {
       !isSelectingFolder &&
       !isPreparingIcon &&
       !isStagingDesign &&
-      !staleDesign &&
       !appliedToTarget &&
       !showingFolderCurrentIcon
   );
@@ -279,9 +277,7 @@ export default function App() {
             )}
 
             <div role="status" className="mt-1 flex items-center justify-center text-center">
-              {isStagingDesign || isPreparingIcon ? null : staleDesign ? (
-                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">{t("Design changed. Stage again.")}</span>
-              ) : appliedToTarget ? (
+              {isStagingDesign || isPreparingIcon ? null : appliedToTarget ? (
                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{t("Applied to this folder")}</span>
               ) : showingFolderCurrentIcon ? (
                 currentFolderIcon ? (
@@ -295,7 +291,7 @@ export default function App() {
                 )
               ) : hasStagedSelection ? (
                 <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-900">
-                  {t("New Icon Ready to Apply")}
+                  {t(designSelected && designEdited ? "Staged icon ready to apply" : "New Icon Ready to Apply")}
                 </span>
               ) : (
                 <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
@@ -386,7 +382,7 @@ export default function App() {
           <div className="space-y-1.5">
             <button
               onClick={apply}
-              aria-label={t(appliedToTarget && !staleDesign ? "Applied to this folder" : "Apply to Folder")}
+              aria-label={t(appliedToTarget ? "Applied to this folder" : "Apply to Folder")}
               disabled={!canApply}
               className="w-full py-2.5 px-3 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 shadow-xs shadow-blue-500/20"
             >
@@ -395,7 +391,7 @@ export default function App() {
               ) : (
                 <Check className="w-4 h-4 stroke-[3]" />
               )}
-              <span>{t(isApplying ? "Applying…" : appliedToTarget && !staleDesign ? "Applied to this folder" : "Apply to Folder")}</span>
+              <span>{t(isApplying ? "Applying…" : appliedToTarget ? "Applied to this folder" : "Apply to Folder")}</span>
             </button>
 
             <button

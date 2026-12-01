@@ -460,7 +460,7 @@ test("Windows picks up successive icons and repair restores missing folder custo
         try {
           await stage.click();
           await expect(page.getByRole("button", { name: "Preparing design…" })).toBeVisible();
-          await expect(apply).toBeDisabled();
+          await expect(page.getByRole("button", { name: "Applied to this folder" })).toBeDisabled();
         } finally {
           releaseSave();
         }
@@ -1284,7 +1284,7 @@ test("sticker results fill the panel and scroll independently at narrow and wide
   }
 });
 
-test("only the latest staged design can be applied and import accepts a native drop", async ({ scratch }) => {
+test("draft edits preserve the staged icon until restaging, and import accepts a native drop", async ({ scratch }, info) => {
   const target = path.join(scratch, "Icon workflow");
   const fixture = path.join(scratch, "Import test.bmp");
   await mkdir(target);
@@ -1302,17 +1302,32 @@ test("only the latest staged design can be applied and import accepts a native d
     await page.getByRole("slider", { name: "Lightness" }).press("ArrowRight");
     await expect.poll(() => canvasPng(page)).not.toBe(mintPreview);
     const stage = page.getByRole("button", { name: "Stage design" });
-    await stage.click();
+    const stageIcon = async () => {
+      const saved = page.waitForResponse("**/save_designed_icon");
+      await stage.click();
+      return (await saved).json();
+    };
+    const stagedPreview = await canvasPng(page);
+    const firstIcon = await stageIcon();
     await dropTestFolder(page, target);
     const apply = page.getByRole("button", { name: "Apply to Folder", exact: true });
+    const applied = page.getByRole("button", { name: "Applied to this folder" });
+    const selectedPreview = page.getByRole("img", { name: "Selected folder preview" });
     await expect(apply).toBeEnabled();
 
     await page.getByRole("button", { name: "Stickers", exact: true }).click();
     await openTextSticker(page);
     const input = page.getByRole("textbox", { name: "Text & emoji" });
     await input.fill("Latest");
-    await expect(page.getByText("Design changed. Stage again.")).toBeInViewport();
-    await expect(apply).toBeDisabled();
+    expect(await canvasPng(page)).not.toBe(stagedPreview);
+    await expect(page.getByText("Staged icon ready to apply")).toBeInViewport();
+    await expect(selectedPreview).toHaveAttribute("src", stagedPreview);
+    await expect(stage).toBeEnabled();
+    await expect(apply).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("staged-icon-with-draft-edits.png"), animations: "disabled" });
+    await apply.click();
+    await expect(applied).toBeDisabled();
+    expect(await readDesktopIni(target)).toContain(`IconResource=${firstIcon},0`);
     await page.getByRole("button", { name: "Badges", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search badges" }).fill("warning");
     await page.getByRole("button", { name: "Warning", exact: true }).click();
@@ -1321,12 +1336,14 @@ test("only the latest staged design can be applied and import accepts a native d
     await openTextSticker(page);
     await input.focus();
     expect(await canvasPng(page)).toBe(badge);
-    await stage.click();
-    await expect(page.getByRole("img", { name: "Selected folder preview" })).toHaveAttribute("src", badge);
+    await expect(applied).toBeDisabled();
+    const updatedIcon = await stageIcon();
+    expect(updatedIcon).not.toBe(firstIcon);
+    await expect(selectedPreview).toHaveAttribute("src", badge);
     await apply.click();
-    const applied = page.getByRole("button", { name: "Applied to this folder" });
     await expect(applied).toBeDisabled();
     await expect(applied).toBeInViewport();
+    expect(await readDesktopIni(target)).toContain(`IconResource=${updatedIcon},0`);
 
     const history = page.getByRole("button", { name: "View recent update history" });
     await history.press("Enter");
