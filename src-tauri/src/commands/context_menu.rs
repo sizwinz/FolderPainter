@@ -4,7 +4,10 @@ use crate::commands::color_icons::{
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
@@ -19,6 +22,220 @@ use windows::core::{HSTRING, PCWSTR};
 
 const APP_ICO_BYTES: &[u8] = include_bytes!("../../icons/icon.ico");
 const CLASSES_BASE: &str = r"Software\Classes";
+pub const MSIX_PACKAGE_NAME: &str = "FolderPainterContextMenu";
+pub const SHELL_EXT_DLL_NAME: &str = "folderpainter_shell_ext.dll";
+
+pub fn escape_powershell_single_quoted(input: &str) -> String {
+    input.replace('\'', "''")
+}
+
+pub fn should_auto_enable_classic(
+    is_dev_build: bool,
+    exe_path: &Path,
+    settings: &ContextMenuSettings,
+    classic_enabled: bool,
+    win11_enabled: bool,
+) -> bool {
+    !is_dev_build
+        && !is_dev_executable(exe_path)
+        && !settings.classic_opt_out
+        && settings.preferred_mode != "win11_modern"
+        && !classic_enabled
+        && !win11_enabled
+}
+
+#[cfg(windows)]
+fn run_hidden_powershell(script: &str) -> Result<String, String> {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to invoke PowerShell: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        Ok(stdout)
+    } else if !stderr.is_empty() {
+        Err(stderr)
+    } else if !stdout.is_empty() {
+        Err(stdout)
+    } else {
+        Err(format!(
+            "PowerShell command exited with status {}",
+            output.status
+        ))
+    }
+}
+
+pub fn is_win11_modern_registered() -> bool {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "if (Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue) {{ 'REGISTERED' }}",
+            escape_powershell_single_quoted(MSIX_PACKAGE_NAME)
+        );
+        run_hidden_powershell(&script)
+            .map(|out| out.contains("REGISTERED"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn disable_win11_modern_package() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction Stop",
+            escape_powershell_single_quoted(MSIX_PACKAGE_NAME)
+        );
+        run_hidden_powershell(&script)?;
+    }
+    Ok(())
+}
+
+pub fn enable_win11_modern_package(
+    ctx_dir: &Path,
+    resource_dir: Option<&Path>,
+    exe_path: &Path,
+    app_version: &str,
+    trust_cert_if_needed: bool,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            ctx_dir,
+            resource_dir,
+            exe_path,
+            app_version,
+            trust_cert_if_needed,
+        );
+        return Err("Windows 11 modern context menu is only supported on Windows.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        if !is_windows_11() {
+            return Err(
+                "Windows 11 top-level menu requires Windows 11 (build 22000 or newer).".to_string(),
+            );
+        }
+
+        provision_context_menu_files(ctx_dir, exe_path, resource_dir, app_version)?;
+        let pkg_dir = ctx_dir.join("pkg").join(app_version);
+        let dll_path = pkg_dir.join(SHELL_EXT_DLL_NAME);
+        let manifest_path = pkg_dir.join("AppxManifest.xml");
+        let msix_path = pkg_dir.join("FolderPainterShell.msix");
+
+        if !dll_path.exists() {
+            return Err(format!(
+                "Shell extension DLL is missing from {}. Rebuild context menu artifacts or reinstall FolderPainter.",
+                pkg_dir.display()
+            ));
+        }
+
+        let pkg_name_esc = escape_powershell_single_quoted(MSIX_PACKAGE_NAME);
+        let pkg_dir_esc = escape_powershell_single_quoted(&pkg_dir.to_string_lossy());
+
+        if is_developer_mode_enabled() && manifest_path.exists() {
+            let manifest_esc = escape_powershell_single_quoted(&manifest_path.to_string_lossy());
+            let script = format!(
+                "$existing = Get-AppxPackage -Name '{name}' -ErrorAction SilentlyContinue; \
+                 if ($existing) {{ $existing | Remove-AppxPackage -ErrorAction Stop }}; \
+                 Add-AppxPackage -Register '{manifest}' -ExternalLocation '{ext}' -ErrorAction Stop",
+                name = pkg_name_esc,
+                manifest = manifest_esc,
+                ext = pkg_dir_esc
+            );
+            run_hidden_powershell(&script).map_err(|e| {
+                format!(
+                    "Failed to register Windows 11 context menu Sparse Package: {}",
+                    e
+                )
+            })?;
+        } else if msix_path.exists() {
+            let msix_esc = escape_powershell_single_quoted(&msix_path.to_string_lossy());
+            let sig_status = run_hidden_powershell(&format!(
+                "(Get-AuthenticodeSignature -FilePath '{}').Status.ToString()",
+                msix_esc
+            ))
+            .unwrap_or_else(|_| "UnknownError".to_string());
+
+            if sig_status != "Valid" {
+                if trust_cert_if_needed {
+                    let temp_cer = std::env::temp_dir().join("FolderPainterShell.cer");
+                    let temp_cer_esc =
+                        escape_powershell_single_quoted(&temp_cer.to_string_lossy());
+                    let export_script = format!(
+                        "$cert = (Get-AuthenticodeSignature -FilePath '{msix}').SignerCertificate; \
+                         if (-not $cert) {{ throw 'NO_CERT' }}; \
+                         Export-Certificate -Cert $cert -FilePath '{cer}' -Force | Out-Null",
+                        msix = msix_esc,
+                        cer = temp_cer_esc
+                    );
+                    if run_hidden_powershell(&export_script).is_err() {
+                        return Err(
+                            "Windows 11 Modern top-level menu requires Windows Developer Mode (Settings > System > For developers) or a signed Sparse MSIX package."
+                                .to_string(),
+                        );
+                    }
+                    let trust_script = format!(
+                        "Start-Process -FilePath 'certutil.exe' -ArgumentList '-addstore','TrustedPeople','{cer}' -Verb RunAs -Wait",
+                        cer = temp_cer_esc
+                    );
+                    let trust_res = run_hidden_powershell(&trust_script);
+                    let _ = fs::remove_file(&temp_cer);
+                    trust_res.map_err(|e| format!("Failed to trust MSIX certificate: {}", e))?;
+                } else {
+                    return Err(
+                        "Windows 11 Modern top-level menu requires Windows Developer Mode (Settings > System > For developers) or a signed Sparse MSIX package."
+                            .to_string(),
+                    );
+                }
+            }
+
+            let install_script = format!(
+                "$existing = Get-AppxPackage -Name '{name}' -ErrorAction SilentlyContinue; \
+                 if ($existing) {{ $existing | Remove-AppxPackage -ErrorAction Stop }}; \
+                 Add-AppxPackage -Path '{msix}' -ExternalLocation '{ext}' -ErrorAction Stop",
+                name = pkg_name_esc,
+                msix = msix_esc,
+                ext = pkg_dir_esc
+            );
+            run_hidden_powershell(&install_script).map_err(|e| {
+                format!(
+                    "Failed to install Sparse MSIX package for Windows 11 top-level menu: {}",
+                    e
+                )
+            })?;
+        } else {
+            return Err(
+                "Windows 11 Modern top-level menu requires Windows Developer Mode enabled (Settings > System > For developers) or a bundled Sparse MSIX package."
+                    .to_string(),
+            );
+        }
+
+        if !is_win11_modern_registered() {
+            return Err(
+                "Windows 11 context menu registration completed, but package status could not be verified."
+                    .to_string(),
+            );
+        }
+
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -603,17 +820,51 @@ pub fn is_dev_executable(exe_path: &Path) -> bool {
 pub fn register_classic_cli_if_allowed() -> Result<(), String> {
     let settings_path = get_settings_path()?;
     let settings = load_settings_from_path(&settings_path);
-    if settings.classic_opt_out {
-        return Ok(());
-    }
     let ctx_dir = get_context_menu_dir()?;
     let exe_path = current_exe_or_fallback();
-    let manifest = provision_context_menu_files(&ctx_dir, &exe_path, None, env!("CARGO_PKG_VERSION"))?;
+    let res_dir = exe_path.parent().map(Path::to_path_buf);
+
+    if settings.preferred_mode == "win11_modern" {
+        let _ = provision_context_menu_files(
+            &ctx_dir,
+            &exe_path,
+            res_dir.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        )?;
+        if is_win11_modern_registered() {
+            let _ = enable_win11_modern_package(
+                &ctx_dir,
+                res_dir.as_deref(),
+                &exe_path,
+                env!("CARGO_PKG_VERSION"),
+                false,
+            );
+        }
+        return Ok(());
+    }
+
+    if settings.classic_opt_out {
+        let _ = provision_context_menu_files(
+            &ctx_dir,
+            &exe_path,
+            res_dir.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        );
+        return Ok(());
+    }
+
+    let manifest = provision_context_menu_files(
+        &ctx_dir,
+        &exe_path,
+        res_dir.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     write_classic_registry_under(CLASSES_BASE, &manifest)
 }
 
 pub fn uninstall_cleanup_cli() -> Result<(), String> {
     let _ = remove_classic_registry_under(CLASSES_BASE);
+    let _ = disable_win11_modern_package();
     if let Ok(ctx_dir) = get_context_menu_dir() {
         let _ = fs::remove_dir_all(&ctx_dir);
     }
@@ -635,8 +886,15 @@ pub fn apply_startup_context_menu_sync(
     let exe_path = current_exe_or_fallback();
 
     let classic_enabled = check_classic_registry_under(CLASSES_BASE);
+    let win11_enabled = is_win11_modern_registered();
 
-    if !is_dev_build && !is_dev_executable(&exe_path) && !settings.classic_opt_out && !classic_enabled {
+    if should_auto_enable_classic(
+        is_dev_build,
+        &exe_path,
+        &settings,
+        classic_enabled,
+        win11_enabled,
+    ) {
         if let Ok(manifest) =
             provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version)
         {
@@ -645,7 +903,31 @@ pub fn apply_startup_context_menu_sync(
         return;
     }
 
-    if classic_enabled {
+    if win11_enabled {
+        let menu_file = ctx_dir.join("menu.json");
+        let target_pkg = ctx_dir.join("pkg").join(app_version);
+        let exe_changed = fs::read_to_string(&menu_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ContextMenuManifest>(&raw).ok())
+            .map(|m| m.exe_path != exe_path.to_string_lossy())
+            .unwrap_or(true);
+        let needs_pkg_upgrade = resource_dir
+            .map(|r| r.join("context_menu").exists() && !target_pkg.join(SHELL_EXT_DLL_NAME).exists())
+            .unwrap_or(false);
+
+        if (exe_changed || needs_pkg_upgrade) && (!is_dev_build || menu_file.exists()) {
+            let _ = provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version);
+            if needs_pkg_upgrade {
+                let _ = enable_win11_modern_package(
+                    &ctx_dir,
+                    resource_dir,
+                    &exe_path,
+                    app_version,
+                    false,
+                );
+            }
+        }
+    } else if classic_enabled {
         let menu_file = ctx_dir.join("menu.json");
         let needs_refresh = fs::read_to_string(&menu_file)
             .ok()
@@ -662,7 +944,7 @@ pub fn apply_startup_context_menu_sync(
     } else if let Some(res) = resource_dir {
         let pkg_root = ctx_dir.join("pkg");
         let target_pkg = pkg_root.join(app_version);
-        if !target_pkg.exists() && res.join("context_menu").exists() {
+        if !target_pkg.exists() && res.join("context_menu").exists() && !is_dev_build {
             let _ = provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version);
         } else {
             prune_old_staged_packages(&pkg_root, app_version);
@@ -676,6 +958,7 @@ pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatu
     let settings_path = get_settings_path()?;
     let settings = load_settings_from_path(&settings_path);
     let classic_enabled = check_classic_registry_under(CLASSES_BASE);
+    let win11_modern_enabled = is_win11_modern_registered();
     let exe_path = current_exe_or_fallback();
     let resource_dir = app.path().resource_dir().ok();
     let ctx_dir = get_context_menu_dir()?;
@@ -684,14 +967,16 @@ pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatu
     let has_staged = ctx_dir
         .join("pkg")
         .join(&version)
-        .join("folderpainter_context_menu.dll")
+        .join(SHELL_EXT_DLL_NAME)
         .exists();
     let has_bundled = resource_dir
         .as_ref()
-        .map(|r| r.join("context_menu").join("folderpainter_context_menu.dll").exists())
+        .map(|r| r.join("context_menu").join(SHELL_EXT_DLL_NAME).exists())
         .unwrap_or(false);
 
-    let mode = if classic_enabled {
+    let mode = if win11_modern_enabled {
+        ContextMenuMode::Win11Modern.as_str().to_string()
+    } else if classic_enabled {
         ContextMenuMode::Classic.as_str().to_string()
     } else {
         ContextMenuMode::Off.as_str().to_string()
@@ -700,7 +985,7 @@ pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatu
     Ok(ContextMenuStatus {
         mode,
         classic_enabled,
-        win11_modern_enabled: false,
+        win11_modern_enabled,
         classic_opt_out: settings.classic_opt_out,
         win11_supported: is_windows_11(),
         developer_mode_enabled: is_developer_mode_enabled(),
@@ -717,37 +1002,44 @@ pub fn set_context_menu_mode(
     trust_cert_if_needed: Option<bool>,
 ) -> Result<ContextMenuStatus, String> {
     use tauri::Manager;
-    let _ = trust_cert_if_needed;
     let target = ContextMenuMode::from_str_mode(&mode)?;
     let plan = plan_mode_transition(&target);
 
     let ctx_dir = get_context_menu_dir()?;
     let settings_path = get_settings_path()?;
     let mut settings = load_settings_from_path(&settings_path);
-    settings.classic_opt_out = plan.opt_out;
-    settings.preferred_mode = target.as_str().to_string();
-    save_settings_to_path(&settings_path, &settings)?;
 
     let exe_path = current_exe_or_fallback();
     let resource_dir = app.path().resource_dir().ok();
+    let version = env!("CARGO_PKG_VERSION");
+
+    if plan.register_win11 {
+        enable_win11_modern_package(
+            &ctx_dir,
+            resource_dir.as_deref(),
+            &exe_path,
+            version,
+            trust_cert_if_needed.unwrap_or(false),
+        )?;
+    }
+
+    if plan.unregister_win11 {
+        disable_win11_modern_package()?;
+    }
 
     if plan.remove_classic {
         remove_classic_registry_under(CLASSES_BASE)?;
     }
 
     if plan.write_classic {
-        let manifest = provision_context_menu_files(
-            &ctx_dir,
-            &exe_path,
-            resource_dir.as_deref(),
-            env!("CARGO_PKG_VERSION"),
-        )?;
+        let manifest =
+            provision_context_menu_files(&ctx_dir, &exe_path, resource_dir.as_deref(), version)?;
         write_classic_registry_under(CLASSES_BASE, &manifest)?;
     }
 
-    if plan.register_win11 {
-        return Err("Windows 11 modern Sparse MSIX activation is completed in Task 6".to_string());
-    }
+    settings.classic_opt_out = plan.opt_out;
+    settings.preferred_mode = target.as_str().to_string();
+    save_settings_to_path(&settings_path, &settings)?;
 
     get_context_menu_status(app)
 }
@@ -769,14 +1061,14 @@ mod tests {
         let res_dir = temp_dir.join("resources");
         let ctx_res = res_dir.join("context_menu");
         fs::create_dir_all(ctx_res.join("Assets")).unwrap();
-        fs::write(ctx_res.join("folderpainter_context_menu.dll"), b"dll").unwrap();
+        fs::write(ctx_res.join("folderpainter_shell_ext.dll"), b"dll").unwrap();
         fs::write(ctx_res.join("AppxManifest.xml"), b"<Package/>").unwrap();
         fs::write(ctx_res.join("Assets").join("StoreLogo.png"), b"png").unwrap();
 
         let base_dir = temp_dir.join("context_menu");
         let stale_pkg = base_dir.join("pkg").join("0.2.3");
         fs::create_dir_all(&stale_pkg).unwrap();
-        fs::write(stale_pkg.join("folderpainter_context_menu.dll"), b"old").unwrap();
+        fs::write(stale_pkg.join("folderpainter_shell_ext.dll"), b"old").unwrap();
 
         let fake_exe = temp_dir.join("FolderPainter.exe");
         let manifest = provision_context_menu_files(&base_dir, &fake_exe, Some(&res_dir), "0.2.5")
@@ -793,7 +1085,7 @@ mod tests {
             base_dir
                 .join("pkg")
                 .join("0.2.5")
-                .join("folderpainter_context_menu.dll")
+                .join(SHELL_EXT_DLL_NAME)
                 .exists()
         );
         assert!(!stale_pkg.exists(), "Stale pkg directory should be pruned");
@@ -890,5 +1182,36 @@ mod tests {
                 opt_out: true,
             }
         );
+    }
+
+    #[test]
+    fn test_escape_powershell_single_quoted() {
+        assert_eq!(
+            escape_powershell_single_quoted(r"C:\Users\O'Connor\AppData\Local\pkg"),
+            r"C:\Users\O''Connor\AppData\Local\pkg"
+        );
+    }
+
+    #[test]
+    fn test_should_auto_enable_classic_guards() {
+        let prod = Path::new(r"C:\Program Files\FolderPainter\FolderPainter.exe");
+        let dev = Path::new(r"D:\Repo\src-tauri\target\debug\folderpainter.exe");
+        let default_settings = ContextMenuSettings::default();
+        let win11_settings = ContextMenuSettings {
+            classic_opt_out: false,
+            preferred_mode: "win11_modern".to_string(),
+        };
+        let opted_out = ContextMenuSettings {
+            classic_opt_out: true,
+            preferred_mode: "off".to_string(),
+        };
+
+        assert!(should_auto_enable_classic(false, prod, &default_settings, false, false));
+        assert!(!should_auto_enable_classic(true, prod, &default_settings, false, false));
+        assert!(!should_auto_enable_classic(false, dev, &default_settings, false, false));
+        assert!(!should_auto_enable_classic(false, prod, &opted_out, false, false));
+        assert!(!should_auto_enable_classic(false, prod, &win11_settings, false, false));
+        assert!(!should_auto_enable_classic(false, prod, &default_settings, true, false));
+        assert!(!should_auto_enable_classic(false, prod, &default_settings, false, true));
     }
 }

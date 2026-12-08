@@ -20,6 +20,7 @@ import {
   Wrench,
   History,
   Wand2,
+  MousePointerClick,
 } from "lucide-react";
 import logoUrl from "./assets/logo.png";
 import { IconLibraryTab } from "./components/IconLibraryTab";
@@ -28,6 +29,7 @@ import { CachedIconImage } from "./components/CachedIconImage";
 import { ColorWheel } from "./components/ColorWheel";
 import { CustomIconTab } from "./components/CustomIconTab";
 import { IconDesignerTab } from "./components/IconDesignerTab";
+import { ContextMenuModal } from "./components/ContextMenuModal";
 import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
@@ -46,6 +48,7 @@ export default function App() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showContextMenuModal, setShowContextMenuModal] = useState(false);
 
   // Disable default browser right-click context menu
   useEffect(() => {
@@ -512,8 +515,18 @@ export default function App() {
             </button>
           </div>
 
-          {/* Action Buttons: Repair + Updates + Theme */}
+          {/* Action Buttons: Context Menu + Repair + Updates + Theme */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Explorer Context Menu Settings Button */}
+            <button
+              onClick={() => setShowContextMenuModal(true)}
+              title="Configure Windows Explorer right-click context menu"
+              className="px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-lg transition-colors border border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5"
+            >
+              <MousePointerClick className="w-3.5 h-3.5 text-blue-500" />
+              <span className="hidden sm:inline">Context Menu</span>
+            </button>
+
             {/* Shell Icon Repair Button */}
             <button
               onClick={handleRepairIcons}
@@ -803,6 +816,11 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <ContextMenuModal
+        isOpen={showContextMenuModal}
+        onClose={() => setShowContextMenuModal(false)}
+      />
     </div>
   );
 }
