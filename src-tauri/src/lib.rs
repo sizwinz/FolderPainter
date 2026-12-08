@@ -29,7 +29,9 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let cli_action = cli::parse_cli_args(&args);
     match cli::execute_headless_action(&cli_action) {
         Ok(true) => return,
@@ -64,11 +66,13 @@ pub fn run() {
         .manage(LaunchFolderState(Mutex::new(initial_folder)))
         .setup(|app| {
             let res_dir = app.path().resource_dir().ok();
-            apply_startup_context_menu_sync(
-                cfg!(debug_assertions),
-                res_dir.as_deref(),
-                env!("CARGO_PKG_VERSION"),
-            );
+            std::thread::spawn(move || {
+                apply_startup_context_menu_sync(
+                    cfg!(debug_assertions),
+                    res_dir.as_deref(),
+                    env!("CARGO_PKG_VERSION"),
+                );
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

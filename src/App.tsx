@@ -33,7 +33,7 @@ import { ContextMenuModal } from "./components/ContextMenuModal";
 import { useTheme } from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
-import { repairIconCache, selectFolderDialog } from "./lib/invoke";
+import { repairIconCache, selectFolderDialog, getContextMenuStatus } from "./lib/invoke";
 import type { MainTabType } from "./lib/types";
 
 export default function App() {
@@ -49,6 +49,13 @@ export default function App() {
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showContextMenuModal, setShowContextMenuModal] = useState(false);
+  const [contextMenuActive, setContextMenuActive] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getContextMenuStatus()
+      .then((status) => setContextMenuActive(status.mode !== "off"))
+      .catch(() => {});
+  }, []);
 
   // Disable default browser right-click context menu
   useEffect(() => {
@@ -525,6 +532,13 @@ export default function App() {
             >
               <MousePointerClick className="w-3.5 h-3.5 text-blue-500" />
               <span className="hidden sm:inline">Context Menu</span>
+              {contextMenuActive !== null && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    contextMenuActive ? "bg-emerald-500" : "bg-zinc-400 dark:bg-zinc-600"
+                  }`}
+                />
+              )}
             </button>
 
             {/* Shell Icon Repair Button */}
@@ -820,6 +834,7 @@ export default function App() {
       <ContextMenuModal
         isOpen={showContextMenuModal}
         onClose={() => setShowContextMenuModal(false)}
+        onStatusChange={(status) => setContextMenuActive(status.mode !== "off")}
       />
     </div>
   );

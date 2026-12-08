@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,6 +6,8 @@ import {
   Loader2,
   MousePointerClick,
   PowerOff,
+  RefreshCw,
+  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
@@ -15,23 +17,38 @@ import type { ContextMenuMode, ContextMenuStatus } from "../lib/types";
 interface ContextMenuModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onStatusChange?: (status: ContextMenuStatus) => void;
 }
 
-export function ContextMenuModal({ isOpen, onClose }: ContextMenuModalProps) {
+export function ContextMenuModal({
+  isOpen,
+  onClose,
+  onStatusChange,
+}: ContextMenuModalProps) {
   const [status, setStatus] = useState<ContextMenuStatus | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showCertTrustRetry, setShowCertTrustRetry] = useState(false);
+  const onCloseRef = useRef(onClose);
+  const onStatusChangeRef = useRef(onStatusChange);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onStatusChangeRef.current = onStatusChange;
+  });
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
     setError(null);
+    setShowCertTrustRetry(false);
     setIsLoading(true);
     getContextMenuStatus()
       .then((nextStatus) => {
         if (!cancelled) {
           setStatus(nextStatus);
+          onStatusChangeRef.current?.(nextStatus);
         }
       })
       .catch((err) => {
@@ -45,22 +62,44 @@ export function ContextMenuModal({ isOpen, onClose }: ContextMenuModalProps) {
         }
       });
 
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const handleSelectMode = async (mode: ContextMenuMode) => {
+  const handleSelectMode = async (
+    mode: ContextMenuMode,
+    trustCertIfNeeded = false
+  ) => {
     if (isUpdating) return;
     setError(null);
+    setShowCertTrustRetry(false);
     setIsUpdating(true);
     try {
-      const updated = await setContextMenuMode(mode);
+      const updated = await setContextMenuMode(mode, trustCertIfNeeded);
       setStatus(updated);
+      onStatusChange?.(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (
+        mode === "win11_modern" &&
+        !trustCertIfNeeded &&
+        status &&
+        !status.developer_mode_enabled &&
+        status.has_msix_artifacts
+      ) {
+        setShowCertTrustRetry(true);
+      }
     } finally {
       setIsUpdating(false);
     }
@@ -111,9 +150,24 @@ export function ContextMenuModal({ isOpen, onClose }: ContextMenuModalProps) {
         {/* Body */}
         <div className="p-5 space-y-3">
           {error && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="leading-relaxed">{error}</span>
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 space-y-2 text-xs text-red-700 dark:text-red-300">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
+              </div>
+              {showCertTrustRetry && (
+                <div className="pl-6">
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleSelectMode("win11_modern", true)}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-red-600 hover:bg-red-700 text-white inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Trust Signed Package Certificate (UAC)</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -255,12 +309,27 @@ export function ContextMenuModal({ isOpen, onClose }: ContextMenuModalProps) {
               <span>FolderPainter</span>
             )}
           </div>
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-colors shrink-0"
-          >
-            Close
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {status && (
+              <button
+                type="button"
+                disabled={isUpdating || isLoading}
+                onClick={() => handleSelectMode(status.mode)}
+                title="Re-sync menu icons and executable paths"
+                className="px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-colors inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? "animate-spin" : ""}`} />
+                <span>Re-sync</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-lg transition-colors"
+            >
+              Close
+            </button>
+          </div>
         </div>
       </div>
     </div>

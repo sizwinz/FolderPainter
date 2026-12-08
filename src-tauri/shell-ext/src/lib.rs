@@ -3,7 +3,10 @@ pub mod commands;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::{implement, BOOL, GUID, HRESULT, Interface, IUnknown, Ref, Result};
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, E_NOINTERFACE, E_POINTER, HINSTANCE, S_FALSE, S_OK, TRUE};
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_INVALIDARG, E_POINTER, HINSTANCE,
+    S_FALSE, S_OK, TRUE,
+};
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::UI::Shell::IExplorerCommand;
 
@@ -49,7 +52,7 @@ impl IClassFactory_Impl for FolderPainterFactory_Impl {
         }
         unsafe { *object = core::ptr::null_mut() };
         if !outer.is_null() {
-            return Err(E_NOINTERFACE.into());
+            return Err(CLASS_E_NOAGGREGATION.into());
         }
         if iid.is_null() {
             return Err(E_INVALIDARG.into());
