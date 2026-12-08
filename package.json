@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:context-menu": "powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/scripts/build-context-menu.ps1",
     "preview": "vite preview",
     "tauri": "tauri"
   },
