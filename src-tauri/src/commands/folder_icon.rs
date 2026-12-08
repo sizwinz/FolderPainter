@@ -2,6 +2,18 @@ use crate::shell::{attributes, desktop_ini, notify};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub struct LaunchFolderState(pub Mutex<Option<String>>);
+
+pub fn take_launch_folder_inner(state: &LaunchFolderState) -> Option<String> {
+    state.0.lock().ok().and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+pub fn take_launch_folder(state: tauri::State<'_, LaunchFolderState>) -> Option<String> {
+    take_launch_folder_inner(&state)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FolderIconPreview {
