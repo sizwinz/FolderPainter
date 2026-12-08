@@ -1,0 +1,894 @@
+use crate::cli::preset_id_from_name;
+use crate::commands::color_icons::{
+    DEFAULT_WINDOWS_FOLDER_PNG, build_preset_ico_bytes, encode_multi_res_ico, list_preset_colors,
+};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
+#[cfg(windows)]
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
+};
+#[cfg(windows)]
+use windows::core::{HSTRING, PCWSTR};
+
+const APP_ICO_BYTES: &[u8] = include_bytes!("../../icons/icon.ico");
+const CLASSES_BASE: &str = r"Software\Classes";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMenuMode {
+    Off,
+    Classic,
+    Win11Modern,
+}
+
+impl ContextMenuMode {
+    pub fn from_str_mode(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "classic" => Ok(Self::Classic),
+            "win11_modern" => Ok(Self::Win11Modern),
+            other => Err(format!("Unknown context menu mode: {}", other)),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Classic => "classic",
+            Self::Win11Modern => "win11_modern",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextMenuStatus {
+    pub mode: String,
+    pub classic_enabled: bool,
+    pub win11_modern_enabled: bool,
+    pub classic_opt_out: bool,
+    pub win11_supported: bool,
+    pub developer_mode_enabled: bool,
+    pub has_msix_artifacts: bool,
+    pub exe_path: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextMenuSettings {
+    #[serde(default)]
+    pub classic_opt_out: bool,
+    #[serde(default = "default_preferred_mode")]
+    pub preferred_mode: String,
+}
+
+fn default_preferred_mode() -> String {
+    "auto".to_string()
+}
+
+impl Default for ContextMenuSettings {
+    fn default() -> Self {
+        Self {
+            classic_opt_out: false,
+            preferred_mode: default_preferred_mode(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextMenuItem {
+    pub id: String,
+    pub title: String,
+    pub ico_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextMenuManifest {
+    pub version: u32,
+    pub title: String,
+    pub exe_path: String,
+    pub app_icon_path: String,
+    pub restore_icon_path: String,
+    pub items: Vec<ContextMenuItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeTransitionPlan {
+    pub write_classic: bool,
+    pub remove_classic: bool,
+    pub register_win11: bool,
+    pub unregister_win11: bool,
+    pub opt_out: bool,
+}
+
+pub fn plan_mode_transition(target: &ContextMenuMode) -> ModeTransitionPlan {
+    match target {
+        ContextMenuMode::Off => ModeTransitionPlan {
+            write_classic: false,
+            remove_classic: true,
+            register_win11: false,
+            unregister_win11: true,
+            opt_out: true,
+        },
+        ContextMenuMode::Classic => ModeTransitionPlan {
+            write_classic: true,
+            remove_classic: false,
+            register_win11: false,
+            unregister_win11: true,
+            opt_out: false,
+        },
+        ContextMenuMode::Win11Modern => ModeTransitionPlan {
+            write_classic: false,
+            remove_classic: true,
+            register_win11: true,
+            unregister_win11: false,
+            opt_out: false,
+        },
+    }
+}
+
+pub fn get_app_data_dir() -> Result<PathBuf, String> {
+    let dir = dirs::data_local_dir()
+        .ok_or_else(|| "Unable to resolve local AppData directory".to_string())?
+        .join("FolderPainter");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create AppData directory: {}", e))?;
+    Ok(dir)
+}
+
+pub fn get_context_menu_dir() -> Result<PathBuf, String> {
+    Ok(get_app_data_dir()?.join("context_menu"))
+}
+
+pub fn get_settings_path() -> Result<PathBuf, String> {
+    Ok(get_app_data_dir()?.join("settings.json"))
+}
+
+pub fn load_settings_from_path(path: &Path) -> ContextMenuSettings {
+    if !path.exists() {
+        return ContextMenuSettings::default();
+    }
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ContextMenuSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings_to_path(path: &Path, settings: &ContextMenuSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {}", dst.display(), e))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("Failed to read {}: {}", src.display(), e))?;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("Failed to copy {}: {}", src_path.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn prune_old_staged_packages(pkg_root: &Path, keep_version: &str) {
+    let Ok(entries) = fs::read_dir(pkg_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name != keep_version {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+    }
+}
+
+pub fn provision_context_menu_files(
+    base_dir: &Path,
+    exe_path: &Path,
+    resource_dir: Option<&Path>,
+    app_version: &str,
+) -> Result<ContextMenuManifest, String> {
+    let icons_dir = base_dir.join("icons");
+    fs::create_dir_all(&icons_dir)
+        .map_err(|e| format!("Failed to create context menu icons dir: {}", e))?;
+
+    let app_icon_path = icons_dir.join("app.ico");
+    if !app_icon_path.exists() {
+        fs::write(&app_icon_path, APP_ICO_BYTES)
+            .map_err(|e| format!("Failed to write app.ico: {}", e))?;
+    }
+
+    let restore_icon_path = icons_dir.join("restore.ico");
+    if !restore_icon_path.exists() {
+        let default_img = image::load_from_memory(DEFAULT_WINDOWS_FOLDER_PNG)
+            .map_err(|e| format!("Failed to decode default folder PNG: {}", e))?
+            .to_rgba8();
+        let restore_ico = encode_multi_res_ico(&default_img)
+            .map_err(|e| format!("Failed to encode restore.ico: {}", e))?;
+        fs::write(&restore_icon_path, restore_ico)
+            .map_err(|e| format!("Failed to write restore.ico: {}", e))?;
+    }
+
+    let mut items = Vec::new();
+    for preset in list_preset_colors() {
+        let id = preset_id_from_name(&preset.name);
+        let ico_path = icons_dir.join(format!("{}.ico", id));
+        if !ico_path.exists() {
+            let ico_bytes = build_preset_ico_bytes(preset.hue, preset.saturation, preset.lightness)?;
+            fs::write(&ico_path, ico_bytes)
+                .map_err(|e| format!("Failed to write preset icon {}: {}", id, e))?;
+        }
+        items.push(ContextMenuItem {
+            id,
+            title: preset.name,
+            ico_path: ico_path.to_string_lossy().to_string(),
+        });
+    }
+
+    if let Some(res_root) = resource_dir {
+        let ctx_res = res_root.join("context_menu");
+        if ctx_res.exists() && ctx_res.is_dir() {
+            let pkg_root = base_dir.join("pkg");
+            let target_pkg = pkg_root.join(app_version);
+            let _ = copy_dir_recursive(&ctx_res, &target_pkg);
+            prune_old_staged_packages(&pkg_root, app_version);
+        }
+    }
+
+    let manifest = ContextMenuManifest {
+        version: 1,
+        title: "Change Folder Icon".to_string(),
+        exe_path: exe_path.to_string_lossy().to_string(),
+        app_icon_path: app_icon_path.to_string_lossy().to_string(),
+        restore_icon_path: restore_icon_path.to_string_lossy().to_string(),
+        items,
+    };
+
+    let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    fs::write(base_dir.join("menu.json"), json)
+        .map_err(|e| format!("Failed to write menu.json: {}", e))?;
+
+    Ok(manifest)
+}
+
+#[cfg(windows)]
+fn to_wide_sz_bytes(value: &str) -> Vec<u8> {
+    let mut wide: Vec<u16> = value.encode_utf16().collect();
+    wide.push(0);
+    wide.iter().flat_map(|u| u.to_le_bytes()).collect()
+}
+
+#[cfg(windows)]
+fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_READ,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW failed for {}: {:?}", subkey, res));
+    }
+
+    let name_w = value_name.map(HSTRING::from);
+    let name_pcwstr = name_w
+        .as_ref()
+        .map(|s| PCWSTR(s.as_ptr()))
+        .unwrap_or(PCWSTR::null());
+    let bytes = to_wide_sz_bytes(data);
+    let set_res = unsafe { RegSetValueExW(hkey, name_pcwstr, None, REG_SZ, Some(&bytes)) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if set_res != ERROR_SUCCESS {
+        return Err(format!(
+            "RegSetValueExW failed for {} ({:?}): {:?}",
+            subkey, value_name, set_res
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reg_set_dword(subkey: &str, value_name: &str, data: u32) -> Result<(), String> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_READ,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW failed for {}: {:?}", subkey, res));
+    }
+
+    let name_w = HSTRING::from(value_name);
+    let bytes = data.to_le_bytes();
+    let set_res = unsafe { RegSetValueExW(hkey, &name_w, None, REG_DWORD, Some(&bytes)) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if set_res != ERROR_SUCCESS {
+        return Err(format!(
+            "RegSetValueExW DWORD failed for {} ({}): {:?}",
+            subkey, value_name, set_res
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reg_key_exists(subkey: &str) -> bool {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey_w, None, KEY_READ, &mut hkey) };
+    if res == ERROR_SUCCESS {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn reg_delete_tree_if_present(subkey: &str) -> Result<(), String> {
+    let subkey_w = HSTRING::from(subkey);
+    let res = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &subkey_w) };
+    // ERROR_FILE_NOT_FOUND (2) or ERROR_PATH_NOT_FOUND (3) are expected when already absent
+    if res == ERROR_SUCCESS || res == WIN32_ERROR(2) || res == WIN32_ERROR(3) {
+        Ok(())
+    } else {
+        Err(format!("RegDeleteTreeW failed for {}: {:?}", subkey, res))
+    }
+}
+
+pub fn write_classic_registry_under(
+    base_classes_key: &str,
+    manifest: &ContextMenuManifest,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (base_classes_key, manifest);
+        return Err("Windows Registry integration is only supported on Windows".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let subcommands_rel = if base_classes_key.eq_ignore_ascii_case(CLASSES_BASE) {
+            r"Directory\ContextMenus\FolderPainter".to_string()
+        } else {
+            format!(
+                r"{}\Directory\ContextMenus\FolderPainter",
+                base_classes_key
+                    .trim_start_matches(r"Software\Classes\")
+                    .trim_start_matches(r"Software\Classes")
+            )
+        };
+
+        let parent_keys = [
+            format!(r"{}\Directory\shell\FolderPainter", base_classes_key),
+            format!(r"{}\Directory\Background\shell\FolderPainter", base_classes_key),
+        ];
+
+        for key in &parent_keys {
+            reg_set_sz(key, Some("MUIVerb"), &manifest.title)?;
+            reg_set_sz(key, Some("Icon"), &manifest.app_icon_path)?;
+            reg_set_sz(key, Some("ExtendedSubCommandsKey"), &subcommands_rel)?;
+        }
+
+        let shell_root = format!(r"{}\Directory\ContextMenus\FolderPainter\shell", base_classes_key);
+        let _ = reg_delete_tree_if_present(&shell_root);
+
+        for (idx, item) in manifest.items.iter().enumerate() {
+            let verb_key = format!(r"{}\{:02}_{}", shell_root, idx, item.id);
+            let cmd_key = format!(r"{}\command", verb_key);
+            let cmd = format!("\"{}\" --context-apply {} \"%V\"", manifest.exe_path, item.id);
+            reg_set_sz(&verb_key, Some("MUIVerb"), &item.title)?;
+            reg_set_sz(&verb_key, Some("Icon"), &item.ico_path)?;
+            reg_set_sz(&cmd_key, None, &cmd)?;
+        }
+
+        let restore_key = format!(r"{}\90_restore", shell_root);
+        let restore_cmd_key = format!(r"{}\command", restore_key);
+        let restore_cmd = format!("\"{}\" --context-restore \"%V\"", manifest.exe_path);
+        reg_set_sz(&restore_key, Some("MUIVerb"), "Restore Default Icon")?;
+        reg_set_sz(&restore_key, Some("Icon"), &manifest.restore_icon_path)?;
+        reg_set_dword(&restore_key, "CommandFlags", 0x20)?;
+        reg_set_sz(&restore_cmd_key, None, &restore_cmd)?;
+
+        let open_key = format!(r"{}\99_open", shell_root);
+        let open_cmd_key = format!(r"{}\command", open_key);
+        let open_cmd = format!("\"{}\" --folder \"%V\"", manifest.exe_path);
+        reg_set_sz(&open_key, Some("MUIVerb"), "More Icons (Open FolderPainter)...")?;
+        reg_set_sz(&open_key, Some("Icon"), &manifest.app_icon_path)?;
+        reg_set_dword(&open_key, "CommandFlags", 0x20)?;
+        reg_set_sz(&open_cmd_key, None, &open_cmd)?;
+
+        Ok(())
+    }
+}
+
+pub fn remove_classic_registry_under(base_classes_key: &str) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = base_classes_key;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        reg_delete_tree_if_present(&format!(r"{}\Directory\shell\FolderPainter", base_classes_key))?;
+        reg_delete_tree_if_present(&format!(
+            r"{}\Directory\Background\shell\FolderPainter",
+            base_classes_key
+        ))?;
+        reg_delete_tree_if_present(&format!(
+            r"{}\Directory\ContextMenus\FolderPainter",
+            base_classes_key
+        ))?;
+
+        if !base_classes_key.eq_ignore_ascii_case(CLASSES_BASE)
+            && base_classes_key.starts_with(r"Software\Classes\FolderPainterTest_")
+        {
+            reg_delete_tree_if_present(base_classes_key)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn check_classic_registry_under(base_classes_key: &str) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = base_classes_key;
+        return false;
+    }
+
+    #[cfg(windows)]
+    {
+        reg_key_exists(&format!(r"{}\Directory\shell\FolderPainter", base_classes_key))
+            && reg_key_exists(&format!(
+                r"{}\Directory\ContextMenus\FolderPainter\shell",
+                base_classes_key
+            ))
+    }
+}
+
+#[cfg(windows)]
+fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &subkey_w, None, KEY_READ, &mut hkey) } != ERROR_SUCCESS {
+        return None;
+    }
+    let name_w = HSTRING::from(value_name);
+    let mut len: u32 = 0;
+    let status = unsafe { RegQueryValueExW(hkey, &name_w, None, None, None, Some(&mut len)) };
+    if status != ERROR_SUCCESS || len == 0 {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    let status2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            &name_w,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if status2 != ERROR_SUCCESS {
+        return None;
+    }
+    let u16s: Vec<u16> = buf
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&v| v != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&u16s))
+}
+
+#[cfg(windows)]
+fn read_hklm_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &subkey_w, None, KEY_READ, &mut hkey) } != ERROR_SUCCESS {
+        return None;
+    }
+    let name_w = HSTRING::from(value_name);
+    let mut buf = [0u8; 4];
+    let mut len = 4u32;
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            &name_w,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if status == ERROR_SUCCESS && len == 4 {
+        Some(u32::from_le_bytes(buf))
+    } else {
+        None
+    }
+}
+
+pub fn is_windows_11() -> bool {
+    #[cfg(windows)]
+    {
+        read_hklm_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuildNumber",
+        )
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|build| build >= 22000)
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn is_developer_mode_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        read_hklm_dword(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            "AllowDevelopmentWithoutDevLicense",
+        ) == Some(1)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn current_exe_or_fallback() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("FolderPainter.exe"))
+}
+
+pub fn is_dev_executable(exe_path: &Path) -> bool {
+    let normalized = exe_path.to_string_lossy().to_ascii_lowercase();
+    normalized.contains(r"\target\debug\") || normalized.contains("/target/debug/")
+}
+
+pub fn register_classic_cli_if_allowed() -> Result<(), String> {
+    let settings_path = get_settings_path()?;
+    let settings = load_settings_from_path(&settings_path);
+    if settings.classic_opt_out {
+        return Ok(());
+    }
+    let ctx_dir = get_context_menu_dir()?;
+    let exe_path = current_exe_or_fallback();
+    let manifest = provision_context_menu_files(&ctx_dir, &exe_path, None, env!("CARGO_PKG_VERSION"))?;
+    write_classic_registry_under(CLASSES_BASE, &manifest)
+}
+
+pub fn uninstall_cleanup_cli() -> Result<(), String> {
+    let _ = remove_classic_registry_under(CLASSES_BASE);
+    if let Ok(ctx_dir) = get_context_menu_dir() {
+        let _ = fs::remove_dir_all(&ctx_dir);
+    }
+    Ok(())
+}
+
+pub fn apply_startup_context_menu_sync(
+    is_dev_build: bool,
+    resource_dir: Option<&Path>,
+    app_version: &str,
+) {
+    let Ok(ctx_dir) = get_context_menu_dir() else {
+        return;
+    };
+    let Ok(settings_path) = get_settings_path() else {
+        return;
+    };
+    let settings = load_settings_from_path(&settings_path);
+    let exe_path = current_exe_or_fallback();
+
+    let classic_enabled = check_classic_registry_under(CLASSES_BASE);
+
+    if !is_dev_build && !is_dev_executable(&exe_path) && !settings.classic_opt_out && !classic_enabled {
+        if let Ok(manifest) =
+            provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version)
+        {
+            let _ = write_classic_registry_under(CLASSES_BASE, &manifest);
+        }
+        return;
+    }
+
+    if classic_enabled {
+        let menu_file = ctx_dir.join("menu.json");
+        let needs_refresh = fs::read_to_string(&menu_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ContextMenuManifest>(&raw).ok())
+            .map(|m| m.exe_path != exe_path.to_string_lossy())
+            .unwrap_or(true);
+        if needs_refresh && (!is_dev_build || menu_file.exists()) {
+            if let Ok(manifest) =
+                provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version)
+            {
+                let _ = write_classic_registry_under(CLASSES_BASE, &manifest);
+            }
+        }
+    } else if let Some(res) = resource_dir {
+        let pkg_root = ctx_dir.join("pkg");
+        let target_pkg = pkg_root.join(app_version);
+        if !target_pkg.exists() && res.join("context_menu").exists() {
+            let _ = provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version);
+        } else {
+            prune_old_staged_packages(&pkg_root, app_version);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatus, String> {
+    use tauri::Manager;
+    let settings_path = get_settings_path()?;
+    let settings = load_settings_from_path(&settings_path);
+    let classic_enabled = check_classic_registry_under(CLASSES_BASE);
+    let exe_path = current_exe_or_fallback();
+    let resource_dir = app.path().resource_dir().ok();
+    let ctx_dir = get_context_menu_dir()?;
+    let version = env!("CARGO_PKG_VERSION").to_string();
+
+    let has_staged = ctx_dir
+        .join("pkg")
+        .join(&version)
+        .join("folderpainter_context_menu.dll")
+        .exists();
+    let has_bundled = resource_dir
+        .as_ref()
+        .map(|r| r.join("context_menu").join("folderpainter_context_menu.dll").exists())
+        .unwrap_or(false);
+
+    let mode = if classic_enabled {
+        ContextMenuMode::Classic.as_str().to_string()
+    } else {
+        ContextMenuMode::Off.as_str().to_string()
+    };
+
+    Ok(ContextMenuStatus {
+        mode,
+        classic_enabled,
+        win11_modern_enabled: false,
+        classic_opt_out: settings.classic_opt_out,
+        win11_supported: is_windows_11(),
+        developer_mode_enabled: is_developer_mode_enabled(),
+        has_msix_artifacts: has_staged || has_bundled,
+        exe_path: exe_path.to_string_lossy().to_string(),
+        version,
+    })
+}
+
+#[tauri::command]
+pub fn set_context_menu_mode(
+    app: tauri::AppHandle,
+    mode: String,
+    trust_cert_if_needed: Option<bool>,
+) -> Result<ContextMenuStatus, String> {
+    use tauri::Manager;
+    let _ = trust_cert_if_needed;
+    let target = ContextMenuMode::from_str_mode(&mode)?;
+    let plan = plan_mode_transition(&target);
+
+    let ctx_dir = get_context_menu_dir()?;
+    let settings_path = get_settings_path()?;
+    let mut settings = load_settings_from_path(&settings_path);
+    settings.classic_opt_out = plan.opt_out;
+    settings.preferred_mode = target.as_str().to_string();
+    save_settings_to_path(&settings_path, &settings)?;
+
+    let exe_path = current_exe_or_fallback();
+    let resource_dir = app.path().resource_dir().ok();
+
+    if plan.remove_classic {
+        remove_classic_registry_under(CLASSES_BASE)?;
+    }
+
+    if plan.write_classic {
+        let manifest = provision_context_menu_files(
+            &ctx_dir,
+            &exe_path,
+            resource_dir.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        )?;
+        write_classic_registry_under(CLASSES_BASE, &manifest)?;
+    }
+
+    if plan.register_win11 {
+        return Err("Windows 11 modern Sparse MSIX activation is completed in Task 6".to_string());
+    }
+
+    get_context_menu_status(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn test_provision_context_menu_writes_manifest_icons_and_prunes_old_pkg() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fp_ctx_prov_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let res_dir = temp_dir.join("resources");
+        let ctx_res = res_dir.join("context_menu");
+        fs::create_dir_all(ctx_res.join("Assets")).unwrap();
+        fs::write(ctx_res.join("folderpainter_context_menu.dll"), b"dll").unwrap();
+        fs::write(ctx_res.join("AppxManifest.xml"), b"<Package/>").unwrap();
+        fs::write(ctx_res.join("Assets").join("StoreLogo.png"), b"png").unwrap();
+
+        let base_dir = temp_dir.join("context_menu");
+        let stale_pkg = base_dir.join("pkg").join("0.2.3");
+        fs::create_dir_all(&stale_pkg).unwrap();
+        fs::write(stale_pkg.join("folderpainter_context_menu.dll"), b"old").unwrap();
+
+        let fake_exe = temp_dir.join("FolderPainter.exe");
+        let manifest = provision_context_menu_files(&base_dir, &fake_exe, Some(&res_dir), "0.2.5")
+            .expect("should provision menu files");
+
+        assert!(base_dir.join("menu.json").exists());
+        assert!(Path::new(&manifest.app_icon_path).exists());
+        assert!(Path::new(&manifest.restore_icon_path).exists());
+        assert_eq!(manifest.items.len(), 13);
+        for item in &manifest.items {
+            assert!(Path::new(&item.ico_path).exists());
+        }
+        assert!(
+            base_dir
+                .join("pkg")
+                .join("0.2.5")
+                .join("folderpainter_context_menu.dll")
+                .exists()
+        );
+        assert!(!stale_pkg.exists(), "Stale pkg directory should be pruned");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_hkcu_registry_roundtrip_isolated_test_key() {
+        let unique_base = format!(
+            r"Software\Classes\FolderPainterTest_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let manifest = ContextMenuManifest {
+            version: 1,
+            title: "Change Folder Icon".to_string(),
+            exe_path: r"C:\Apps\FolderPainter.exe".to_string(),
+            app_icon_path: r"C:\Apps\app.ico".to_string(),
+            restore_icon_path: r"C:\Apps\restore.ico".to_string(),
+            items: vec![ContextMenuItem {
+                id: "crimson_red".to_string(),
+                title: "Crimson Red".to_string(),
+                ico_path: r"C:\Apps\red.ico".to_string(),
+            }],
+        };
+
+        write_classic_registry_under(&unique_base, &manifest).expect("write test registry keys");
+        assert!(check_classic_registry_under(&unique_base));
+
+        remove_classic_registry_under(&unique_base).expect("cleanup test registry keys");
+        assert!(!check_classic_registry_under(&unique_base));
+    }
+
+    #[test]
+    fn test_settings_opt_out_persists() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fp_ctx_set_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("settings.json");
+
+        let saved = ContextMenuSettings {
+            classic_opt_out: true,
+            preferred_mode: "off".to_string(),
+        };
+        save_settings_to_path(&path, &saved).unwrap();
+        let loaded = load_settings_from_path(&path);
+        assert_eq!(loaded, saved);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_mode_transition_plan_suppresses_classic_for_win11() {
+        let to_win11 = plan_mode_transition(&ContextMenuMode::Win11Modern);
+        assert_eq!(
+            to_win11,
+            ModeTransitionPlan {
+                write_classic: false,
+                remove_classic: true,
+                register_win11: true,
+                unregister_win11: false,
+                opt_out: false,
+            }
+        );
+
+        let to_classic = plan_mode_transition(&ContextMenuMode::Classic);
+        assert_eq!(
+            to_classic,
+            ModeTransitionPlan {
+                write_classic: true,
+                remove_classic: false,
+                register_win11: false,
+                unregister_win11: true,
+                opt_out: false,
+            }
+        );
+
+        let to_off = plan_mode_transition(&ContextMenuMode::Off);
+        assert_eq!(
+            to_off,
+            ModeTransitionPlan {
+                write_classic: false,
+                remove_classic: true,
+                register_win11: false,
+                unregister_win11: true,
+                opt_out: true,
+            }
+        );
+    }
+}

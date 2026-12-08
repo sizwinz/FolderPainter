@@ -217,6 +217,23 @@ pub struct GeneratedIconResult {
     pub preview_data_url: String,
 }
 
+pub fn build_preset_ico_bytes(hue: f32, saturation: f32, lightness: f32) -> Result<Vec<u8>, String> {
+    if is_default_windows_color(hue, saturation, lightness) {
+        let img256 = image::load_from_memory(DEFAULT_WINDOWS_FOLDER_PNG)
+            .map_err(|e| format!("Failed to decode default folder PNG: {}", e))?
+            .to_rgba8();
+        return encode_multi_res_ico(&img256)
+            .map_err(|e| format!("Failed to encode ICO file: {}", e));
+    }
+
+    if let Some((ico_bytes, _)) = get_authentic_preset(hue, saturation, lightness) {
+        return Ok(ico_bytes.to_vec());
+    }
+
+    let img256 = tint_windows_folder(hue, saturation, lightness);
+    encode_multi_res_ico(&img256).map_err(|e| format!("Failed to encode ICO file: {}", e))
+}
+
 #[tauri::command]
 pub fn get_default_folder_preview() -> Result<String, String> {
     let b64 = base64_encode(DEFAULT_WINDOWS_FOLDER_PNG);

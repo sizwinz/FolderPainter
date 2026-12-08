@@ -1,4 +1,5 @@
 use crate::commands::color_icons::{generate_color_icon, list_preset_colors};
+use crate::commands::context_menu::{register_classic_cli_if_allowed, uninstall_cleanup_cli};
 use crate::commands::folder_icon::{apply_icon_tree, get_current_icon, restore_icon_tree};
 use crate::commands::undo::UndoManager;
 use std::path::Path;
@@ -164,7 +165,14 @@ pub fn execute_headless_action(action: &CliAction) -> Result<bool, String> {
             }
             Ok(true)
         }
-        CliAction::ContextRegisterClassic | CliAction::UninstallCleanup => Ok(true),
+        CliAction::ContextRegisterClassic => {
+            register_classic_cli_if_allowed()?;
+            Ok(true)
+        }
+        CliAction::UninstallCleanup => {
+            uninstall_cleanup_cli()?;
+            Ok(true)
+        }
         CliAction::None | CliAction::OpenFolder(_) => Ok(false),
     }
 }
