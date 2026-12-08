@@ -7,3 +7,4 @@ pub mod window_theme;
 pub mod nsis_assets;
 pub mod icon_repair;
 pub mod icon_designer;
+pub mod context_menu;

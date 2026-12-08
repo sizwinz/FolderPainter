@@ -5,6 +5,9 @@ pub mod shell;
 use commands::color_icons::{
     generate_color_icon, get_default_folder_preview, list_preset_colors,
 };
+use commands::context_menu::{
+    apply_startup_context_menu_sync, get_context_menu_status, set_context_menu_mode,
+};
 use commands::folder_icon::{
     LaunchFolderState, apply_icon, get_current_icon, get_folder_current_icon_preview,
     restore_icon, take_launch_folder,
@@ -59,6 +62,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(UndoManager::new()) as UndoManagerState)
         .manage(LaunchFolderState(Mutex::new(initial_folder)))
+        .setup(|app| {
+            let res_dir = app.path().resource_dir().ok();
+            apply_startup_context_menu_sync(
+                cfg!(debug_assertions),
+                res_dir.as_deref(),
+                env!("CARGO_PKG_VERSION"),
+            );
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Focused(true) = event {
                 let state: tauri::State<'_, UndoManagerState> = window.state();
@@ -95,6 +107,8 @@ pub fn run() {
             generate_designed_icon,
             set_window_theme,
             take_launch_folder,
+            get_context_menu_status,
+            set_context_menu_mode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
