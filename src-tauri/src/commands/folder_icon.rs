@@ -156,8 +156,18 @@ pub fn apply_icon_tree(folder: &Path, icon_path: &str, recursive: bool) -> Resul
             .map_err(|e| format!("Failed to write icon resource: {}", e))?;
         attributes::set_folder_system(dir)
             .map_err(|e| format!("Failed to set system attribute: {}", e))?;
-        notify::refresh_folder(dir);
+        if recursive {
+            if dir != folder {
+                notify::refresh_folder_lightweight(dir);
+            }
+        } else {
+            notify::refresh_folder(dir);
+        }
         count += 1;
+    }
+
+    if recursive {
+        notify::refresh_folder(folder);
     }
 
     Ok(count)
@@ -175,8 +185,18 @@ pub fn restore_icon_tree(folder: &Path, recursive: bool) -> Result<u32, String> 
             .map_err(|e| format!("Failed to remove icon resource: {}", e))?;
         attributes::clear_folder_system(dir)
             .map_err(|e| format!("Failed to reset folder attributes: {}", e))?;
-        notify::refresh_folder(dir);
+        if recursive {
+            if dir != folder {
+                notify::refresh_folder_lightweight(dir);
+            }
+        } else {
+            notify::refresh_folder(dir);
+        }
         count += 1;
+    }
+
+    if recursive {
+        notify::refresh_folder(folder);
     }
 
     Ok(count)

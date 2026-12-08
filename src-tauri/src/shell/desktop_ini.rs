@@ -8,7 +8,35 @@ use windows::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
 };
 #[cfg(windows)]
-use windows::core::HSTRING;
+use windows::Win32::UI::Shell::{
+    FCS_FORCEWRITE, FCSM_ICONFILE, SHFOLDERCUSTOMSETTINGS, SHGetSetFolderCustomSettings,
+};
+#[cfg(windows)]
+use windows::core::{HSTRING, PWSTR};
+
+#[cfg(windows)]
+fn apply_custom_folder_settings(folder: &Path, icon_path: Option<&str>) -> bool {
+    let folder_w = HSTRING::from(folder.as_os_str());
+    let mut icon_w: Vec<u16> = icon_path
+        .map(|s| s.encode_utf16().chain(std::iter::once(0)).collect())
+        .unwrap_or_default();
+    let psz_icon = if icon_path.is_some() {
+        PWSTR::from_raw(icon_w.as_mut_ptr())
+    } else {
+        PWSTR::null()
+    };
+
+    let mut fcs = SHFOLDERCUSTOMSETTINGS {
+        dwSize: std::mem::size_of::<SHFOLDERCUSTOMSETTINGS>() as u32,
+        dwMask: FCSM_ICONFILE,
+        pszIconFile: psz_icon,
+        cchIconFile: 0,
+        iIconIndex: 0,
+        ..Default::default()
+    };
+
+    unsafe { SHGetSetFolderCustomSettings(&mut fcs, &folder_w, FCS_FORCEWRITE).is_ok() }
+}
 
 pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
     let ini_path = folder.join("desktop.ini");
@@ -46,11 +74,53 @@ pub fn read_icon_resource(folder: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+#[cfg(windows)]
+fn strip_legacy_icon_file_keys(ini_path: &Path) {
+    if !ini_path.exists() {
+        return;
+    }
+    if let Ok(content) = fs::read_to_string(ini_path) {
+        let mut changed = false;
+        let mut in_shell = false;
+        let mut kept = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_shell = trimmed.eq_ignore_ascii_case("[.ShellClassInfo]");
+                kept.push(line);
+                continue;
+            }
+            if in_shell
+                && (trimmed.starts_with("IconFile=") || trimmed.starts_with("IconIndex="))
+            {
+                changed = true;
+                continue;
+            }
+            kept.push(line);
+        }
+        if changed {
+            let out = if kept.is_empty() {
+                String::new()
+            } else {
+                kept.join("\r\n") + "\r\n"
+            };
+            let _ = fs::write(ini_path, out);
+        }
+    }
+}
+
 pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {
     let ini_path = folder.join("desktop.ini");
 
     #[cfg(windows)]
-    prepare_file_for_write(&ini_path);
+    {
+        prepare_file_for_write(&ini_path);
+        strip_legacy_icon_file_keys(&ini_path);
+        if apply_custom_folder_settings(folder, Some(icon_path)) {
+            apply_desktop_ini_attributes(&ini_path);
+            return Ok(());
+        }
+    }
 
     let mut lines: Vec<String> = if ini_path.exists() {
         match fs::read_to_string(&ini_path) {
@@ -112,7 +182,20 @@ pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {
 pub fn remove_icon_resource(folder: &Path) -> Result<bool> {
     let ini_path = folder.join("desktop.ini");
     if !ini_path.exists() {
+        #[cfg(windows)]
+        let _ = apply_custom_folder_settings(folder, None);
         return Ok(false);
+    }
+
+    let had_icon_before = read_icon_resource(folder).ok().flatten().is_some();
+
+    #[cfg(windows)]
+    let cleared_via_shell = apply_custom_folder_settings(folder, None);
+    #[cfg(not(windows))]
+    let cleared_via_shell = false;
+
+    if !ini_path.exists() {
+        return Ok(had_icon_before && cleared_via_shell);
     }
 
     #[cfg(windows)]
@@ -166,7 +249,7 @@ pub fn remove_icon_resource(folder: &Path) -> Result<bool> {
         apply_desktop_ini_attributes(&ini_path);
     }
 
-    Ok(modified)
+    Ok(modified || (had_icon_before && cleared_via_shell))
 }
 
 #[cfg(windows)]
