@@ -6,7 +6,11 @@ $repoRoot = Split-Path -Parent $srcTauriDir
 $shellExtManifest = Join-Path $srcTauriDir "shell-ext\Cargo.toml"
 $shellExtTarget = Join-Path $srcTauriDir "shell-ext\target"
 $msixSourceDir = Join-Path $srcTauriDir "msix"
-$outDir = Join-Path $srcTauriDir "resources\context_menu"
+$legacyOutDir = Join-Path $srcTauriDir "resources\context_menu"
+if (Test-Path $legacyOutDir) {
+    Remove-Item -Path $legacyOutDir -Recurse -Force
+}
+$outDir = Join-Path $srcTauriDir "resources\context_menu_bundle"
 $packageJsonPath = Join-Path $repoRoot "package.json"
 
 Write-Host "[context-menu] Building release COM extension DLL..."

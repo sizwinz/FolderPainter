@@ -401,20 +401,106 @@ pub fn save_settings_to_path(path: &Path, settings: &ContextMenuSettings) -> Res
     fs::write(path, json).map_err(|e| e.to_string())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+pub fn resolve_context_menu_bundle_dir(res_root: &Path) -> Option<PathBuf> {
+    let isolated = res_root.join("context_menu_bundle");
+    if isolated.is_dir() {
+        return Some(isolated);
+    }
+    let legacy = res_root.join("context_menu");
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+    None
+}
+
+fn normalize_path_for_prefix(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut s = resolved
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if let Some(stripped) = s.strip_prefix(r"\\?\unc\") {
+        s = format!(r"\\{}", stripped);
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        s = stripped.to_string();
+    }
+    while s.ends_with('\\') && s.len() > 3 {
+        s.pop();
+    }
+    s
+}
+
+pub fn is_same_or_descendant_path(candidate: &Path, target: &Path) -> bool {
+    let cand_norm = normalize_path_for_prefix(candidate);
+    let target_norm = normalize_path_for_prefix(target);
+    if cand_norm == target_norm {
+        return true;
+    }
+    let prefix = if cand_norm.ends_with('\\') {
+        cand_norm
+    } else {
+        format!(r"{}\", cand_norm)
+    };
+    target_norm.starts_with(&prefix)
+}
+
+fn remove_dir_all_long(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let root = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    fn walk_remove(dir: &Path) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = dir.join(entry.file_name());
+                let is_dir = entry
+                    .file_type()
+                    .map(|ft| ft.is_dir() && !ft.is_symlink())
+                    .unwrap_or(false);
+                if is_dir {
+                    walk_remove(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+        let _ = fs::remove_dir(dir);
+    }
+    walk_remove(&root);
+}
+
+fn copy_dir_recursive_with_guard(src: &Path, dst: &Path, dst_root: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {}", dst.display(), e))?;
     let entries = fs::read_dir(src).map_err(|e| format!("Failed to read {}: {}", src.display(), e))?;
     for entry in entries.flatten() {
         let src_path = entry.path();
+        if is_same_or_descendant_path(&src_path, dst_root) {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            // Skip runtime siblings when migrating from an overlapping legacy directory
+            if name.eq_ignore_ascii_case("pkg")
+                || name.eq_ignore_ascii_case("icons")
+                || name.eq_ignore_ascii_case("menu.json")
+            {
+                if is_same_or_descendant_path(src, dst_root) {
+                    continue;
+                }
+            }
+        }
         let dst_path = dst.join(entry.file_name());
         if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            copy_dir_recursive_with_guard(&src_path, &dst_path, dst_root)?;
         } else {
             fs::copy(&src_path, &dst_path)
                 .map_err(|e| format!("Failed to copy {}: {}", src_path.display(), e))?;
         }
     }
     Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_recursive_with_guard(src, dst, dst)
 }
 
 pub fn prune_old_staged_packages(pkg_root: &Path, keep_version: &str) {
@@ -426,7 +512,7 @@ pub fn prune_old_staged_packages(pkg_root: &Path, keep_version: &str) {
         if path.is_dir() {
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if name != keep_version {
-                    let _ = fs::remove_dir_all(&path);
+                    remove_dir_all_long(&path);
                 }
             }
         }
@@ -478,11 +564,14 @@ pub fn provision_context_menu_files_with_prune(
     }
 
     if let Some(res_root) = resource_dir {
-        let ctx_res = res_root.join("context_menu");
-        if ctx_res.exists() && ctx_res.is_dir() {
+        if let Some(ctx_res) = resolve_context_menu_bundle_dir(res_root) {
             let pkg_root = base_dir.join("pkg");
             let target_pkg = pkg_root.join(app_version);
-            let _ = copy_dir_recursive(&ctx_res, &target_pkg);
+            copy_dir_recursive(&ctx_res, &target_pkg)?;
+            let leftover_nested_pkg = target_pkg.join("pkg");
+            if leftover_nested_pkg.exists() {
+                remove_dir_all_long(&leftover_nested_pkg);
+            }
             if prune_old_pkgs {
                 prune_old_staged_packages(&pkg_root, app_version);
             }
@@ -906,7 +995,7 @@ pub fn uninstall_cleanup_cli() -> Result<(), String> {
         }
     }
     if let Ok(ctx_dir) = get_context_menu_dir() {
-        let _ = fs::remove_dir_all(&ctx_dir);
+        remove_dir_all_long(&ctx_dir);
     }
     Ok(())
 }
@@ -952,7 +1041,8 @@ pub fn apply_startup_context_menu_sync(
             .map(|m| m.exe_path != exe_path.to_string_lossy())
             .unwrap_or(true);
         let needs_pkg_upgrade = resource_dir
-            .map(|r| r.join("context_menu").exists() && !target_pkg.join(SHELL_EXT_DLL_NAME).exists())
+            .and_then(resolve_context_menu_bundle_dir)
+            .map(|_| !target_pkg.join(SHELL_EXT_DLL_NAME).exists())
             .unwrap_or(false);
 
         if should_refresh_active_menu(is_dev_build, &exe_path, exe_changed, needs_pkg_upgrade) {
@@ -992,7 +1082,7 @@ pub fn apply_startup_context_menu_sync(
         let pkg_root = ctx_dir.join("pkg");
         let target_pkg = pkg_root.join(app_version);
         if !target_pkg.exists()
-            && res.join("context_menu").exists()
+            && resolve_context_menu_bundle_dir(res).is_some()
             && !is_dev_build
             && !is_dev_executable(&exe_path)
         {
@@ -1018,8 +1108,9 @@ fn get_context_menu_status_blocking(resource_dir: Option<PathBuf>) -> Result<Con
         .join(SHELL_EXT_DLL_NAME)
         .exists();
     let has_bundled = resource_dir
-        .as_ref()
-        .map(|r| r.join("context_menu").join(SHELL_EXT_DLL_NAME).exists())
+        .as_deref()
+        .and_then(resolve_context_menu_bundle_dir)
+        .map(|d| d.join(SHELL_EXT_DLL_NAME).exists())
         .unwrap_or(false);
 
     let mode = if win11_modern_enabled {
@@ -1329,5 +1420,37 @@ mod tests {
         assert!(!stale_pkg.exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_resolve_context_menu_bundle_dir_prefers_isolated_bundle() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fp_ctx_res_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let legacy = temp_dir.join("context_menu");
+        let isolated = temp_dir.join("context_menu_bundle");
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(resolve_context_menu_bundle_dir(&temp_dir), Some(legacy));
+
+        fs::create_dir_all(&isolated).unwrap();
+        assert_eq!(resolve_context_menu_bundle_dir(&temp_dir), Some(isolated));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_is_same_or_descendant_path_guards_against_self_recursion() {
+        let root = Path::new(r"C:\Users\Test\AppData\Local\FolderPainter\context_menu");
+        let pkg_entry = root.join("pkg");
+        let nested_dst = pkg_entry.join("0.2.4");
+        let assets = root.join("Assets");
+
+        assert!(is_same_or_descendant_path(&pkg_entry, &nested_dst));
+        assert!(is_same_or_descendant_path(&nested_dst, &nested_dst));
+        assert!(!is_same_or_descendant_path(&assets, &nested_dst));
     }
 }

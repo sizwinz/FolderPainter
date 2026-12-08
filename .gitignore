@@ -33,3 +33,4 @@ dist-ssr
 # Shell extension build & packaged context menu staging outputs
 src-tauri/shell-ext/target/
 src-tauri/resources/context_menu/
+src-tauri/resources/context_menu_bundle/
