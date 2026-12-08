@@ -109,3 +109,17 @@ export interface DesignOptions {
 
 export type MainTabType = "library" | "presets" | "designer" | "import_image";
 export type TabType = MainTabType;
+
+export type ContextMenuMode = "off" | "classic" | "win11_modern";
+
+export interface ContextMenuStatus {
+  mode: ContextMenuMode;
+  classic_enabled: boolean;
+  win11_modern_enabled: boolean;
+  classic_opt_out: boolean;
+  win11_supported: boolean;
+  developer_mode_enabled: boolean;
+  has_msix_artifacts: boolean;
+  exe_path: string;
+  version: string;
+}

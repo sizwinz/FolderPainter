@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   CatalogResponse,
   CollectionsResponse,
+  ContextMenuMode,
+  ContextMenuStatus,
   ConvertedIconResult,
   DesignOptions,
   DesignedIconResult,
@@ -197,4 +199,18 @@ export async function setWindowTheme(theme: "dark" | "light"): Promise<void> {
 
 export async function takeLaunchFolder(): Promise<string | null> {
   return await invoke<string | null>("take_launch_folder");
+}
+
+export async function getContextMenuStatus(): Promise<ContextMenuStatus> {
+  return invoke<ContextMenuStatus>("get_context_menu_status");
+}
+
+export async function setContextMenuMode(
+  mode: ContextMenuMode,
+  trustCertIfNeeded?: boolean
+): Promise<ContextMenuStatus> {
+  return invoke<ContextMenuStatus>("set_context_menu_mode", {
+    mode,
+    trustCertIfNeeded,
+  });
 }
