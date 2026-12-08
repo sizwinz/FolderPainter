@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod commands;
 pub mod shell;
 
@@ -21,6 +22,17 @@ use std::sync::Mutex;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let cli_action = cli::parse_cli_args(&args);
+    match cli::execute_headless_action(&cli_action) {
+        Ok(true) => return,
+        Err(err) => {
+            eprintln!("FolderPainter CLI error: {}", err);
+            return;
+        }
+        Ok(false) => {}
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

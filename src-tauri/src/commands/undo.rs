@@ -6,6 +6,7 @@ use std::path::Path;
 #[cfg(not(test))]
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::SystemTime;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -43,6 +44,8 @@ pub struct UndoStateInfo {
 pub struct UndoManager {
     pub undo_stack: Vec<UndoEntry>,
     pub redo_stack: Vec<UndoEntry>,
+    #[serde(skip)]
+    pub last_loaded_mtime: Option<SystemTime>,
 }
 
 impl Default for UndoManager {
@@ -56,9 +59,47 @@ impl UndoManager {
         let mut manager = Self {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_loaded_mtime: None,
         };
         let _ = manager.load();
         manager
+    }
+
+    pub fn sync_from_disk_from_path(&mut self, path: &Path) -> bool {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return false;
+        };
+        if self.last_loaded_mtime == Some(mtime) {
+            return false;
+        }
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(data) = serde_json::from_str::<UndoManager>(&content) else {
+            return false;
+        };
+        self.undo_stack = data.undo_stack;
+        self.redo_stack = data.redo_stack;
+        self.clean_nonexistent();
+        self.last_loaded_mtime = Some(mtime);
+        true
+    }
+
+    pub fn sync_from_disk(&mut self) -> bool {
+        #[cfg(test)]
+        {
+            false
+        }
+        #[cfg(not(test))]
+        {
+            if let Some(path) = Self::get_history_file() {
+                return self.sync_from_disk_from_path(&path);
+            }
+            false
+        }
     }
 
     pub fn push_action(
@@ -68,6 +109,7 @@ impl UndoManager {
         new: Option<String>,
         recursive: bool,
     ) {
+        self.sync_from_disk();
         if self.undo_stack.len() >= 50 {
             self.undo_stack.remove(0);
         }
@@ -112,6 +154,7 @@ impl UndoManager {
     }
 
     pub fn undo(&mut self) -> Option<UndoEntry> {
+        self.sync_from_disk();
         if let Some(entry) = self.undo_stack.pop() {
             self.redo_stack.push(entry.clone());
             let _ = self.save();
@@ -122,6 +165,7 @@ impl UndoManager {
     }
 
     pub fn undo_entry_by_id(&mut self, entry_id: &str) -> Option<UndoEntry> {
+        self.sync_from_disk();
         if let Some(pos) = self.undo_stack.iter().position(|e| e.id == entry_id) {
             let entry = self.undo_stack.remove(pos);
             self.redo_stack.push(entry.clone());
@@ -133,6 +177,7 @@ impl UndoManager {
     }
 
     pub fn redo(&mut self) -> Option<UndoEntry> {
+        self.sync_from_disk();
         if let Some(entry) = self.redo_stack.pop() {
             self.undo_stack.push(entry.clone());
             let _ = self.save();
@@ -164,7 +209,7 @@ impl UndoManager {
         Some(base.join("history.json"))
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         #[cfg(test)]
         {
             return Ok(());
@@ -174,7 +219,8 @@ impl UndoManager {
             if let Some(path) = Self::get_history_file() {
                 let json = serde_json::to_string_pretty(self)
                     .map_err(|e| format!("Failed to serialize history: {}", e))?;
-                fs::write(path, json).map_err(|e| format!("Failed to write history file: {}", e))?;
+                fs::write(&path, json).map_err(|e| format!("Failed to write history file: {}", e))?;
+                self.last_loaded_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
             }
             Ok(())
         }
@@ -194,13 +240,7 @@ impl UndoManager {
         {
             if let Some(path) = Self::get_history_file() {
                 if path.exists() {
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        if let Ok(data) = serde_json::from_str::<UndoManager>(&content) {
-                            self.undo_stack = data.undo_stack;
-                            self.redo_stack = data.redo_stack;
-                            self.clean_nonexistent();
-                        }
-                    }
+                    let _ = self.sync_from_disk_from_path(&path);
                 }
             }
             Ok(())
@@ -316,7 +356,8 @@ pub fn undo_specific(
 
 #[tauri::command]
 pub fn get_undo_state(state: State<'_, UndoManagerState>) -> Result<UndoStateInfo, String> {
-    let manager = state.lock().map_err(|e| e.to_string())?;
+    let mut manager = state.lock().map_err(|e| e.to_string())?;
+    manager.sync_from_disk();
     Ok(manager.get_info())
 }
 
@@ -329,6 +370,7 @@ mod tests {
         let mut manager = UndoManager {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_loaded_mtime: None,
         };
 
         assert!(!manager.get_info().can_undo);
@@ -370,6 +412,7 @@ mod tests {
         let mut manager = UndoManager {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_loaded_mtime: None,
         };
 
         manager.push_action(
@@ -394,6 +437,7 @@ mod tests {
         let mut manager = UndoManager {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_loaded_mtime: None,
         };
 
         // Push three entries: A, B, C
@@ -446,9 +490,52 @@ mod tests {
         let mut manager = UndoManager {
             undo_stack: vec![entry_real, entry_fake],
             redo_stack: vec![],
+            last_loaded_mtime: None,
         };
         manager.clean_nonexistent();
         assert_eq!(manager.undo_stack.len(), 1);
         assert_eq!(manager.undo_stack[0].id, "1");
+    }
+
+    #[test]
+    fn test_sync_from_disk_reloads_when_mtime_advances() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fp_sync_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let history_path = temp_dir.join("history.json");
+
+        let mut writer = UndoManager {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_loaded_mtime: None,
+        };
+        let existing_dir = temp_dir.to_string_lossy().to_string();
+        writer.push_action(existing_dir.clone(), None, Some(r"C:\red.ico".to_string()), false);
+        let initial_json = serde_json::to_string_pretty(&writer).unwrap();
+        std::fs::write(&history_path, &initial_json).unwrap();
+
+        let mut reader = UndoManager {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_loaded_mtime: None,
+        };
+        assert!(reader.sync_from_disk_from_path(&history_path));
+        assert_eq!(reader.undo_stack.len(), 1);
+        assert!(!reader.sync_from_disk_from_path(&history_path));
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        writer.push_action(existing_dir, None, Some(r"C:\blue.ico".to_string()), false);
+        let updated_json = serde_json::to_string_pretty(&writer).unwrap();
+        std::fs::write(&history_path, &updated_json).unwrap();
+
+        assert!(reader.sync_from_disk_from_path(&history_path));
+        assert_eq!(reader.undo_stack.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
