@@ -3,5 +3,7 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ExecWait '"$INSTDIR\folderpainter.exe" --uninstall-cleanup'
+  ${If} $UpdateMode <> 1
+    ExecWait '"$INSTDIR\folderpainter.exe" --uninstall-cleanup'
+  ${EndIf}
 !macroend

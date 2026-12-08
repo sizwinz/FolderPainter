@@ -219,7 +219,17 @@ impl UndoManager {
             if let Some(path) = Self::get_history_file() {
                 let json = serde_json::to_string_pretty(self)
                     .map_err(|e| format!("Failed to serialize history: {}", e))?;
-                fs::write(&path, json).map_err(|e| format!("Failed to write history file: {}", e))?;
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let tmp_path = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
+                fs::write(&tmp_path, json)
+                    .map_err(|e| format!("Failed to write temp history file: {}", e))?;
+                if let Err(e) = fs::rename(&tmp_path, &path) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(format!("Failed to finalize history file: {}", e));
+                }
                 self.last_loaded_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
             }
             Ok(())

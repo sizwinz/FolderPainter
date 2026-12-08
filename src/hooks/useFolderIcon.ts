@@ -98,6 +98,7 @@ export function useFolderIcon() {
       })
       .catch(() => {});
 
+    let disposed = false;
     let unlistenOpen: (() => void) | undefined;
     let unlistenHistory: (() => void) | undefined;
 
@@ -107,7 +108,11 @@ export function useFolderIcon() {
       }
     })
       .then((fn) => {
-        unlistenOpen = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlistenOpen = fn;
+        }
       })
       .catch(() => {});
 
@@ -118,11 +123,16 @@ export function useFolderIcon() {
       }
     })
       .then((fn) => {
-        unlistenHistory = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlistenHistory = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       unlistenOpen?.();
       unlistenHistory?.();
     };

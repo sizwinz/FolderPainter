@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::{implement, BOOL, GUID, HRESULT, Interface, OutRef, PCWSTR, PWSTR, Ref, Result};
-use windows::Win32::Foundation::{CloseHandle, E_FAIL, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
+use windows::Win32::Foundation::{
+    CloseHandle, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, S_FALSE, S_OK,
+};
 use windows::Win32::System::Com::{IBindCtx, IServiceProvider, CoTaskMemFree};
 use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
 use windows::Win32::System::Threading::{
@@ -136,6 +138,62 @@ pub fn deterministic_command_guid(key: &str) -> GUID {
     raw = (raw & !(0xF << 76)) | (0x4 << 76);
     raw = (raw & !(0x3 << 62)) | (0x2 << 62);
     GUID::from_u128(raw)
+}
+
+pub fn evaluate_root_state(
+    manifest_present: bool,
+    selected_item_count: Option<u32>,
+    resolved_items_empty: bool,
+    has_site: bool,
+    site_dir_present: bool,
+) -> u32 {
+    if !manifest_present {
+        return ECS_HIDDEN.0 as u32;
+    }
+    if let Some(count) = selected_item_count {
+        if count > 0 {
+            if resolved_items_empty {
+                return ECS_HIDDEN.0 as u32;
+            }
+            return ECS_ENABLED.0 as u32;
+        }
+    }
+    if has_site && !site_dir_present {
+        return ECS_HIDDEN.0 as u32;
+    }
+    ECS_ENABLED.0 as u32
+}
+
+pub fn build_subcommand_cli_args(
+    kind: &SubCommandKind,
+    folders: &[String],
+) -> std::result::Result<Option<Vec<String>>, HRESULT> {
+    let mut args = Vec::new();
+    match kind {
+        SubCommandKind::ApplyPreset { id, .. } => {
+            if folders.is_empty() {
+                return Err(E_FAIL);
+            }
+            args.push("--context-apply".to_string());
+            args.push(id.clone());
+            args.extend(folders.iter().cloned());
+        }
+        SubCommandKind::RestoreDefault { .. } => {
+            if folders.is_empty() {
+                return Err(E_FAIL);
+            }
+            args.push("--context-restore".to_string());
+            args.extend(folders.iter().cloned());
+        }
+        SubCommandKind::OpenApp { .. } => {
+            if let Some(first) = folders.first() {
+                args.push("--folder".to_string());
+                args.push(first.clone());
+            }
+        }
+        SubCommandKind::Separator => return Ok(None),
+    }
+    Ok(Some(args))
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -300,6 +358,9 @@ impl IObjectWithSite_Impl for RootFolderCommand_Impl {
             return Err(E_POINTER.into());
         }
         unsafe { *ppvsite = core::ptr::null_mut() };
+        if riid.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
         let Ok(guard) = self.site.lock() else {
             return Err(E_FAIL.into());
         };
@@ -337,16 +398,27 @@ impl IExplorerCommand_Impl for RootFolderCommand_Impl {
     }
 
     fn GetState(&self, psiitemarray: Ref<'_, IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
-        if load_manifest().is_none() {
-            return Ok(ECS_HIDDEN.0 as u32);
-        }
-        if let Some(arr) = psiitemarray.as_ref() {
-            let count = unsafe { arr.GetCount().unwrap_or(0) };
-            if count > 0 && resolve_from_item_array(psiitemarray).is_empty() {
-                return Ok(ECS_HIDDEN.0 as u32);
-            }
-        }
-        Ok(ECS_ENABLED.0 as u32)
+        let manifest_present = load_manifest().is_some();
+        let selected_count = psiitemarray
+            .as_ref()
+            .and_then(|arr| unsafe { arr.GetCount().ok() });
+        let resolved_items_empty = match selected_count {
+            Some(c) if c > 0 => resolve_from_item_array(psiitemarray).is_empty(),
+            _ => true,
+        };
+        let has_site = self.site.lock().ok().map(|g| g.is_some()).unwrap_or(false);
+        let site_dir_present = if has_site {
+            resolve_from_site(&self.site).is_some()
+        } else {
+            false
+        };
+        Ok(evaluate_root_state(
+            manifest_present,
+            selected_count,
+            resolved_items_empty,
+            has_site,
+            site_dir_present,
+        ))
     }
 
     fn Invoke(&self, _psiitemarray: Ref<'_, IShellItemArray>, _pbc: Ref<'_, IBindCtx>) -> Result<()> {
@@ -393,6 +465,15 @@ impl IExplorerCommand_Impl for RootFolderCommand_Impl {
                 },
                 manifest.exe_path.clone(),
                 fallback_folders.clone(),
+            )
+            .into(),
+        );
+
+        commands.push(
+            SubCommand::new(
+                SubCommandKind::Separator,
+                manifest.exe_path.clone(),
+                Vec::new(),
             )
             .into(),
         );
@@ -496,30 +577,9 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
             return Err(E_FAIL.into());
         }
         let folders = self.target_folders(psiitemarray);
-        let mut args = Vec::new();
-        match &self.kind {
-            SubCommandKind::ApplyPreset { id, .. } => {
-                if folders.is_empty() {
-                    return Err(E_FAIL.into());
-                }
-                args.push("--context-apply".to_string());
-                args.push(id.clone());
-                args.extend(folders);
-            }
-            SubCommandKind::RestoreDefault { .. } => {
-                if folders.is_empty() {
-                    return Err(E_FAIL.into());
-                }
-                args.push("--context-restore".to_string());
-                args.extend(folders);
-            }
-            SubCommandKind::OpenApp { .. } => {
-                if let Some(first) = folders.first() {
-                    args.push(first.clone());
-                }
-            }
-            SubCommandKind::Separator => {}
-        }
+        let Some(args) = build_subcommand_cli_args(&self.kind, &folders).map_err(windows::core::Error::from)? else {
+            return Ok(());
+        };
         spawn_detached_process(&self.exe_path, &args)
     }
 
@@ -702,5 +762,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_evaluate_root_state_hides_on_virtual_background_site() {
+        assert_eq!(
+            evaluate_root_state(false, Some(1), false, false, false),
+            ECS_HIDDEN.0 as u32
+        );
+        assert_eq!(
+            evaluate_root_state(true, Some(1), true, false, false),
+            ECS_HIDDEN.0 as u32
+        );
+        assert_eq!(
+            evaluate_root_state(true, Some(0), true, true, false),
+            ECS_HIDDEN.0 as u32
+        );
+        assert_eq!(
+            evaluate_root_state(true, None, true, true, false),
+            ECS_HIDDEN.0 as u32
+        );
+        assert_eq!(
+            evaluate_root_state(true, Some(0), true, true, true),
+            ECS_ENABLED.0 as u32
+        );
+        assert_eq!(
+            evaluate_root_state(true, Some(2), false, false, false),
+            ECS_ENABLED.0 as u32
+        );
+    }
+
+    #[test]
+    fn test_build_subcommand_cli_args_uses_folder_flag_for_open_app() {
+        let folders = vec![r"C:\Projects\Demo".to_string()];
+        let open_args = build_subcommand_cli_args(
+            &SubCommandKind::OpenApp {
+                icon_path: String::new(),
+            },
+            &folders,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(open_args, vec!["--folder", r"C:\Projects\Demo"]);
+
+        let apply_args = build_subcommand_cli_args(
+            &SubCommandKind::ApplyPreset {
+                id: "crimson_red".to_string(),
+                title: "Crimson Red".to_string(),
+                icon_path: String::new(),
+            },
+            &folders,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(apply_args, vec!["--context-apply", "crimson_red", r"C:\Projects\Demo"]);
+
+        assert!(build_subcommand_cli_args(
+            &SubCommandKind::ApplyPreset {
+                id: "crimson_red".to_string(),
+                title: "Crimson Red".to_string(),
+                icon_path: String::new(),
+            },
+            &[],
+        )
+        .is_err());
     }
 }

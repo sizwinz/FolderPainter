@@ -44,6 +44,15 @@ pub fn should_auto_enable_classic(
         && !win11_enabled
 }
 
+pub fn should_refresh_active_menu(
+    is_dev_build: bool,
+    exe_path: &Path,
+    exe_changed: bool,
+    needs_pkg_upgrade: bool,
+) -> bool {
+    !is_dev_build && !is_dev_executable(exe_path) && (exe_changed || needs_pkg_upgrade)
+}
+
 #[cfg(windows)]
 fn run_hidden_powershell(script: &str) -> Result<String, String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -132,7 +141,13 @@ pub fn enable_win11_modern_package(
             );
         }
 
-        provision_context_menu_files(ctx_dir, exe_path, resource_dir, app_version)?;
+        provision_context_menu_files_with_prune(
+            ctx_dir,
+            exe_path,
+            resource_dir,
+            app_version,
+            false,
+        )?;
         let pkg_dir = ctx_dir.join("pkg").join(app_version);
         let dll_path = pkg_dir.join(SHELL_EXT_DLL_NAME);
         let manifest_path = pkg_dir.join("AppxManifest.xml");
@@ -232,6 +247,8 @@ pub fn enable_win11_modern_package(
                     .to_string(),
             );
         }
+
+        prune_old_staged_packages(&ctx_dir.join("pkg"), app_version);
 
         Ok(())
     }
@@ -416,11 +433,12 @@ pub fn prune_old_staged_packages(pkg_root: &Path, keep_version: &str) {
     }
 }
 
-pub fn provision_context_menu_files(
+pub fn provision_context_menu_files_with_prune(
     base_dir: &Path,
     exe_path: &Path,
     resource_dir: Option<&Path>,
     app_version: &str,
+    prune_old_pkgs: bool,
 ) -> Result<ContextMenuManifest, String> {
     let icons_dir = base_dir.join("icons");
     fs::create_dir_all(&icons_dir)
@@ -465,7 +483,9 @@ pub fn provision_context_menu_files(
             let pkg_root = base_dir.join("pkg");
             let target_pkg = pkg_root.join(app_version);
             let _ = copy_dir_recursive(&ctx_res, &target_pkg);
-            prune_old_staged_packages(&pkg_root, app_version);
+            if prune_old_pkgs {
+                prune_old_staged_packages(&pkg_root, app_version);
+            }
         }
     }
 
@@ -483,6 +503,15 @@ pub fn provision_context_menu_files(
         .map_err(|e| format!("Failed to write menu.json: {}", e))?;
 
     Ok(manifest)
+}
+
+pub fn provision_context_menu_files(
+    base_dir: &Path,
+    exe_path: &Path,
+    resource_dir: Option<&Path>,
+    app_version: &str,
+) -> Result<ContextMenuManifest, String> {
+    provision_context_menu_files_with_prune(base_dir, exe_path, resource_dir, app_version, true)
 }
 
 #[cfg(windows)]
@@ -819,28 +848,30 @@ pub fn is_dev_executable(exe_path: &Path) -> bool {
 
 pub fn register_classic_cli_if_allowed() -> Result<(), String> {
     let settings_path = get_settings_path()?;
-    let settings = load_settings_from_path(&settings_path);
+    let mut settings = load_settings_from_path(&settings_path);
     let ctx_dir = get_context_menu_dir()?;
     let exe_path = current_exe_or_fallback();
     let res_dir = exe_path.parent().map(Path::to_path_buf);
+    let version = env!("CARGO_PKG_VERSION");
 
     if settings.preferred_mode == "win11_modern" {
-        let _ = provision_context_menu_files(
+        if enable_win11_modern_package(
             &ctx_dir,
-            &exe_path,
             res_dir.as_deref(),
-            env!("CARGO_PKG_VERSION"),
-        )?;
-        if is_win11_modern_registered() {
-            let _ = enable_win11_modern_package(
-                &ctx_dir,
-                res_dir.as_deref(),
-                &exe_path,
-                env!("CARGO_PKG_VERSION"),
-                false,
-            );
+            &exe_path,
+            version,
+            false,
+        )
+        .is_ok()
+        {
+            return Ok(());
         }
-        return Ok(());
+        if settings.classic_opt_out {
+            return Ok(());
+        }
+        // Fallback cleanly to Classic so manual reinstalls never leave the user with no menu.
+        settings.preferred_mode = "classic".to_string();
+        let _ = save_settings_to_path(&settings_path, &settings);
     }
 
     if settings.classic_opt_out {
@@ -848,7 +879,7 @@ pub fn register_classic_cli_if_allowed() -> Result<(), String> {
             &ctx_dir,
             &exe_path,
             res_dir.as_deref(),
-            env!("CARGO_PKG_VERSION"),
+            version,
         );
         return Ok(());
     }
@@ -857,7 +888,7 @@ pub fn register_classic_cli_if_allowed() -> Result<(), String> {
         &ctx_dir,
         &exe_path,
         res_dir.as_deref(),
-        env!("CARGO_PKG_VERSION"),
+        version,
     )?;
     write_classic_registry_under(CLASSES_BASE, &manifest)
 }
@@ -865,6 +896,15 @@ pub fn register_classic_cli_if_allowed() -> Result<(), String> {
 pub fn uninstall_cleanup_cli() -> Result<(), String> {
     let _ = remove_classic_registry_under(CLASSES_BASE);
     let _ = disable_win11_modern_package();
+    if let Ok(settings_path) = get_settings_path() {
+        if settings_path.exists() {
+            let mut settings = load_settings_from_path(&settings_path);
+            if !settings.classic_opt_out && settings.preferred_mode == "win11_modern" {
+                settings.preferred_mode = "classic".to_string();
+                let _ = save_settings_to_path(&settings_path, &settings);
+            }
+        }
+    }
     if let Ok(ctx_dir) = get_context_menu_dir() {
         let _ = fs::remove_dir_all(&ctx_dir);
     }
@@ -915,13 +955,20 @@ pub fn apply_startup_context_menu_sync(
             .map(|r| r.join("context_menu").exists() && !target_pkg.join(SHELL_EXT_DLL_NAME).exists())
             .unwrap_or(false);
 
-        if (exe_changed || needs_pkg_upgrade) && (!is_dev_build || menu_file.exists()) {
-            let _ = provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version);
+        if should_refresh_active_menu(is_dev_build, &exe_path, exe_changed, needs_pkg_upgrade) {
             if needs_pkg_upgrade {
                 let _ = enable_win11_modern_package(
                     &ctx_dir,
                     resource_dir,
                     &exe_path,
+                    app_version,
+                    false,
+                );
+            } else {
+                let _ = provision_context_menu_files_with_prune(
+                    &ctx_dir,
+                    &exe_path,
+                    resource_dir,
                     app_version,
                     false,
                 );
@@ -934,7 +981,7 @@ pub fn apply_startup_context_menu_sync(
             .and_then(|raw| serde_json::from_str::<ContextMenuManifest>(&raw).ok())
             .map(|m| m.exe_path != exe_path.to_string_lossy())
             .unwrap_or(true);
-        if needs_refresh && (!is_dev_build || menu_file.exists()) {
+        if should_refresh_active_menu(is_dev_build, &exe_path, needs_refresh, false) {
             if let Ok(manifest) =
                 provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version)
             {
@@ -944,7 +991,11 @@ pub fn apply_startup_context_menu_sync(
     } else if let Some(res) = resource_dir {
         let pkg_root = ctx_dir.join("pkg");
         let target_pkg = pkg_root.join(app_version);
-        if !target_pkg.exists() && res.join("context_menu").exists() && !is_dev_build {
+        if !target_pkg.exists()
+            && res.join("context_menu").exists()
+            && !is_dev_build
+            && !is_dev_executable(&exe_path)
+        {
             let _ = provision_context_menu_files(&ctx_dir, &exe_path, resource_dir, app_version);
         } else {
             prune_old_staged_packages(&pkg_root, app_version);
@@ -952,15 +1003,12 @@ pub fn apply_startup_context_menu_sync(
     }
 }
 
-#[tauri::command]
-pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatus, String> {
-    use tauri::Manager;
+fn get_context_menu_status_blocking(resource_dir: Option<PathBuf>) -> Result<ContextMenuStatus, String> {
     let settings_path = get_settings_path()?;
     let settings = load_settings_from_path(&settings_path);
     let classic_enabled = check_classic_registry_under(CLASSES_BASE);
     let win11_modern_enabled = is_win11_modern_registered();
     let exe_path = current_exe_or_fallback();
-    let resource_dir = app.path().resource_dir().ok();
     let ctx_dir = get_context_menu_dir()?;
     let version = env!("CARGO_PKG_VERSION").to_string();
 
@@ -996,52 +1044,68 @@ pub fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatu
 }
 
 #[tauri::command]
-pub fn set_context_menu_mode(
+pub async fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatus, String> {
+    use tauri::Manager;
+    let resource_dir = app.path().resource_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || get_context_menu_status_blocking(resource_dir))
+        .await
+        .map_err(|e| format!("Failed to check context menu status: {}", e))?
+}
+
+#[tauri::command]
+pub async fn set_context_menu_mode(
     app: tauri::AppHandle,
     mode: String,
     trust_cert_if_needed: Option<bool>,
 ) -> Result<ContextMenuStatus, String> {
     use tauri::Manager;
-    let target = ContextMenuMode::from_str_mode(&mode)?;
-    let plan = plan_mode_transition(&target);
-
-    let ctx_dir = get_context_menu_dir()?;
-    let settings_path = get_settings_path()?;
-    let mut settings = load_settings_from_path(&settings_path);
-
-    let exe_path = current_exe_or_fallback();
     let resource_dir = app.path().resource_dir().ok();
-    let version = env!("CARGO_PKG_VERSION");
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = ContextMenuMode::from_str_mode(&mode)?;
+        let plan = plan_mode_transition(&target);
 
-    if plan.register_win11 {
-        enable_win11_modern_package(
-            &ctx_dir,
-            resource_dir.as_deref(),
-            &exe_path,
-            version,
-            trust_cert_if_needed.unwrap_or(false),
-        )?;
-    }
+        let ctx_dir = get_context_menu_dir()?;
+        let settings_path = get_settings_path()?;
+        let mut settings = load_settings_from_path(&settings_path);
+        let exe_path = current_exe_or_fallback();
+        let version = env!("CARGO_PKG_VERSION");
 
-    if plan.unregister_win11 {
-        disable_win11_modern_package()?;
-    }
+        if plan.register_win11 {
+            enable_win11_modern_package(
+                &ctx_dir,
+                resource_dir.as_deref(),
+                &exe_path,
+                version,
+                trust_cert_if_needed.unwrap_or(false),
+            )?;
+        }
 
-    if plan.remove_classic {
-        remove_classic_registry_under(CLASSES_BASE)?;
-    }
+        if plan.unregister_win11 {
+            disable_win11_modern_package()?;
+        }
 
-    if plan.write_classic {
-        let manifest =
-            provision_context_menu_files(&ctx_dir, &exe_path, resource_dir.as_deref(), version)?;
-        write_classic_registry_under(CLASSES_BASE, &manifest)?;
-    }
+        if plan.remove_classic {
+            remove_classic_registry_under(CLASSES_BASE)?;
+        }
 
-    settings.classic_opt_out = plan.opt_out;
-    settings.preferred_mode = target.as_str().to_string();
-    save_settings_to_path(&settings_path, &settings)?;
+        if plan.write_classic {
+            let manifest = provision_context_menu_files(
+                &ctx_dir,
+                &exe_path,
+                resource_dir.as_deref(),
+                version,
+            )?;
+            write_classic_registry_under(CLASSES_BASE, &manifest)?;
+        }
 
-    get_context_menu_status(app)
+        settings.classic_opt_out = plan.opt_out;
+        settings.preferred_mode = target.as_str().to_string();
+        save_settings_to_path(&settings_path, &settings)?;
+
+        get_context_menu_status_blocking(resource_dir)
+    })
+    .await
+    .map_err(|e| format!("Failed to update context menu mode: {}", e))?
 }
 
 #[cfg(test)]
@@ -1213,5 +1277,57 @@ mod tests {
         assert!(!should_auto_enable_classic(false, prod, &win11_settings, false, false));
         assert!(!should_auto_enable_classic(false, prod, &default_settings, true, false));
         assert!(!should_auto_enable_classic(false, prod, &default_settings, false, true));
+    }
+
+    #[test]
+    fn test_should_refresh_active_menu_blocks_dev_builds_even_when_manifest_exists() {
+        let prod = Path::new(r"C:\Program Files\FolderPainter\FolderPainter.exe");
+        let dev = Path::new(r"D:\Repo\src-tauri\target\debug\folderpainter.exe");
+
+        assert!(should_refresh_active_menu(false, prod, true, false));
+        assert!(should_refresh_active_menu(false, prod, false, true));
+        assert!(!should_refresh_active_menu(false, prod, false, false));
+        assert!(!should_refresh_active_menu(true, prod, true, true));
+        assert!(!should_refresh_active_menu(false, dev, true, true));
+    }
+
+    #[test]
+    fn test_provision_context_menu_can_defer_pruning_until_activation_succeeds() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "fp_ctx_defer_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let res_dir = temp_dir.join("resources");
+        let ctx_res = res_dir.join("context_menu");
+        fs::create_dir_all(ctx_res.join("Assets")).unwrap();
+        fs::write(ctx_res.join(SHELL_EXT_DLL_NAME), b"dll").unwrap();
+        fs::write(ctx_res.join("AppxManifest.xml"), b"<Package/>").unwrap();
+        fs::write(ctx_res.join("Assets").join("StoreLogo.png"), b"png").unwrap();
+
+        let base_dir = temp_dir.join("context_menu");
+        let stale_pkg = base_dir.join("pkg").join("0.2.3");
+        fs::create_dir_all(&stale_pkg).unwrap();
+        fs::write(stale_pkg.join(SHELL_EXT_DLL_NAME), b"old").unwrap();
+
+        let fake_exe = temp_dir.join("FolderPainter.exe");
+        let _manifest = provision_context_menu_files_with_prune(
+            &base_dir,
+            &fake_exe,
+            Some(&res_dir),
+            "0.2.5",
+            false,
+        )
+        .expect("should provision without pruning");
+
+        assert!(base_dir.join("pkg").join("0.2.5").join(SHELL_EXT_DLL_NAME).exists());
+        assert!(stale_pkg.exists(), "Deferred pruning must preserve old pkg until activation succeeds");
+
+        prune_old_staged_packages(&base_dir.join("pkg"), "0.2.5");
+        assert!(!stale_pkg.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

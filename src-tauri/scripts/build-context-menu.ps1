@@ -32,7 +32,8 @@ $appVersion = "0.2.4.0"
 if (Test-Path $packageJsonPath) {
     $pkg = Get-Content $packageJsonPath -Raw | ConvertFrom-Json
     if ($pkg.version) {
-        $parts = @($pkg.version -split '\.') | Select-Object -First 3
+        $baseVer = ($pkg.version -split '[-+]')[0]
+        $parts = @($baseVer -split '\.') | Select-Object -First 3
         while ($parts.Count -lt 3) { $parts += "0" }
         $appVersion = "$($parts[0]).$($parts[1]).$($parts[2]).0"
     }
