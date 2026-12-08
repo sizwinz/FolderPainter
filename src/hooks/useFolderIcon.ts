@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   applyIcon,
   downloadAndConvertIcon,
@@ -8,6 +9,7 @@ import {
   getUndoState,
   redoLast,
   restoreIcon,
+  takeLaunchFolder,
   undoLast,
   undoSpecific,
 } from "../lib/invoke";
@@ -41,6 +43,16 @@ export function useFolderIcon() {
     redo_stack: [],
   });
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
+  const selectedFolderRef = useRef<string | null>(selectedFolder);
+  const selectedIconPathRef = useRef<string | null>(selectedIconPath);
+
+  useEffect(() => {
+    selectedFolderRef.current = selectedFolder;
+  }, [selectedFolder]);
+
+  useEffect(() => {
+    selectedIconPathRef.current = selectedIconPath;
+  }, [selectedIconPath]);
 
   const refreshUndoState = async () => {
     try {
@@ -77,6 +89,43 @@ export function useFolderIcon() {
         setPreviewImageUrl((prev) => prev || url);
       })
       .catch(() => {});
+
+    takeLaunchFolder()
+      .then((folder) => {
+        if (folder) {
+          selectFolder(folder);
+        }
+      })
+      .catch(() => {});
+
+    let unlistenOpen: (() => void) | undefined;
+    let unlistenHistory: (() => void) | undefined;
+
+    listen<string>("open-folder-request", (event) => {
+      if (event.payload) {
+        selectFolder(event.payload);
+      }
+    })
+      .then((fn) => {
+        unlistenOpen = fn;
+      })
+      .catch(() => {});
+
+    listen("history-updated", () => {
+      refreshUndoState();
+      if (selectedFolderRef.current) {
+        loadFolderIcon(selectedFolderRef.current, !selectedIconPathRef.current);
+      }
+    })
+      .then((fn) => {
+        unlistenHistory = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      unlistenOpen?.();
+      unlistenHistory?.();
+    };
   }, []);
 
   const selectFolder = async (folder: string) => {

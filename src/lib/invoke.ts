@@ -194,3 +194,7 @@ export async function setWindowTheme(theme: "dark" | "light"): Promise<void> {
     console.warn("Failed to set window theme:", err);
   }
 }
+
+export async function takeLaunchFolder(): Promise<string | null> {
+  return await invoke<string | null>("take_launch_folder");
+}
