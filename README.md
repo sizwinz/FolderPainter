@@ -17,6 +17,8 @@ Modern Windows folder customization studio. Transform directories into organized
 
 <br />
 
+https://github.com/user-attachments/assets/18f31f7d-226a-4987-b7fc-198c3ee6c53d
+
 <img src="docs/screenshot.png" alt="FolderPainter Desktop Application" width="100%" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.12);" />
 
 </div>
