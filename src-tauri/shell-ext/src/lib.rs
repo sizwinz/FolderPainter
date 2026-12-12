@@ -2,15 +2,15 @@ pub mod commands;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::core::{implement, BOOL, GUID, HRESULT, Interface, IUnknown, Ref, Result};
+use windows::core::{implement, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT};
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_INVALIDARG, E_POINTER, HINSTANCE,
-    S_FALSE, S_OK, TRUE,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_INVALIDARG, E_POINTER, HINSTANCE, S_FALSE,
+    S_OK, TRUE,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::UI::Shell::IExplorerCommand;
 
-use commands::{CLSID_FOLDERPAINTER_MENU, RootFolderCommand};
+use commands::{RootFolderCommand, CLSID_FOLDERPAINTER_MENU};
 
 static DLL_REF_COUNT: AtomicU32 = AtomicU32::new(0);
 
@@ -72,6 +72,10 @@ impl IClassFactory_Impl for FolderPainterFactory_Impl {
     }
 }
 
+/// COM class factory entrypoint exported for the Explorer shell extension.
+///
+/// # Safety
+/// Callers must pass valid COM pointers (`rclsid`, `riid`, `ppv`) matching Windows COM ABI rules.
 #[no_mangle]
 pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
@@ -114,14 +118,17 @@ pub extern "system" fn DllMain(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::{CommandEnumerator, SubCommand, SubCommandKind};
-    use std::sync::Arc;
-    use windows::Win32::UI::Shell::{ECF_HASSUBCOMMANDS, ECF_ISSEPARATOR, IEnumExplorerCommand};
+    use std::sync::{Arc, Mutex};
+    use windows::Win32::UI::Shell::{IEnumExplorerCommand, ECF_HASSUBCOMMANDS, ECF_ISSEPARATOR};
+
+    pub(crate) static TEST_COM_REF_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_com_factory_and_enumerator_batches() {
+        let _ref_guard = TEST_COM_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let initial_refs = DLL_REF_COUNT.load(Ordering::Acquire);
         {
             let mut factory_ptr: *mut c_void = core::ptr::null_mut();
@@ -154,13 +161,16 @@ mod tests {
                 )
                 .into(),
                 SubCommand::new(
-                    SubCommandKind::Separator,
+                    SubCommandKind::Separator {
+                        id: "sep_0".to_string(),
+                    },
                     "folderpainter.exe".to_string(),
                     vec![],
                 )
                 .into(),
                 SubCommand::new(
                     SubCommandKind::RestoreDefault {
+                        title: "Restore Default Icon".to_string(),
                         icon_path: String::new(),
                     },
                     "folderpainter.exe".to_string(),
@@ -168,6 +178,7 @@ mod tests {
                 )
                 .into(),
             ];
+            #[allow(clippy::arc_with_non_send_sync)]
             let enumerator: IEnumExplorerCommand = CommandEnumerator::new(Arc::new(items)).into();
 
             let mut batch: [Option<IExplorerCommand>; 2] = [None, None];

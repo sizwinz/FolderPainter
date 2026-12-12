@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 
 interface CachedIconImageProps {
@@ -7,135 +7,203 @@ interface CachedIconImageProps {
   className?: string;
 }
 
-export const memoryBlobCache = new Map<string, string>();
-export const inFlightRequests = new Map<string, Promise<string>>();
+export const ICON_CACHE_NAME = "folderpainter-icons-v1";
+const CACHE_NAME = ICON_CACHE_NAME;
+const MAX_CACHE_ENTRIES = 250;
 
-let cacheInstancePromise: Promise<Cache | null> | null = null;
-function getCache(): Promise<Cache | null> {
-  if (typeof window === "undefined" || !("caches" in window)) {
-    return Promise.resolve(null);
+export const memoryBlobCache = new Map<string, string>();
+const inFlightRequests = new Map<string, Promise<string>>();
+
+export async function clearMemoryIconCache(): Promise<void> {
+  for (const val of memoryBlobCache.values()) {
+    if (val.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(val);
+      } catch {
+        // Ignore already-revoked object URLs
+      }
+    }
   }
-  if (!cacheInstancePromise) {
-    cacheInstancePromise = caches.open("folderpainter-icons-v1").catch(() => null);
+  memoryBlobCache.clear();
+  inFlightRequests.clear();
+  if (typeof caches !== "undefined") {
+    try {
+      await caches.delete(ICON_CACHE_NAME);
+    } catch {
+      // Ignore Cache API cleanup errors
+    }
   }
-  return cacheInstancePromise;
+}
+
+export function isDirectLocalUrl(src: string): boolean {
+  return (
+    src.startsWith("data:") ||
+    src.startsWith("blob:") ||
+    src.startsWith("asset:") ||
+    src.startsWith("/") ||
+    src.startsWith("http://asset.localhost") ||
+    src.startsWith("https://asset.localhost")
+  );
+}
+
+function getCachedEntry(key: string): string | undefined {
+  const existing = memoryBlobCache.get(key);
+  if (existing !== undefined) {
+    // Refresh LRU recency cleanly
+    memoryBlobCache.delete(key);
+    memoryBlobCache.set(key, existing);
+  }
+  return existing;
+}
+
+function setCachedEntry(key: string, value: string): void {
+  if (isDirectLocalUrl(key)) {
+    return;
+  }
+  if (memoryBlobCache.has(key)) {
+    memoryBlobCache.delete(key);
+  }
+  while (memoryBlobCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = memoryBlobCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = memoryBlobCache.get(oldestKey);
+    memoryBlobCache.delete(oldestKey);
+    if (oldestVal && oldestVal.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(oldestVal);
+      } catch {
+        // Ignore already-revoked object URLs
+      }
+    }
+  }
+  memoryBlobCache.set(key, value);
 }
 
 export async function resolveIconUrl(src: string): Promise<string> {
-  if (memoryBlobCache.has(src)) {
-    return memoryBlobCache.get(src)!;
+  if (!src || isDirectLocalUrl(src)) {
+    return src;
+  }
+
+  const memHit = getCachedEntry(src);
+  if (memHit !== undefined) {
+    return memHit;
   }
 
   if (inFlightRequests.has(src)) {
     return inFlightRequests.get(src)!;
   }
 
-  const fetchPromise = (async () => {
+  const fetchTask = (async () => {
     try {
-      const cache = await getCache();
-      if (cache) {
-        const match = await cache.match(src);
-        if (match) {
-          const blob = await match.blob();
+      if (typeof caches !== "undefined") {
+        const cache = await caches.open(CACHE_NAME);
+        const cachedResp = await cache.match(src);
+        if (cachedResp) {
+          const blob = await cachedResp.blob();
           const blobUrl = URL.createObjectURL(blob);
-          memoryBlobCache.set(src, blobUrl);
+          setCachedEntry(src, blobUrl);
           return blobUrl;
         }
 
-        const res = await fetch(src, { mode: "cors" });
-        if (res.ok) {
-          await cache.put(src, res.clone());
-          const blob = await res.blob();
+        const resp = await fetch(src, { mode: "cors", credentials: "omit" });
+        if (resp.ok) {
+          await cache.put(src, resp.clone());
+          const blob = await resp.blob();
           const blobUrl = URL.createObjectURL(blob);
-          memoryBlobCache.set(src, blobUrl);
+          setCachedEntry(src, blobUrl);
           return blobUrl;
         }
       }
     } catch {
-      // Fallback on network/cors issue
+      // Fall back to direct URL if cache API or network fails
     }
 
-    memoryBlobCache.set(src, src);
+    setCachedEntry(src, src);
     return src;
-  })().finally(() => {
-    inFlightRequests.delete(src);
-  });
+  })();
 
-  inFlightRequests.set(src, fetchPromise);
-  return fetchPromise;
+  inFlightRequests.set(src, fetchTask);
+  try {
+    return await fetchTask;
+  } finally {
+    inFlightRequests.delete(src);
+  }
 }
 
 export const CachedIconImage: React.FC<CachedIconImageProps> = ({
   src,
   alt,
-  className = "w-10 h-10 object-contain drop-shadow-xs",
+  className = "",
 }) => {
+  const initialDirect = isDirectLocalUrl(src) ? src : getCachedEntry(src) || "";
+  const [imageSrc, setImageSrc] = useState<string>(initialDirect);
+  const [isLoaded, setIsLoaded] = useState<boolean>(Boolean(initialDirect));
+  const [hasError, setHasError] = useState<boolean>(false);
+  const [isVisible, setIsVisible] = useState<boolean>(Boolean(initialDirect));
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [imageSrc, setImageSrc] = useState<string>(() => memoryBlobCache.get(src) || "");
-  const [isLoaded, setIsLoaded] = useState(() => memoryBlobCache.has(src));
-  const [hasError, setHasError] = useState(false);
-  const [isVisible, setIsVisible] = useState(() => memoryBlobCache.has(src));
+  const requestSeqRef = useRef<number>(0);
 
-  // Intersection observer: only load image when near viewport
   useEffect(() => {
-    if (memoryBlobCache.has(src)) {
-      setImageSrc(memoryBlobCache.get(src)!);
-      setIsVisible(true);
-      setIsLoaded(true);
+    const seq = ++requestSeqRef.current;
+    setHasError(false);
+
+    if (!src) {
+      setImageSrc("");
+      setIsLoaded(false);
       return;
     }
 
-    const el = containerRef.current;
-    if (!el) return;
+    if (isDirectLocalUrl(src)) {
+      setImageSrc(src);
+      setIsLoaded(true);
+      setIsVisible(true);
+      return;
+    }
 
-    let observer: IntersectionObserver | null = null;
-    try {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries[0]?.isIntersecting) {
-            setIsVisible(true);
-            observer?.disconnect();
+    const cached = getCachedEntry(src);
+    if (cached) {
+      setImageSrc(cached);
+      setIsLoaded(true);
+      setIsVisible(true);
+      return;
+    }
+
+    setImageSrc("");
+    setIsLoaded(false);
+
+    if (isVisible) {
+      resolveIconUrl(src)
+        .then((resolvedUrl) => {
+          if (seq === requestSeqRef.current) {
+            setImageSrc(resolvedUrl);
           }
-        },
-        { rootMargin: "300px" }
-      );
-      observer.observe(el);
-    } catch {
-      setIsVisible(true);
+        })
+        .catch(() => {
+          if (seq === requestSeqRef.current) {
+            setImageSrc(src);
+          }
+        });
     }
+  }, [src, isVisible]);
 
-    return () => {
-      observer?.disconnect();
-    };
-  }, [src]);
-
-  // Load image when visible
   useEffect(() => {
-    if (!isVisible) return;
-    let isMounted = true;
-
-    if (memoryBlobCache.has(src)) {
-      setImageSrc(memoryBlobCache.get(src)!);
-      setIsLoaded(true);
+    if (isVisible || !containerRef.current || isDirectLocalUrl(src)) {
       return;
     }
 
-    resolveIconUrl(src)
-      .then((resolvedUrl) => {
-        if (isMounted) {
-          setImageSrc(resolvedUrl);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setIsVisible(true);
+          observer.disconnect();
         }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setImageSrc(src);
-        }
-      });
+      },
+      { rootMargin: "200px" }
+    );
 
-    return () => {
-      isMounted = false;
-    };
-  }, [isVisible, src]);
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, [src, isVisible]);
 
   return (
     <div

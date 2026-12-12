@@ -1,0 +1,58 @@
+# Third-Party Asset & API Licensing Audit
+
+This document records the provenance, licensing status, and Phase 1 remediation of external assets and service endpoints inspected in FolderPainter.
+
+## Bundled Artwork
+
+| Asset Path / Source | Status Before v0.2.6 | Action Taken | Current License / Provenance |
+|---|---|---|---|
+| `src-tauri/assets/windows11_folders/*.{ico,png}` (13 pairs) | Byte-identical matches to proprietary Teorex FolderIco assets | Deleted all proprietary `.ico` and `.png` files from backend repository | Removed |
+| `src-tauri/assets/windows_default_folder.png` and `src/assets/windows_default_folder.png` | Windows 11 system folder bitmap extraction | Replaced with clean-room 3D SDF/gradient artwork rendered in `src-tauri/src/commands/color_icons.rs` | MIT (Original FolderPainter project artwork) |
+| `src/assets/windows11_folders/*.png` (13 thumbnails) | Duplicates of FolderIco folder extractions | Regenerated directly from clean-room MIT template via `tint_windows_folder` | MIT (Original FolderPainter project artwork) |
+| `src/assets/logo-128.png`, `src/assets/logo.png`, `src-tauri/icons/*`, `src-tauri/nsis/*` | FolderPainter application branding derived from original logo artwork | Replaced UI bundle header reference (`966.77 KB`) with crisp `128x128` PNG (`12.97 KB`); gated `nsis_assets.rs` behind `#[cfg(test)]` | MIT (FolderPainter project branding) |
+| Developer & UI vector badges (`lucide-react`) | ISC-licensed SVG icon components (`lucide-react`) | Retained; rendered locally in Icon Designer | ISC License |
+| Emoji stickers & system fonts (`Segoe UI Emoji`, DirectWrite fonts) | Native Windows runtime font glyphs (`DirectWrite` enumeration) | Rendered locally via OS font stack and Windows DirectWrite API | System runtime font glyphs |
+
+## External Community Contributions & Dependency Audit (Phase 5)
+
+- **Community Attribution (`ElectroJam-Lab`, closed PR #1):**
+  - Reused and validated Simplified Chinese (`zh-CN`) base translations in `src/lib/zh.ts` and Windows DirectWrite system font collection enumeration patterns in `src-tauri/src/commands/system_fonts.rs`.
+  - Explicitly excluded PR #1's proprietary Apple SF Symbols dataset (`sfSymbols.ts`) because proprietary macOS symbol assets lack redistribution authorization for Windows open-source software.
+- **Dependency Vulnerability Checks:**
+  - Verified frontend production/dev dependency tree with `npm audit` (0 known vulnerabilities across all severities at Phase 5 verification time).
+
+## External Service & API Endpoints
+
+| Endpoint | Verification Result | Phase 1 Status |
+|---|---|---|
+| `api.folderico.com` / `static.folderico.com` | Commercial Teorex service; no binaries are redistributed in this MIT repo | Dynamically queried on demand exclusively inside `Icons & Packs -> 5,000+ Gallery` (`icon_library.rs`) with HTTPS, SSRF private-IP blocking, allowlisted redirects, size/dimension caps, and `*.folderico.com` CSP. `FolderIcoLegacyProvider` catalog save endpoints in `providers.rs` stay disabled for unverified legacy discovery caches. |
+| `github.com/sizwinz/FolderPainter/releases/latest/download/latest.json` | Official repository release endpoint for `tauri-plugin-updater` | Active when user or startup checks for signed updates over HTTPS with Ed25519/Minisign verification. |
+
+## User-Owned Files on Disk
+
+Existing `.ico` files stored inside `%LOCALAPPDATA%\FolderPainter\` (`icons/`, `custom_icons/`, `library_icons/`) created prior to v0.2.6 remain untouched on disk so previously customized Windows folders continue displaying their configured icons without breakage. New icons and SQLite state are stored under `%LOCALAPPDATA%\com.folderpainter.app\`.
+
+## Phase 2 (v0.3.0) Asset Provenance & Migration Rules
+
+- **Non-Destructive Discovery:** The v0.3.0 legacy discovery scanner inspects existing user-generated and imported `.ico` files across prior storage locations and registers valid `.ico` assets in My Library while keeping `is_legacy_preserved = 1` and preserving exact original file paths (`file_path`) so existing `desktop.ini` entries keep working.
+- **Unverified Legacy Remote Cache Separation:** Any `.ico` files previously downloaded into legacy `%LOCALAPPDATA%\FolderPainter\library_icons\` remain mapped to the disabled `folderico-catalog` provider with `license_verified = false` and explicit attribution noting that redistribution rights are unverified. They are never re-licensed as open-source artwork.
+- **Pluggable Provider Governance:** New `IconCatalogProvider` abstractions enforce explicit license metadata per provider (`User-Owned` for local library, `MIT` for FolderPainter clean-room procedural presets, explicit verification gate for external URLs) and default `disable_all_online_providers = true` so core workflows remain completely offline.
+- **Added Rust Crate (`sha2 0.10.9`):** Dual-licensed MIT / Apache-2.0 (`RustCrypto/hashes`), used for SHA-256 content-addressing and duplicate detection in `src-tauri/src/storage/library.rs` and `src-tauri/src/commands/icon_import.rs`.
+
+## Phase 4 (v0.4.0) Built-In Packs & Packaging Dependencies
+
+- **Built-In Clean-Room Verified Packs (`src-tauri/src/commands/builtin_packs.rs`):**
+  - Ships 3 built-in offline packs (`developer-essentials`, `creative-media`, `personal-workspace`, 6 icons each = 18 icons total) rendering FolderPainter's procedural clean-room 3D folder canvas (`MIT`) combined with generic 24x24 geometric symbol paths matching Lucide Icons (`v1.63.0`, ISC License, `Copyright (c) 2026 Lucide Icons and Contributors`) and Feather-derived shapes (MIT License, `Copyright (c) 2013-present Cole Bemis`).
+  - Avoids proprietary or corporate trademark logos.
+  - Embeds the verbatim dual `MIT` + `ISC` attribution notice (`BUILTIN_DUAL_LICENSE_TEXT`) inside every built-in `.folderpack`'s `LICENSE` file.
+- **Added Rust Crate (`zip 9.9.0`):** MIT-licensed ZIP reader/writer (`zip-rs/zip2`) configured cleanly with pure-Rust `deflate-flate2-zlib-rs` (zero C system libraries or unused compression codecs) for `.folderpack` inspection, security validation, and export packaging in `src-tauri/src/commands/packs.rs`.
+
+## 8,000+ Offline & Optional Online Open-Source Icon Catalog
+
+- **Built-In 8,088 Offline Catalog (`public/catalog/offline-icons.json`, generated by `scripts/build-offline-catalog.mjs`):**
+  - **Tabler Icons (`@iconify-json/tabler` v1.2.50, MIT License, Copyright (c) 2020-2025 Pawel Kuna & Tabler Contributors):** `6,560` non-brand geometric vector icons composited live onto FolderPainter's clean-room 3D folder canvas (`MIT`). All `brand-*` corporate trademark icons were excluded.
+  - **Lucide Icons (`@iconify-json/lucide` v1.2.165, ISC License, Copyright (c) 2026 Lucide Icons and Contributors):** `1,528` deduplicated non-overlapping vector icons (`8,088` offline icons total).
+  - Pre-sanitized at build time into geometric SVG primitives only (`path`, `circle`, `rect`, `ellipse`, `line`, `polyline`, `polygon`), excluding scripts, foreign objects, external URLs, and event handlers.
+- **Optional Open-Source Online Catalog (`src-tauri/src/commands/iconify.rs`):**
+  - Strictly opt-in (`disable_all_online_providers` defaults to `true`, keeping the app 100% offline unless the user enables `Online Sets`).
+  - Queries only `https://api.iconify.design` over HTTPS with private-IP blocking and restricted set prefixes (`mdi` Apache-2.0, `fluent` MIT, `ph` MIT, `ri` Apache-2.0, `bi` MIT, `tabler` MIT, `lucide` ISC), parsing responses through `parse_safe_svg_shapes` into validated geometric primitives with no raw SVG/HTML injection into the DOM and no relaxation of Tauri's strict CSP.

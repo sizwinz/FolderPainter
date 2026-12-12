@@ -4,8 +4,7 @@
 
 # FolderPainter
 
-**The best free, open-source alternative to FolderIco.**  
-Modern Windows folder customization studio. Transform directories into organized, color-coded, and beautifully themed workspaces with zero background overhead.
+Modern Windows folder customization studio built with **Tauri 2**, **Rust**, **React 19**, and **TypeScript**. Organize your personal icon library with collections, favorites, and Explorer menu pins, customize individual folders or directory trees with clean-room 3D presets, content-validated bulk `.ico`/raster imports, a layer-based icon designer, portable `.folderpainter.ico` icons, and crash-recoverable SQLite history.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6.svg)](https://microsoft.com/windows)
@@ -17,6 +16,8 @@ Modern Windows folder customization studio. Transform directories into organized
 
 <br />
 
+https://github.com/user-attachments/assets/18f31f7d-226a-4987-b7fc-198c3ee6c53d
+
 <img src="docs/screenshot.png" alt="FolderPainter Desktop Application" width="100%" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.12);" />
 
 </div>
@@ -25,112 +26,89 @@ Modern Windows folder customization studio. Transform directories into organized
 
 ## Overview
 
-**FolderPainter** is the premier free, open-source alternative to FolderIco and other proprietary folder customization utilities. Built from the ground up on **Tauri 2** and **Rust**, it delivers native Windows Shell integration (`SetFileAttributesW`, `SHChangeNotify`, and atomic `desktop.ini` configuration) with 100% free MIT licensing, zero telemetry, and zero resident background services.
+**FolderPainter** is an open-source MIT-licensed Windows desktop utility for customizing folder appearances through native Windows Shell configuration (`SetFileAttributesW`, UTF-16LE `desktop.ini`, `SHChangeNotify`) and optional Explorer right-click integration (`IExplorerCommand` for Windows 11 and Registry SubCommands for Windows 10/Classic mode).
 
-### Why FolderPainter over FolderIco?
+### Key Capabilities & Guarantees
 
-| Dimension | FolderIco | FolderPainter |
-|---|---|---|
-| **License** | Proprietary / Paid license required | **100% Free & Open Source (MIT)** |
-| **System Footprint** | Background tray process and services | **Zero background processes (runs only on demand)** |
-| **Telemetry & Privacy** | Proprietary binary, phone-home activation | **Completely offline, 0 tracking or telemetry** |
-| **Shell Integration** | Shell extension injection | **Native Win32 Shell API and desktop.ini standards** |
-| **Color Customization** | Fixed color presets | **Procedural HSL studio with infinite bespoke shades** |
-| **Catalog Depth** | Limited bundled icons | **5,000+ curated icons across 114 collections** |
-| **Performance** | Legacy C++ / MFC architecture | **Tauri 2 + Rust + React 19 high-performance stack** |
+- **Local-First Personal Icon Library (`My Library`):** Full local ownership of saved icons across custom collections, favorites, recently used history, Explorer-pinned shortcuts, content-addressed SHA-256 deduplication, and offline-first provider controls without telemetry or mandatory external APIs. (Optional GitHub Releases update checks use HTTPS when online.)
+- **Clean-Room MIT Artwork & Dynamic Online Gallery:** All built-in 3D folder templates, 13 color presets, and 8,088 offline icons are generated locally or packaged under permissive open-source licenses. Proprietary FolderIco binaries are excluded from this repository; `Icons & Packs -> 5,000+ Gallery` loads illustrated third-party gallery artwork dynamically over HTTPS with SSRF/redirect/payload validation and 24-hour caching. See [`docs/third-party-assets.md`](docs/third-party-assets.md).
+- **Safe Multi-Directory Operations & Recovery:** Recursive folder apply/restore operations are not claimed to be filesystem-atomic across separate directories; instead, FolderPainter writes a pre-mutation per-directory snapshot journal into transactional SQLite (`WAL` + `BEGIN IMMEDIATE`), automatically rolls back modified directories on partial failures or cancellation, detects unfinished crash-interrupted operations on restart, and skips NTFS junctions/symlinks and protected system roots.
+- **Exact Per-Folder Undo, Redo & Conflict Checks:** Recursive undo restores each directory's individual previous `desktop.ini` raw bytes, non-icon metadata (`[ViewState]`, `LocalizedResourceName`, comments), and original directory attributes. Selective undo detects newer active history conflicts or external edits on disk before overwriting.
+- **Shared GUI & Headless CLI State:** Both the Tauri desktop app, the companion console executable (`folderpainter-cli.exe`), and headless CLI flags share the same SQLite WAL database (`%LOCALAPPDATA%\com.folderpainter.app\folderpainter.db`).
 
 ---
 
-## Key Features
+## Core Features
 
-### 1. Curated Icon Catalog (114 Collections)
-- **5,000+ High-Fidelity Icons:** Curated collections including Funny Cats, Everyday, 3D Graphics, System Tools, Developer Stacks, and Multimedia.
-- **Instant Search & Filtering:** Filter by collection author or query tags with real-time debounced search.
-- **Two-Tier Asset Caching:** High-speed IndexedDB and local file caching with infinite scroll loading.
-- **Safe Cache Management:** Purge cache anytime with modal confirmation and keyboard dismissal.
+### 1. My Library & Collections
+- **Personal Icon Workspace:** Browse All Saved Icons, Favorites, Recently Used, Explorer Pinned, Imported Icons, and Studio/Preset icons with search, filtering, sorting, multi-select bulk actions, and accessible keyboard navigation.
+- **Collections Without Duplication:** Create, rename, describe, reorder, and safely delete custom collections while assigning any icon to multiple collections backed by deduplicated SHA-256 storage (`%LOCALAPPDATA%\com.folderpainter.app\library_assets\`).
+- **Content-Validated Bulk & Directory Importing:** Drag-and-drop or browse multiple `.ico`, PNG, JPG, JPEG, WebP, or BMP files or entire folders (with optional recursive scan, subfolder-to-collection preservation, pre-import previews, duplicate detection, cancellation, and NTFS junction protection). Valid multi-resolution `.ico` containers are preserved verbatim.
+- **Conservative Lifecycle & Non-Destructive Migration:** Clearing disposable caches or deleting collections never deletes applied `.ico` files. Metadata removal checks active undo/redo history and pins first. Includes one-click non-destructive discovery of pre-v0.3.0 icons without changing existing `desktop.ini` file paths.
+- **Optional Portable Folder-Icon Mode:** Toggle `Portable (.folderpainter.ico)` in the sidebar to copy a hidden+system `.folderpainter.ico` inside each target folder using a relative `IconResource=.folderpainter.ico,0` path with full Undo, Redo, and Restore support.
 
-### 2. Interactive Icon Design Studio (FolderIco Studio Parity)
-- **Folder Flap Masking:** Upload any photo, texture, or brand graphic and mask it precisely onto the front flap of the Windows 11 folder (`x: 20..236, y: 82..222, rx: 16`), preserving the 3D back plate, top tab, and interior documents.
-- **Interactive Canvas Transformations:** Direct pointer manipulation on the 256x256 SVG canvas with 4 corner resize handles (`nw`, `ne`, `se`, `sw`) and center drag to pan in real time at 60 FPS.
-- **Floating Quick-Action Bar:** Instant fit mode switching (`Cover` fill flap, `Contain` fit inside, `Custom`) and layer removal.
-- **Full Emoji & Sticker Catalog:** Over 500 color emojis across 7 categories (Smileys, People, Animals, Food, Activities, Objects, Symbols) powered by native Windows Segoe UI Emoji, alongside developer vector icons with badge tinting.
-- **Multi-Resolution Native `.ico` Engine:** Mathematical alpha blending and Lanczos3 resampling in Rust compiling genuine Windows multi-res `.ico` binaries (16 to 256px).
+### 2. Color & HSL Studio
+- **13 Clean-Room Color Presets:** Built-in Windows-style folder color presets rendered from our original MIT-licensed 3D template, with one-click Save to Library.
+- **Dynamic HSL Wheel:** Generate multi-resolution `.ico` icons (16px, 32px, 48px, 256px) for any Hue, Saturation, and Lightness combination and save them straight to My Library.
 
-### 3. Procedural Color & HSL Studio
-- **12 Windows Explorer Presets:** Calibrated shades (Cobalt Blue, Emerald Green, Crimson Red, Sunflower Yellow, Violet, Slate) optimized for high contrast against Explorer backgrounds.
-- **Dynamic HSL Wheel:** Procedural color generator rendering bespoke folder icons for any Hue, Saturation, and Lightness combination.
-- **Custom Image Converter:** Convert arbitrary PNG, JPG, JPEG, WebP, or BMP images into multi-resolution `.ico` binaries preserving transparency and aspect ratios.
+### 3. Custom Icon Designer
+- **Layered Folder Composition & Exact Parity:** Toggle layer visibility independently across `Base Folder`, `Cover Image`, `Sticker / Badge`, and `Text & Badge` with 1:1 coordinate parity between live SVG preview and compiled multi-resolution `.ico` output.
+- **Cover Masking, Offline Stickers & DirectWrite Fonts:** Mask local images onto the front pocket (`Cover`, `Contain`, `Custom`), combine searchable Unicode emojis (`Segoe UI Emoji`), ISC `lucide-react` developer badges, or DirectWrite system fonts offline, position with pointer handles or keyboard arrows (`Shift` = 10px, `+`/`-` scale, `R` reset), apply reusable presets, and reload saved editable designs (`design_json`) from My Library.
 
-### 4. Tree Recursion, Shell Maintenance & Selective Undo
-- **Apply to All Subfolders:** Toggle recursive processing to update entire directory trees in a single atomic action.
-- **Target Folder Icon Inspection:** Automatically inspects and previews the existing icon of any selected folder before modifications.
-- **Visual Undo & Redo History:** View visual history cards with before/after thumbnails, timestamps, and target paths.
-- **Specific Undo Targeting:** Revert any specific folder mutation from history without rolling back subsequent actions.
-- **Windows Icon Cache Repair:** Built-in repair utility to purge corrupted `IconCache.db` and Explorer thumbnail databases, issuing a shell-wide `SHCNE_ASSOCCHANGED` broadcast to force instant icon repaints.
-- **Atomic Desktop.ini Merging:** Preserves existing folder metadata (`[ViewState]`, localized folder names) while editing only the `[.ShellClassInfo]` section.
+### 4. Settings, Localization, Explorer Integration & Ecosystem
+- **Unified Settings & Localization (`en` / `zh-CN`):** Configure Light/Dark/Follow-System themes, English or Simplified Chinese (`简体中文`), default workspace, startup update policy, import/confirmation defaults, offline provider lock, disposable cache stats, Reduced Motion, High-Contrast Focus rings, and global keyboard shortcuts (`Ctrl+,`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+1..4`).
+- **Open Icon-Pack & 8,000+ Icon Catalog (`Icons & Packs`):** Browse **8,088 built-in offline folder icons** (`Tabler Icons` MIT + `Lucide Icons` ISC) rendered live onto any folder color, opt into **25,000+ additional online open-source icons** (`api.iconify.design` MIT/ISC/Apache-2.0 sets with strict SVG geometric sanitization), or create, validate, import, update, detach, hide, uninstall, and share portable `.folderpack` icon collections (`docs/icon-pack-format.md`, `docs/creating-icon-packs.md`).
+- **Provider Abstraction & Offline Lock:** Manage built-in MIT presets and authorized providers independently, keep optional Iconify Online Sets and Community Catalogs locked behind `Offline Lock` (`disable_all_online_providers = true`) while `5,000+ Gallery` stays accessible when opened in `Icons & Packs`, and clear disposable caches safely without breaking applied folders. See [`docs/privacy-and-network.md`](docs/privacy-and-network.md).
+- **Customizable Explorer Context Menu (`IExplorerCommand` + Classic HKCU):** Configure integration mode (`Classic`, `Windows 11 Top-Level`, or `Disabled`), reorder sections (`Pinned Icons`, `Favorites`, `Recent Icons`, `Color Presets`, `Folder Actions`), customize pin display titles, sync favorites optionally, adjust limits, detect relocated executables or missing pinned assets, and trigger `Import Icon` directly from Explorer without network or database overhead during menu enumeration.
+- **Public Automation CLI (`folderpainter-cli.exe` & `FolderPainter.exe`):** Full scriptable interface supporting folder painting/restore, `--validate-pack`, `--import-pack`, `--list-packs`, `--export-pack`, `--json`, and Nilesoft Shell configuration recipes. See [`docs/cli-and-shell-integration.md`](docs/cli-and-shell-integration.md).
+- **Desktop.ini Hardening & Cache Repair:** Reads UTF-8, UTF-8 BOM, UTF-16LE/BE BOM, and legacy Windows ANSI (`CP_ACP`) encodings; supports comma-containing paths, relative icon paths, `.dll`/`.exe` resource indices, legacy `IconFile`/`IconIndex`, atomic UTF-16LE BOM writes via `ReplaceFileW`, and Explorer icon cache repair.
 
-### 5. Modern UI & Performance
-- **Executive Dark & Light Theming:** Native Windows DWM titlebar synchronization with custom 6px translucent floating scrollbars.
-- **1:1 Authentic Windows 11 Previews:** Live preview card and color presets use the authentic Windows 11 default folder icon and color assets matching FolderIco.
-- **Cryptographic Auto-Updater & Restart:** Automatic background update check on startup with seamless one-click update & restart, verified via Ed25519/Minisign signatures.
+---
+
+## Documentation Index
+
+- [`docs/installation-and-updates.md`](docs/installation-and-updates.md): Supported Windows versions, NSIS vs MSI installers, WebView2 bootstrapper, SmartScreen guidance, Minisign vs Authenticode signing, and update recovery.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md): Explorer icon cache fixes, Windows 11 Developer Mode vs Classic context menus, SmartScreen, conflict prompts, and offline import errors.
+- [`docs/privacy-and-network.md`](docs/privacy-and-network.md): Local storage paths, offline guarantees, optional HTTPS endpoints, and security policy.
+- [`docs/library-architecture.md`](docs/library-architecture.md): SQLite WAL Schema v4, asset durability rules, and deduplication design.
+- [`docs/cli-and-shell-integration.md`](docs/cli-and-shell-integration.md): Headless CLI reference and Nilesoft Shell integration.
+- [`docs/icon-pack-format.md`](docs/icon-pack-format.md) & [`docs/creating-icon-packs.md`](docs/creating-icon-packs.md): Open `.folderpack` specification and contributor workflow.
+- [`docs/performance-audit.md`](docs/performance-audit.md): Baseline and final benchmark methodology, measurements, and known runtime limits.
+- [`docs/third-party-assets.md`](docs/third-party-assets.md): Third-party artwork, licensing audit, and community attributions.
 
 ---
 
 ## Technical Architecture
 
-FolderPainter pairs a React 19 frontend with a Rust backend connected via Tauri 2 IPC channels:
-
 ```
 FolderPainter/
-├── docs/                             # Documentation assets and screenshots
-│   └── screenshot.png
+├── .github/workflows/ci.yml          # Windows CI (builds, tests, Clippy, rustfmt)
+├── docs/                             # Audit report, library architecture, CLI/Nilesoft guide, asset provenance
+│   ├── engineering-audit.md          # Phase 0 baseline codebase audit report
+│   ├── installation-and-updates.md   # NSIS/MSI, WebView2, SmartScreen & Minisign guide
+│   ├── performance-audit.md          # Baseline & final measurements and optimization notes
+│   ├── privacy-and-network.md        # Offline-first guarantees and network surface
+│   ├── troubleshooting.md            # Explorer refresh, Win11 menu, updater & conflict help
+│   ├── cli-and-shell-integration.md  # Public CLI flags, JSON output, Win11 Explorer limits, Nilesoft examples
+│   ├── icon-pack-format.md           # .folderpack v1.0 container, manifest schema, security limits, catalog JSON
+│   ├── creating-icon-packs.md        # Contributor guide, licensing rules, CLI validation, moderation checklist
+│   └── examples/                     # Validated developer-essentials.folderpack and community catalog example
 ├── src/                              # Frontend (React 19 + TypeScript + Tailwind v4)
-│   ├── assets/                       # Branding logos and vector graphics
-│   ├── components/                   # Modular UI components
-│   │   ├── CachedIconImage.tsx       # IndexedDB and HTTP image cache renderer
-│   │   ├── ColorWheel.tsx            # Interactive procedural HSL color picker
-│   │   ├── CustomIconTab.tsx         # Drag-and-drop image-to-ICO converter
-│   │   ├── IconDesignerTab.tsx       # Interactive icon studio with cover masking & emoji stickers
-│   │   ├── IconGrid.tsx              # Authentic 3D folder rendering component
-│   │   └── IconLibraryTab.tsx        # Infinite-scrolling catalog browser
-│   ├── hooks/                        # Custom React state machines
-│   │   ├── useFolderIcon.ts          # Core icon assignment & undo/redo logic
-│   │   ├── useTheme.ts               # Theme synchronizer (Light/Dark/System)
-│   │   └── useUpdater.ts             # Cryptographic auto-update lifecycle
-│   ├── lib/                          # Type definitions and Tauri IPC invoke wrappers
-│   └── styles.css                    # Tailwind CSS v4 styling and custom scrollbar definitions
-├── src-tauri/                        # Backend (Rust + Win32 Shell API)
-│   ├── src/
-│   │   ├── commands/                 # Tauri IPC command controllers
-│   │   │   ├── color_icons.rs        # Procedural HSL generator and multi-res ICO builder
-│   │   │   ├── folder_icon.rs        # Directory traversal & icon assignment
-│   │   │   ├── icon_convert.rs       # Image rasterization to ICO format
-│   │   │   ├── icon_designer.rs      # Native multi-res compositor for custom covers & stickers
-│   │   │   ├── icon_library.rs       # Local catalog indexer & download cache
-│   │   │   ├── icon_repair.rs        # Windows Explorer shell cache repair
-│   │   │   ├── undo.rs               # Persistent undo/redo state manager
-│   │   │   └── window_theme.rs       # Windows DWM titlebar dark mode bridge
-│   │   ├── shell/                    # Win32 FFI and filesystem operations
-│   │   │   ├── attributes.rs         # Win32 SetFileAttributesW (System / ReadOnly)
-│   │   │   ├── desktop_ini.rs        # INI parser and [.ShellClassInfo] writer
-│   │   │   └── notify.rs             # Win32 SHChangeNotify shell broadcasting
-│   │   └── lib.rs                    # Application entry point and plugin registration
-│   ├── nsis/                         # Custom branded NSIS installer headers and banners
-│   └── tauri.conf.json               # Tauri 2 configuration manifest
+│   ├── assets/                       # Optimized logo-128.png (13 KB) and clean-room preset PNG thumbnails
+│   ├── components/                   # MyLibraryTab, PackModals, SettingsModal, IconLibraryTab, ColorWheel, IconDesignerTab, ContextMenuModal
+│   ├── hooks/                        # useFolderIcon, useTheme (light/dark/system), useUpdater
+│   └── lib/                          # i18n (en/zh-CN), designerPresets, types, Tauri 2 IPC wrappers
+└── src-tauri/                        # Backend (Rust + Tauri 2 + SQLite v4 + Win32 Shell/DirectWrite API)
+    ├── shell-ext/                    # Windows 11 IExplorerCommand COM shell extension DLL
+    ├── scripts/                      # Context menu staging and Sparse MSIX packaging script
+    ├── tests/                        # Phase 2-5 Windows integration tests + opt-in perf_benchmark
+    └── src/
+        ├── bin/folderpainter_cli.rs  # Dedicated console-subsystem automation CLI binary (`folderpainter-cli.exe`)
+        ├── cli.rs                    # Public CLI, contributor pack validation/export, & Explorer verb dispatch
+        ├── storage/                  # AppPaths separation + WAL SQLite v4 schema (`design_json`, `installed_packs`, `library`, `operations`)
+        ├── shell/                    # Hardened desktop.ini INI engine, Win32 attributes, SHChangeNotify
+        └── commands/                 # Async Tauri IPC handlers (library, system_fonts, context_menu, undo, ...)
 ```
-
----
-
-## Win32 Shell Protocol
-
-Windows Explorer renders custom folder glyphs based on a four-stage shell protocol:
-
-| Step | Mechanism | Implementation |
-|---|---|---|
-| **1. Configuration** | `desktop.ini` creation | Writes `[.ShellClassInfo] IconResource=path\to\icon.ico,0` |
-| **2. Hidden Attributes** | File security flags | Sets `FILE_ATTRIBUTE_HIDDEN` and `FILE_ATTRIBUTE_SYSTEM` on `desktop.ini` |
-| **3. Directory Attribute** | Folder dispatch flags | Assigns `FILE_ATTRIBUTE_SYSTEM` on the target directory (`SetFileAttributesW`) |
-| **4. Shell Invalidation** | Explorer cache refresh | Broadcasts `SHCNE_UPDATEITEM`, `SHCNE_UPDATEDIR`, and `SHCNE_ASSOCCHANGED` |
 
 ---
 
@@ -138,67 +116,37 @@ Windows Explorer renders custom folder glyphs based on a four-stage shell protoc
 
 ### Prerequisites
 
-- **Windows:** Windows 10 (Build 19041+) or Windows 11 (x64 / ARM64)
-- **Node.js:** v18.0.0 or higher
-- **Rust Toolchain:** v1.75.0 or higher (`rustup default stable`)
-- **Visual Studio Build Tools:** C++ build tools workload (for MSVC linking)
+- **Windows:** Windows 10 (Build 19041+) or Windows 11 (x64)
+- **Node.js:** v20+ recommended
+- **Rust Toolchain:** Stable MSVC toolchain (`rustup default stable`)
+- **Visual Studio Build Tools:** Desktop C++ / Windows SDK (10.0.19041+)
 
-### Installation & Development
+### Development & Testing
 
 ```powershell
-# Clone the repository
-git clone https://github.com/sizwinz/FolderPainter.git
-cd FolderPainter
-
 # Install frontend dependencies
 npm install
 
-# Run in development mode with hot reload
-npm run tauri dev
-```
-
-### Building Release Installers
-
-To compile optimized release binaries with NSIS installer generation:
-
-```powershell
-npm run tauri build
-```
-
-Compiled deliverables will be located in:
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/FolderPainter_0.1.0_x64-setup.exe`
-- **Standalone Binary:** `src-tauri/target/release/FolderPainter.exe`
-
----
-
-## Testing & Quality Assurance
-
-FolderPainter includes automated unit test suites covering the Win32 shell integration, INI parsing, procedural ICO encoders, and undo history stacks:
-
-```powershell
-# Run backend test suite
-cd src-tauri
-cargo test
-
-# Run frontend TypeScript and bundle checks
-cd ..
+# Type-check, build frontend + shell extension bundle & run frontend tests
+npx tsc --noEmit
+npm run build:context-menu
 npm run build
+npm run test:frontend
+
+# Run full Tauri development session
+npm run tauri dev
+
+# Run deterministic unit/integration suites & CI lints
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --manifest-path src-tauri/shell-ext/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/shell-ext/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/shell-ext/Cargo.toml
 ```
-
----
-
-## Contributing
-
-Contributions, bug reports, and suggestions are welcome. Please open an issue or pull request on GitHub.
-
-1. Fork the Project
-2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your Changes (`git commit -m "feat: add AmazingFeature"`)
-4. Push to the Branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
 
 ---
 
 ## License
 
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for more information.
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details. Third-party asset and provider provenance notes are documented in [`docs/third-party-assets.md`](docs/third-party-assets.md).

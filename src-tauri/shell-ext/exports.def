@@ -1,0 +1,4 @@
+LIBRARY folderpainter_shell_ext
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

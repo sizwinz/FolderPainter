@@ -11,6 +11,28 @@ export interface UpdateStatus {
   error?: string;
 }
 
+export function formatUpdaterError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || "Unknown update error");
+  const lower = raw.toLowerCase();
+  if (lower.includes("signature") || lower.includes("minisign") || lower.includes("verify")) {
+    return "Update signature verification failed. The download was rejected to protect your system.";
+  }
+  if (
+    lower.includes("network") ||
+    lower.includes("connect") ||
+    lower.includes("timed out") ||
+    lower.includes("dns") ||
+    lower.includes("reqwest") ||
+    lower.includes("http")
+  ) {
+    return "Unable to reach GitHub Releases. Check your connection and retry when online.";
+  }
+  if (lower.includes("permission") || lower.includes("access is denied") || lower.includes("ebusy")) {
+    return "Update installation failed due to file lock or permissions. Close other FolderPainter processes and retry.";
+  }
+  return raw;
+}
+
 export function useUpdater() {
   const [status, setStatus] = useState<UpdateStatus>({ state: "idle" });
 
@@ -38,9 +60,8 @@ export function useUpdater() {
       if (interactive) {
         setStatus({
           state: "error",
-          error: err instanceof Error ? err.message : String(err),
+          error: formatUpdaterError(err),
         });
-        setTimeout(() => setStatus({ state: "idle" }), 5000);
       } else {
         setStatus({ state: "idle" });
       }
@@ -78,9 +99,8 @@ export function useUpdater() {
     } catch (err) {
       setStatus({
         state: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: formatUpdaterError(err),
       });
-      setTimeout(() => setStatus({ state: "idle" }), 5000);
     }
   };
 

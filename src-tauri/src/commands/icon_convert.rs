@@ -1,30 +1,234 @@
 use crate::commands::color_icons::{encode_multi_res_ico, encode_png_data_url};
-use image::RgbaImage;
+use crate::storage::library::sha256_hex;
+use crate::storage::paths::AppPaths;
 use image::imageops::FilterType;
+use image::{ImageFormat, ImageReader, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub const MAX_IMPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_IMPORT_DIMENSION: u32 = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvertedIconResult {
     pub icon_path: String,
     pub preview_data_url: String,
+    pub preserved_original_ico: bool,
+    pub variant_count: u32,
 }
 
-#[tauri::command]
-pub fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, String> {
-    let path = Path::new(&image_path);
-    if !path.exists() {
-        return Err(format!("Image file does not exist: {}", image_path));
+#[derive(Debug, Clone)]
+pub struct PreparedIconPayload {
+    pub ico_bytes: Vec<u8>,
+    pub preview_data_url: String,
+    pub preserved_original_ico: bool,
+    pub variant_count: u32,
+    pub max_dimension: u32,
+    pub width: u32,
+    pub height: u32,
+    pub source_format: String,
+    pub source_sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InspectedImportCandidate {
+    pub detected_format: String,
+    pub byte_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub variant_count: u32,
+    pub preserved_original_ico: bool,
+    pub source_sha256: String,
+    pub preview_data_url: String,
+}
+
+pub fn validate_ico_container(bytes: &[u8]) -> Result<(u32, u32, RgbaImage), String> {
+    if bytes.len() < 22 {
+        return Err("Corrupted or empty ICO file".to_string());
+    }
+    let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let icon_type = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if reserved != 0 || icon_type != 1 || count == 0 || count > 64 {
+        return Err("Invalid ICO header or unsupported entry count".to_string());
     }
 
-    let img = image::open(path).map_err(|e| format!("Failed to read image file: {}", e))?;
-    let rgba = img.to_rgba8();
+    let dir_end = 6usize
+        .checked_add((count as usize) * 16)
+        .ok_or_else(|| "ICO directory size overflow".to_string())?;
+    if bytes.len() < dir_end {
+        return Err("Truncated ICO directory table".to_string());
+    }
 
-    // Fit image into a square 256x256 canvas preserving aspect ratio
+    let mut max_dim = 0u32;
+    for idx in 0..(count as usize) {
+        let entry = &bytes[6 + idx * 16..6 + (idx + 1) * 16];
+        let ew = if entry[0] == 0 { 256 } else { entry[0] as u32 };
+        let eh = if entry[1] == 0 { 256 } else { entry[1] as u32 };
+        max_dim = max_dim.max(ew).max(eh);
+        let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        let end = offset
+            .checked_add(size)
+            .ok_or_else(|| format!("ICO entry {idx} offset overflow"))?;
+        if size < 16 || end > bytes.len() {
+            return Err(format!("Corrupted or truncated ICO entry #{idx}"));
+        }
+        let payload = &bytes[offset..end];
+        let is_png = payload.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let dib_hdr_size = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+        let is_bmp_dib = dib_hdr_size == 40 || dib_hdr_size == 108 || dib_hdr_size == 124;
+        if !is_png && !is_bmp_dib {
+            return Err(format!("Unsupported payload in ICO entry #{idx}"));
+        }
+    }
+
+    let preview_img = image::load_from_memory_with_format(bytes, ImageFormat::Ico)
+        .map_err(|e| format!("Corrupted ICO image payload: {e}"))?;
+    let rgba = preview_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || w > MAX_IMPORT_DIMENSION || h > MAX_IMPORT_DIMENSION {
+        return Err(format!("Invalid ICO dimensions: {w}x{h}"));
+    }
+
+    Ok((count as u32, max_dim.max(w).max(h), rgba))
+}
+
+fn supported_raster_format_label(fmt: ImageFormat) -> Option<&'static str> {
+    match fmt {
+        ImageFormat::Png => Some("png"),
+        ImageFormat::Jpeg => Some("jpeg"),
+        ImageFormat::WebP => Some("webp"),
+        ImageFormat::Bmp => Some("bmp"),
+        _ => None,
+    }
+}
+
+pub fn read_validated_import_bytes(image_path: &Path) -> Result<Vec<u8>, String> {
+    if !image_path.exists() || !image_path.is_file() {
+        return Err(format!(
+            "Icon or image file does not exist: {}",
+            image_path.display()
+        ));
+    }
+
+    let meta = fs::metadata(image_path)
+        .map_err(|e| format!("Cannot inspect file {}: {e}", image_path.display()))?;
+    if meta.len() == 0 {
+        return Err("Selected file is empty".to_string());
+    }
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(format!(
+            "File size ({:.1} MiB) exceeds maximum allowed {} MiB",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    fs::read(image_path).map_err(|e| format!("Failed to read file {}: {e}", image_path.display()))
+}
+
+fn sniff_and_decode_image(raw_bytes: &[u8]) -> Result<(String, u32, u32, RgbaImage), String> {
+    let reader = ImageReader::new(Cursor::new(raw_bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Unsupported image format: {e}"))?;
+    let fmt = reader.format().ok_or_else(|| {
+        "Unsupported or unrecognized file format (supported: ICO, PNG, JPG, JPEG, WebP, BMP)"
+            .to_string()
+    })?;
+    let label = supported_raster_format_label(fmt).ok_or_else(|| {
+        format!("Unsupported image format '{fmt:?}' (supported: ICO, PNG, JPG, JPEG, WebP, BMP)")
+    })?;
+
+    let (orig_w, orig_h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("Invalid or corrupted {label} image: {e}"))?;
+    if orig_w == 0 || orig_h == 0 || orig_w > MAX_IMPORT_DIMENSION || orig_h > MAX_IMPORT_DIMENSION
+    {
+        return Err(format!(
+            "Image dimensions ({orig_w}x{orig_h}) exceed safe limits (1..{MAX_IMPORT_DIMENSION})"
+        ));
+    }
+
+    let img = image::load_from_memory_with_format(raw_bytes, fmt)
+        .map_err(|e| format!("Failed to decode {label} image: {e}"))?;
+    Ok((label.to_string(), orig_w, orig_h, img.to_rgba8()))
+}
+
+pub fn inspect_import_candidate(path: &Path) -> Result<InspectedImportCandidate, String> {
+    let raw_bytes = read_validated_import_bytes(path)?;
+    let byte_size = raw_bytes.len() as u64;
+    let source_sha256 = sha256_hex(&raw_bytes);
+
+    if raw_bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        let (variant_count, _max_dim, preview_rgba) = validate_ico_container(&raw_bytes)?;
+        let (w, h) = preview_rgba.dimensions();
+        let preview_data_url = encode_png_data_url(&preview_rgba)?;
+        return Ok(InspectedImportCandidate {
+            detected_format: "ico".to_string(),
+            byte_size,
+            width: w,
+            height: h,
+            variant_count,
+            preserved_original_ico: true,
+            source_sha256,
+            preview_data_url,
+        });
+    }
+
+    let (label, orig_w, orig_h, rgba) = sniff_and_decode_image(&raw_bytes)?;
+    let thumb = if orig_w > 128 || orig_h > 128 {
+        image::imageops::resize(&rgba, 96, 96, FilterType::Triangle)
+    } else {
+        rgba
+    };
+    let preview_data_url = encode_png_data_url(&thumb)?;
+    Ok(InspectedImportCandidate {
+        detected_format: label,
+        byte_size,
+        width: orig_w,
+        height: orig_h,
+        variant_count: 4,
+        preserved_original_ico: false,
+        source_sha256,
+        preview_data_url,
+    })
+}
+
+pub fn prepare_icon_payload_from_bytes(raw_bytes: &[u8]) -> Result<PreparedIconPayload, String> {
+    if raw_bytes.is_empty() {
+        return Err("Selected file is empty".to_string());
+    }
+    if (raw_bytes.len() as u64) > MAX_IMPORT_FILE_BYTES {
+        return Err(format!(
+            "File size exceeds maximum allowed {} MiB",
+            MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let source_sha256 = sha256_hex(raw_bytes);
+    if raw_bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        let (variant_count, max_dimension, preview_rgba) = validate_ico_container(raw_bytes)?;
+        let (w, h) = preview_rgba.dimensions();
+        let preview_data_url = encode_png_data_url(&preview_rgba)?;
+        return Ok(PreparedIconPayload {
+            ico_bytes: raw_bytes.to_vec(),
+            preview_data_url,
+            preserved_original_ico: true,
+            variant_count,
+            max_dimension,
+            width: w,
+            height: h,
+            source_format: "ico".to_string(),
+            source_sha256,
+        });
+    }
+
+    let (label, orig_w, orig_h, rgba) = sniff_and_decode_image(raw_bytes)?;
     let target_size = 256u32;
-    let (orig_w, orig_h) = rgba.dimensions();
-
     let (scaled_w, scaled_h) = if orig_w == orig_h {
         (target_size, target_size)
     } else if orig_w > orig_h {
@@ -36,103 +240,132 @@ pub fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, 
     };
 
     let resized = image::imageops::resize(&rgba, scaled_w, scaled_h, FilterType::Lanczos3);
-
     let mut canvas = RgbaImage::new(target_size, target_size);
     let offset_x = (target_size - scaled_w) / 2;
     let offset_y = (target_size - scaled_h) / 2;
-
     image::imageops::overlay(&mut canvas, &resized, offset_x as i64, offset_y as i64);
 
-    let custom_dir = get_custom_icons_dir()?;
+    let ico_bytes = encode_multi_res_ico(&canvas)
+        .map_err(|e| format!("Failed to encode converted icon: {e}"))?;
+    let preview_data_url = encode_png_data_url(&canvas)?;
+
+    Ok(PreparedIconPayload {
+        ico_bytes,
+        preview_data_url,
+        preserved_original_ico: false,
+        variant_count: 4,
+        max_dimension: 256,
+        width: orig_w,
+        height: orig_h,
+        source_format: label,
+        source_sha256,
+    })
+}
+
+fn sanitize_file_stem(path: &Path) -> String {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("custom_icon");
-
-    // Clean stem to safe characters
-    let safe_stem: String = stem
+    let safe: String = stem
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-
-    let safe_stem = if safe_stem.is_empty() {
+    if safe.is_empty() {
         "custom_icon".to_string()
     } else {
-        safe_stem
-    };
+        safe.chars().take(48).collect()
+    }
+}
 
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let filename = format!("{}_{:x}.ico", safe_stem, timestamp);
-    let out_path = custom_dir.join(filename);
+pub fn convert_or_import_icon_to_dir(
+    image_path: &Path,
+    custom_dir: &Path,
+) -> Result<ConvertedIconResult, String> {
+    let raw_bytes = read_validated_import_bytes(image_path)?;
+    let prepared = prepare_icon_payload_from_bytes(&raw_bytes)?;
 
-    let ico_bytes = encode_multi_res_ico(&canvas)
-        .map_err(|e| format!("Failed to encode converted icon: {}", e))?;
+    fs::create_dir_all(custom_dir)
+        .map_err(|e| format!("Failed to prepare custom icons storage: {e}"))?;
 
-    fs::write(&out_path, ico_bytes).map_err(|e| format!("Failed to write icon file: {}", e))?;
+    let safe_stem = sanitize_file_stem(image_path);
+    let unique = &Uuid::new_v4().simple().to_string()[..10];
+    let out_path = custom_dir.join(format!("{safe_stem}_{unique}.ico"));
 
-    let preview_data_url = encode_png_data_url(&canvas)?;
+    fs::write(&out_path, &prepared.ico_bytes)
+        .map_err(|e| format!("Failed to write icon into managed storage: {e}"))?;
 
     Ok(ConvertedIconResult {
-        icon_path: out_path.to_string_lossy().to_string(),
-        preview_data_url,
+        icon_path: out_path.to_string_lossy().into_owned(),
+        preview_data_url: prepared.preview_data_url,
+        preserved_original_ico: prepared.preserved_original_ico,
+        variant_count: prepared.variant_count,
     })
 }
 
-#[tauri::command]
-pub fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
-    let path = Path::new(&icon_path);
+#[tauri::command(async)]
+pub async fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let custom_dir = get_custom_icons_dir()?;
+        convert_or_import_icon_to_dir(Path::new(&image_path), &custom_dir)
+    })
+    .await
+    .map_err(|e| format!("Icon import task failed: {e}"))?
+}
+
+pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String> {
+    let path = Path::new(icon_path);
     if !path.exists() {
         return Err(format!("Icon file does not exist: {}", icon_path));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Cannot inspect icon file: {e}"))?;
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err("Icon file exceeds preview size limit".to_string());
     }
     let img = image::open(path).map_err(|e| format!("Failed to read icon file: {}", e))?;
     let rgba = img.to_rgba8();
     encode_png_data_url(&rgba)
 }
 
-pub fn get_custom_icons_dir() -> Result<PathBuf, String> {
-    let base = dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("FolderPainter")
-        .join("custom_icons");
+#[tauri::command(async)]
+pub async fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || get_icon_preview_data_url_sync(&icon_path))
+        .await
+        .map_err(|e| format!("Icon preview task failed: {e}"))?
+}
 
-    if !base.exists() {
-        fs::create_dir_all(&base)
-            .map_err(|e| format!("Failed to create custom icons directory: {}", e))?;
-    }
-    Ok(base)
+pub fn get_custom_icons_dir() -> Result<PathBuf, String> {
+    let paths = AppPaths::default_local()?;
+    fs::create_dir_all(paths.custom_icons_dir())
+        .map_err(|e| format!("Failed to create custom icons directory: {e}"))?;
+    Ok(paths.custom_icons_dir())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgba, RgbaImage};
+    use image::{ImageEncoder, Rgba, RgbaImage};
     use std::fs;
     use std::path::Path;
 
     #[test]
     fn test_convert_png_to_valid_ico() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "test_convert_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp_dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("custom_icons");
+        fs::create_dir_all(&src_dir).unwrap();
 
-        let png_path = temp_dir.join("input.png");
+        let png_path = src_dir.join("input.png");
         let mut sample_img = RgbaImage::new(100, 100);
         for pixel in sample_img.pixels_mut() {
             *pixel = Rgba([255, 100, 50, 255]);
         }
         sample_img.save(&png_path).unwrap();
 
-        let res = convert_image_to_icon(png_path.to_str().unwrap().to_string()).unwrap();
+        let res = convert_or_import_icon_to_dir(&png_path, &dst_dir).unwrap();
         let ico_path = Path::new(&res.icon_path);
 
+        assert!(!res.preserved_original_ico);
         assert!(ico_path.exists(), "Converted icon should exist");
         assert!(res.preview_data_url.starts_with("data:image/png;base64,"));
         let bytes = fs::read(ico_path).unwrap();
@@ -142,28 +375,76 @@ mod tests {
             &[0x00, 0x00, 0x01, 0x00],
             "Should have valid ICO header"
         );
-
-        let _ = fs::remove_dir_all(&temp_dir);
-        let _ = fs::remove_file(ico_path);
     }
 
     #[test]
-    fn test_get_icon_preview_data_url() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "test_preview_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp_dir).unwrap();
-        let png_path = temp_dir.join("sample.png");
-        let sample_img = RgbaImage::new(32, 32);
-        sample_img.save(&png_path).unwrap();
+    fn test_preserve_multires_ico_verbatim_and_reject_corrupted_ico() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("custom_icons");
+        fs::create_dir_all(&src_dir).unwrap();
 
-        let preview = get_icon_preview_data_url(png_path.to_str().unwrap().to_string()).unwrap();
-        assert!(preview.starts_with("data:image/png;base64,"));
+        let mut png16 = Vec::new();
+        let img16 = RgbaImage::from_pixel(16, 16, Rgba([20, 200, 80, 255]));
+        image::codecs::png::PngEncoder::new(&mut png16)
+            .write_image(img16.as_raw(), 16, 16, image::ExtendedColorType::Rgba8)
+            .unwrap();
 
-        let _ = fs::remove_dir_all(&temp_dir);
+        let mut png32 = Vec::new();
+        let img32 = RgbaImage::from_pixel(32, 32, Rgba([20, 200, 80, 255]));
+        image::codecs::png::PngEncoder::new(&mut png32)
+            .write_image(img32.as_raw(), 32, 32, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let mut ico_bytes = Vec::new();
+        ico_bytes.extend_from_slice(&0u16.to_le_bytes());
+        ico_bytes.extend_from_slice(&1u16.to_le_bytes());
+        ico_bytes.extend_from_slice(&2u16.to_le_bytes());
+        let off1 = (6 + 32) as u32;
+        let off2 = off1 + png16.len() as u32;
+        for (sz, data_len, off) in [
+            (16u8, png16.len() as u32, off1),
+            (32u8, png32.len() as u32, off2),
+        ] {
+            ico_bytes.push(sz);
+            ico_bytes.push(sz);
+            ico_bytes.push(0);
+            ico_bytes.push(0);
+            ico_bytes.extend_from_slice(&1u16.to_le_bytes());
+            ico_bytes.extend_from_slice(&32u16.to_le_bytes());
+            ico_bytes.extend_from_slice(&data_len.to_le_bytes());
+            ico_bytes.extend_from_slice(&off.to_le_bytes());
+        }
+        ico_bytes.extend_from_slice(&png16);
+        ico_bytes.extend_from_slice(&png32);
+
+        let src_ico = src_dir.join("multi_orig.ico");
+        fs::write(&src_ico, &ico_bytes).unwrap();
+
+        let imported = convert_or_import_icon_to_dir(&src_ico, &dst_dir)
+            .expect("valid multi-res ICO should import cleanly");
+        assert!(imported.preserved_original_ico);
+        assert_eq!(imported.variant_count, 2);
+        assert!(
+            imported
+                .preview_data_url
+                .starts_with("data:image/png;base64,")
+        );
+        assert_eq!(fs::read(&imported.icon_path).unwrap(), ico_bytes);
+
+        // Corrupted/truncated ICO must fail clearly
+        let corrupt = src_dir.join("corrupt.ico");
+        fs::write(&corrupt, b"\x00\x00\x01\x00\x02\x00\x10\x10\x00\x00").unwrap();
+        assert!(convert_or_import_icon_to_dir(&corrupt, &dst_dir).is_err());
+
+        // Corrupted non-ICO image masquerading with .png extension
+        let fake_png = src_dir.join("fake.png");
+        fs::write(&fake_png, b"not an image").unwrap();
+        assert!(convert_or_import_icon_to_dir(&fake_png, &dst_dir).is_err());
+
+        // Empty file rejected cleanly
+        let empty = src_dir.join("empty.ico");
+        fs::write(&empty, b"").unwrap();
+        assert!(convert_or_import_icon_to_dir(&empty, &dst_dir).is_err());
     }
 }

@@ -1,4 +1,4 @@
-use image::{imageops, ImageReader, Rgba, RgbaImage};
+use image::{ImageReader, Rgba, RgbaImage, imageops};
 use std::path::Path;
 
 pub fn save_standard_24bit_bmp(img: &RgbaImage, path: &Path) -> Result<(), String> {
@@ -11,7 +11,7 @@ pub fn save_standard_24bit_bmp(img: &RgbaImage, path: &Path) -> Result<(), Strin
 
     // 1. BMP File Header (14 bytes)
     bytes.extend_from_slice(b"BM");
-    bytes.extend_from_slice(&(file_size as u32).to_le_bytes());
+    bytes.extend_from_slice(&file_size.to_le_bytes());
     bytes.extend_from_slice(&[0u8; 4]);
     bytes.extend_from_slice(&54u32.to_le_bytes());
 
@@ -22,7 +22,7 @@ pub fn save_standard_24bit_bmp(img: &RgbaImage, path: &Path) -> Result<(), Strin
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&24u16.to_le_bytes());
     bytes.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    bytes.extend_from_slice(&(image_data_size as u32).to_le_bytes());
+    bytes.extend_from_slice(&image_data_size.to_le_bytes());
     bytes.extend_from_slice(&2835u32.to_le_bytes()); // 72 DPI
     bytes.extend_from_slice(&2835u32.to_le_bytes()); // 72 DPI
     bytes.extend_from_slice(&0u32.to_le_bytes());
@@ -41,9 +41,7 @@ pub fn save_standard_24bit_bmp(img: &RgbaImage, path: &Path) -> Result<(), Strin
             bytes.push(g);
             bytes.push(r);
         }
-        for _ in 0..padding_len {
-            bytes.push(0);
-        }
+        bytes.extend(std::iter::repeat_n(0, padding_len));
     }
 
     std::fs::write(path, bytes)
@@ -79,7 +77,9 @@ pub fn generate_nsis_assets(logo_path: &Path, out_dir: &Path) -> Result<(), Stri
     let header_bmp_path = out_dir.join("header.bmp");
     let header_png_path = out_dir.join("header.png");
     save_standard_24bit_bmp(&header, &header_bmp_path)?;
-    header.save(&header_png_path).map_err(|e| format!("Failed to save header.png: {}", e))?;
+    header
+        .save(&header_png_path)
+        .map_err(|e| format!("Failed to save header.png: {}", e))?;
 
     // 2. Create NSIS Sidebar Image (164 x 314)
     let sidebar_width = 164;
@@ -112,7 +112,9 @@ pub fn generate_nsis_assets(logo_path: &Path, out_dir: &Path) -> Result<(), Stri
     let sidebar_bmp_path = out_dir.join("sidebar.bmp");
     let sidebar_png_path = out_dir.join("sidebar.png");
     save_standard_24bit_bmp(&sidebar, &sidebar_bmp_path)?;
-    sidebar.save(&sidebar_png_path).map_err(|e| format!("Failed to save sidebar.png: {}", e))?;
+    sidebar
+        .save(&sidebar_png_path)
+        .map_err(|e| format!("Failed to save sidebar.png: {}", e))?;
 
     Ok(())
 }
@@ -142,25 +144,22 @@ mod tests {
         assert_eq!(&header_bytes[0..2], b"BM");
         assert_eq!(&header_bytes[14..18], &[40, 0, 0, 0], "biSize must be 40");
         assert_eq!(&header_bytes[28..30], &[24, 0], "biBitCount must be 24");
-        assert_eq!(&header_bytes[30..34], &[0, 0, 0, 0], "biCompression must be BI_RGB (0)");
+        assert_eq!(
+            &header_bytes[30..34],
+            &[0, 0, 0, 0],
+            "biCompression must be BI_RGB (0)"
+        );
 
         let sidebar_bytes = std::fs::read(temp_dir.join("sidebar.bmp")).unwrap();
         assert_eq!(&sidebar_bytes[0..2], b"BM");
         assert_eq!(&sidebar_bytes[14..18], &[40, 0, 0, 0], "biSize must be 40");
         assert_eq!(&sidebar_bytes[28..30], &[24, 0], "biBitCount must be 24");
-        assert_eq!(&sidebar_bytes[30..34], &[0, 0, 0, 0], "biCompression must be BI_RGB (0)");
+        assert_eq!(
+            &sidebar_bytes[30..34],
+            &[0, 0, 0, 0],
+            "biCompression must be BI_RGB (0)"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
-    fn test_generate_real_nsis_assets() {
-        let logo = Path::new(r"C:\Users\Sahaj33\Downloads\Folder Paintbrush Icon.png");
-        if logo.exists() {
-            let out = Path::new("nsis");
-            let _ = generate_nsis_assets(logo, out);
-            assert!(out.join("header.bmp").exists());
-            assert!(out.join("sidebar.bmp").exists());
-        }
     }
 }

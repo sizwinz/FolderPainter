@@ -75,3 +75,20 @@ html.dark, .dark {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+.high-contrast-focus *:focus-visible {
+  outline: 2.5px solid #2563eb !important;
+  outline-offset: 2px !important;
+}
+
+.dark.high-contrast-focus *:focus-visible {
+  outline-color: #60a5fa !important;
+}

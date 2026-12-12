@@ -46,10 +46,10 @@ if (Test-Path $packageJsonPath) {
 $manifestSrc = Join-Path $msixSourceDir "AppxManifest.xml"
 $manifestDst = Join-Path $outDir "AppxManifest.xml"
 $manifestRaw = Get-Content $manifestSrc -Raw
-$manifestUpdated = [regex]::Replace(
+$identityRegex = [regex]'(<Identity\b[^>]*?\bVersion=")[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(")'
+$manifestUpdated = $identityRegex.Replace(
     $manifestRaw,
-    'Version="[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"',
-    "Version=`"$appVersion`"",
+    "`${1}$appVersion`${2}",
     1
 )
 $utf8NoBom = New-Object System.Text.UTF8Encoding $false

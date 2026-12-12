@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, RPC_E_CHANGED_MODE};
@@ -18,29 +18,31 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 #[cfg(windows)]
 use windows::Win32::UI::Shell::{
-    IShellBrowser, IShellView, IShellWindows, IWebBrowserApp, SHCNE_ASSOCCHANGED,
-    SHCNE_ATTRIBUTES, SHCNE_DELETE, SHCNE_ID, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_FLUSH,
-    SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHFILEINFOW, SHGFI_ICON, SHGFI_PIDL,
-    SHGFI_SYSICONINDEX, SHGetFileInfoW, SHILCreateFromPath, SID_STopLevelBrowser, ShellWindows,
+    FCS_FORCEWRITE, FCSM_ICONFILE, IShellBrowser, IShellView, IShellWindows, IWebBrowserApp,
+    SHCNE_ASSOCCHANGED, SHCNE_ATTRIBUTES, SHCNE_DELETE, SHCNE_ID, SHCNE_UPDATEDIR,
+    SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_FLUSHNOWAIT, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify,
+    SHFILEINFOW, SHFOLDERCUSTOMSETTINGS, SHGFI_ICON, SHGFI_PIDL, SHGFI_SYSICONINDEX,
+    SHGetFileInfoW, SHGetSetFolderCustomSettings, SHILCreateFromPath, SID_STopLevelBrowser,
+    SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 #[cfg(windows)]
-use windows::core::{HSTRING, Interface, PCWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
 fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -64,19 +66,17 @@ pub fn decode_file_url_path(url: &str) -> Option<String> {
         .map(|_| &trimmed[8..])
     {
         after
-    } else if let Some(after) = trimmed
-        .get(..7)
-        .filter(|p| p.eq_ignore_ascii_case("file://"))
-        .map(|_| &trimmed[7..])
-    {
+    } else {
+        let after = trimmed
+            .get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("file://"))
+            .map(|_| &trimmed[7..])?;
         let decoded = String::from_utf8_lossy(&percent_decode_bytes(after)).replace('/', "\\");
         let mut unc = format!(r"\\{}", decoded.trim_start_matches('\\'));
         while unc.ends_with('\\') {
             unc.pop();
         }
         return if unc.len() > 2 { Some(unc) } else { None };
-    } else {
-        return None;
     };
 
     let decoded = String::from_utf8_lossy(&percent_decode_bytes(rest)).replace('/', "\\");
@@ -88,6 +88,76 @@ pub fn decode_file_url_path(url: &str) -> Option<String> {
         None
     } else {
         Some(cleaned)
+    }
+}
+
+pub fn should_refresh_shell_window_url(url_str: &str, target_folder: &Path) -> bool {
+    if let Some(window_path) = decode_file_url_path(url_str) {
+        return should_refresh_explorer_location(&window_path, target_folder);
+    }
+    let trimmed = url_str.trim();
+    trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("shell:")
+}
+
+pub fn is_desktop_location(folder: &Path) -> bool {
+    let Some(parent) = folder.parent() else {
+        return false;
+    };
+    if parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("Desktop"))
+    {
+        return true;
+    }
+    let parent_norm = normalize_windows_dir_str(&parent.to_string_lossy());
+    if let Some(user_desktop) = dirs::desktop_dir()
+        && normalize_windows_dir_str(&user_desktop.to_string_lossy()) == parent_norm
+    {
+        return true;
+    }
+    if let Some(public_root) = std::env::var_os("PUBLIC") {
+        let public_desktop = PathBuf::from(public_root).join("Desktop");
+        if normalize_windows_dir_str(&public_desktop.to_string_lossy()) == parent_norm {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn sync_folder_custom_settings(folder: &Path, icon: Option<(&str, i32)>) {
+    #[cfg(windows)]
+    {
+        if !folder.exists() {
+            return;
+        }
+        let folder_w = HSTRING::from(folder.as_os_str());
+        let mut icon_wide: Option<Vec<u16>> = None;
+        let mut fcs = SHFOLDERCUSTOMSETTINGS {
+            dwSize: std::mem::size_of::<SHFOLDERCUSTOMSETTINGS>() as u32,
+            dwMask: FCSM_ICONFILE,
+            ..Default::default()
+        };
+        if let Some((icon_path, icon_index)) = icon {
+            let mut wide: Vec<u16> = icon_path.encode_utf16().collect();
+            wide.push(0);
+            fcs.pszIconFile = PWSTR(wide.as_mut_ptr());
+            fcs.cchIconFile = 0;
+            fcs.iIconIndex = icon_index;
+            icon_wide = Some(wide);
+        } else {
+            fcs.pszIconFile = PWSTR::null();
+            fcs.cchIconFile = 0;
+            fcs.iIconIndex = 0;
+        }
+        unsafe {
+            let _ = SHGetSetFolderCustomSettings(&mut fcs, &folder_w, FCS_FORCEWRITE);
+        }
+        drop(icon_wide);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (folder, icon);
     }
 }
 
@@ -155,21 +225,60 @@ pub fn touch_directory_timestamp(folder: &Path) {
     touch_path_timestamp(folder, true);
 }
 
+#[cfg(test)]
+pub(crate) mod test_recorder {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RecordedShellEvent {
+        pub event: u32,
+        pub flags: u32,
+        pub target: Option<String>,
+    }
+
+    thread_local! {
+        static EVENTS: RefCell<Vec<RecordedShellEvent>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn record(event: u32, flags: u32, target: Option<&Path>) {
+        EVENTS.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            guard.push(RecordedShellEvent {
+                event,
+                flags,
+                target: target.map(|p| p.to_string_lossy().into_owned()),
+            });
+        });
+    }
+
+    pub fn take_all() -> Vec<RecordedShellEvent> {
+        EVENTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
+    }
+}
+
 #[cfg(windows)]
-fn emit_shell_notify_sync(event: SHCNE_ID, path: &Path) {
+fn emit_shell_notify(event: SHCNE_ID, path: &Path, flush: bool) {
+    let flush_flag = if flush {
+        SHCNF_FLUSH
+    } else {
+        SHCNF_FLUSHNOWAIT
+    };
+    #[cfg(test)]
+    test_recorder::record(event.0, flush_flag.0, Some(path));
     let wide = HSTRING::from(path.as_os_str());
     let mut pidl: *mut ITEMIDLIST = core::ptr::null_mut();
     let pidl_ok = unsafe { SHILCreateFromPath(&wide, &mut pidl, None).is_ok() } && !pidl.is_null();
     if pidl_ok {
         unsafe {
-            SHChangeNotify(event, SHCNF_IDLIST | SHCNF_FLUSH, Some(pidl.cast()), None);
+            SHChangeNotify(event, SHCNF_IDLIST | flush_flag, Some(pidl.cast()), None);
             CoTaskMemFree(Some(pidl.cast()));
         }
     } else {
         unsafe {
             SHChangeNotify(
                 event,
-                SHCNF_PATHW | SHCNF_FLUSH,
+                SHCNF_PATHW | flush_flag,
                 Some(wide.as_ptr() as *const _),
                 None,
             );
@@ -265,10 +374,7 @@ fn refresh_matching_explorer_windows(folder: &Path) {
             continue;
         };
         let url_str = url_bstr.to_string();
-        let Some(window_path) = decode_file_url_path(&url_str) else {
-            continue;
-        };
-        if !should_refresh_explorer_location(&window_path, folder) {
+        if !should_refresh_shell_window_url(&url_str, folder) {
             continue;
         }
 
@@ -286,6 +392,29 @@ fn refresh_matching_explorer_windows(folder: &Path) {
             }
         }
     }
+
+    // Refresh desktop view if this folder lives on the user's or public Desktop
+    if is_desktop_location(folder) {
+        let empty_loc = VARIANT::default();
+        let empty_root = VARIANT::default();
+        let mut hwnd_out: i32 = 0;
+        if let Ok(disp) = unsafe {
+            windows.FindWindowSW(
+                &empty_loc,
+                &empty_root,
+                SWC_DESKTOP,
+                &mut hwnd_out,
+                SWFO_NEEDDISPATCH,
+            )
+        } && let Ok(sp) = disp.cast::<IServiceProvider>()
+            && let Ok(sb) = unsafe { sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) }
+            && let Ok(view) = unsafe { sb.QueryActiveShellView() }
+        {
+            unsafe {
+                let _ = view.Refresh();
+            }
+        }
+    }
 }
 
 pub fn refresh_folder_lightweight(folder: &Path) {
@@ -293,6 +422,8 @@ pub fn refresh_folder_lightweight(folder: &Path) {
     {
         touch_path_timestamp(&folder.join("desktop.ini"), false);
         touch_directory_timestamp(folder);
+        #[cfg(test)]
+        test_recorder::record(SHCNE_UPDATEITEM.0, SHCNF_PATHW.0, Some(folder));
         let wide = HSTRING::from(folder.as_os_str());
         unsafe {
             SHChangeNotify(
@@ -320,8 +451,14 @@ pub fn refresh_folder(folder: &Path) {
         touch_directory_timestamp(folder);
 
         if ini_exists {
-            emit_shell_notify_sync(SHCNE_UPDATEITEM, &ini_path);
+            emit_shell_notify(SHCNE_UPDATEITEM, &ini_path, true);
         } else {
+            #[cfg(test)]
+            test_recorder::record(
+                SHCNE_DELETE.0,
+                (SHCNF_PATHW | SHCNF_FLUSH).0,
+                Some(&ini_path),
+            );
             let ini_wide = HSTRING::from(ini_path.as_os_str());
             unsafe {
                 SHChangeNotify(
@@ -333,12 +470,12 @@ pub fn refresh_folder(folder: &Path) {
             }
         }
 
-        emit_shell_notify_sync(SHCNE_ATTRIBUTES, folder);
-        emit_shell_notify_sync(SHCNE_UPDATEITEM, folder);
-        emit_shell_notify_sync(SHCNE_UPDATEDIR, folder);
+        emit_shell_notify(SHCNE_ATTRIBUTES, folder, true);
+        emit_shell_notify(SHCNE_UPDATEITEM, folder, true);
+        emit_shell_notify(SHCNE_UPDATEDIR, folder, true);
 
         if let Some(parent) = folder.parent() {
-            emit_shell_notify_sync(SHCNE_UPDATEDIR, parent);
+            emit_shell_notify(SHCNE_UPDATEDIR, parent, true);
         }
 
         warm_shell_icon_cache(folder);
@@ -351,9 +488,29 @@ pub fn refresh_folder(folder: &Path) {
 }
 
 pub fn broadcast_icon_repair() {
+    #[cfg(all(windows, test))]
+    test_recorder::record(SHCNE_ASSOCCHANGED.0, (SHCNF_IDLIST | SHCNF_FLUSH).0, None);
     #[cfg(windows)]
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None);
+    }
+}
+
+pub fn broadcast_icon_change_nonblocking() {
+    #[cfg(all(windows, test))]
+    test_recorder::record(
+        SHCNE_ASSOCCHANGED.0,
+        (SHCNF_IDLIST | SHCNF_FLUSHNOWAIT).0,
+        None,
+    );
+    #[cfg(windows)]
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED,
+            SHCNF_IDLIST | SHCNF_FLUSHNOWAIT,
+            None,
+            None,
+        );
     }
 }
 
@@ -405,6 +562,24 @@ mod tests {
         ));
         assert!(!should_refresh_explorer_location(
             r"D:\Projects\My Repos\other",
+            target
+        ));
+    }
+
+    #[test]
+    fn test_should_refresh_shell_window_url_covers_home_and_search_virtual_views() {
+        let target = Path::new(r"D:\Projects\My Repos\bundle\nsis");
+        assert!(should_refresh_shell_window_url(
+            "file:///D:/Projects/My%20Repos/bundle",
+            target
+        ));
+        assert!(should_refresh_shell_window_url("", target));
+        assert!(should_refresh_shell_window_url(
+            "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+            target
+        ));
+        assert!(!should_refresh_shell_window_url(
+            "file:///D:/Projects/My%20Repos/other",
             target
         ));
     }

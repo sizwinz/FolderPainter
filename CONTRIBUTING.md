@@ -64,20 +64,30 @@ FolderPainter maintains strict separation of concerns across two primary layers:
 
 ## Verification and Testing
 
-Every contribution must pass all automated test suites before being merged:
+Every contribution must pass all automated checks matching `.github/workflows/ci.yml` before being merged:
 
-### Backend Test Suite (Rust)
+### Backend Checks & Test Suites (Rust)
 ```powershell
-cd src-tauri
-cargo test
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --manifest-path src-tauri/shell-ext/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/shell-ext/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/shell-ext/Cargo.toml
 ```
-All unit tests covering INI merging, procedural ICO generation, directory tree recursion, and undo/redo stacks must pass.
+All unit and isolated E2E suites covering INI merging, procedural ICO generation, SQLite migrations, directory tree recursion, pack validation, CLI quoting, and undo/redo history must pass. Never modify real user directories or global registry hives inside automated tests.
 
-### Frontend Compilation Check (TypeScript & Vite)
+### Frontend Checks & Regression Tests (TypeScript, Vite & Node)
 ```powershell
+npx tsc --noEmit
 npm run build
+npm run test:frontend
 ```
-The TypeScript compiler (`tsc`) and Vite production bundler must complete with zero errors and zero warnings.
+The TypeScript compiler (`tsc`), Vite production bundler, and Node frontend regression suite (`tests/frontend-regression.test.mjs`) must complete cleanly with zero errors.
+
+### Third-Party Asset & Style Rules
+- Only commit artwork, icons, fonts, or translations with verified MIT, ISC, Apache-2.0, or compatible open-source provenance documented in `docs/third-party-assets.md`.
+- Keep user-facing text in `src/lib/zh.ts` updated alongside English additions cleanly without introducing Unicode em dashes (`U+2014`).
 
 ---
 

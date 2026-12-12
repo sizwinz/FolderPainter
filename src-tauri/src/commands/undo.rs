@@ -1,31 +1,43 @@
 use crate::commands::folder_icon;
+use crate::shell::{attributes, desktop_ini, notify};
+use crate::storage::db::{
+    ConflictDetail, ItemStateUpdate, NewOperationItem, StorageStore, StoredOperation,
+    StoredOperationItem,
+};
+use crate::storage::paths::AppPaths;
 use serde::{Deserialize, Serialize};
-#[cfg(not(test))]
 use std::fs;
-use std::path::Path;
-#[cfg(not(test))]
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::SystemTime;
-use tauri::State;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UndoEntry {
-    #[serde(default)]
     pub id: String,
     pub folder_path: String,
-    #[serde(default)]
     pub folder_name: String,
     pub previous_icon: Option<String>,
     pub new_icon: Option<String>,
-    #[serde(default)]
     pub action_type: String,
-    #[serde(default)]
     pub recursive: bool,
-    #[serde(default)]
     pub timestamp: u64,
-    #[serde(default)]
     pub preview_data_url: Option<String>,
+    pub affected_count: u32,
+    pub is_legacy_unrecoverable: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptedOperationInfo {
+    pub id: String,
+    pub action_type: String,
+    pub root_folder_path: String,
+    pub root_folder_name: String,
+    pub recursive: bool,
+    pub created_at: i64,
+    pub total_items: usize,
+    pub applied_items: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,514 +50,1809 @@ pub struct UndoStateInfo {
     pub last_redo: Option<UndoEntry>,
     pub undo_stack: Vec<UndoEntry>,
     pub redo_stack: Vec<UndoEntry>,
+    pub interrupted_operations: Vec<InterruptedOperationInfo>,
+    pub storage_warning: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UndoManager {
-    pub undo_stack: Vec<UndoEntry>,
-    pub redo_stack: Vec<UndoEntry>,
-    #[serde(skip)]
-    pub last_loaded_mtime: Option<SystemTime>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchOperationResult {
+    pub operation_id: String,
+    pub status: String,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub rolled_back: u32,
+    pub cancelled: bool,
+    pub is_atomic: bool,
+    pub errors: Vec<String>,
+    pub error_summary: Option<String>,
 }
 
-impl Default for UndoManager {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoActionOutcome {
+    pub status: String,
+    pub entry: Option<UndoEntry>,
+    pub conflicts: Vec<ConflictDetail>,
+    pub message: Option<String>,
 }
 
-impl UndoManager {
-    pub fn new() -> Self {
-        let mut manager = Self {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
-        };
-        let _ = manager.load();
-        manager
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationProgressPayload {
+    pub processed: usize,
+    pub total: usize,
+    pub current_folder: String,
+    pub phase: String,
+}
 
-    pub fn sync_from_disk_from_path(&mut self, path: &Path) -> bool {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return false;
-        };
-        let Ok(mtime) = meta.modified() else {
-            return false;
-        };
-        if self.last_loaded_mtime == Some(mtime) {
-            return false;
-        }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            return false;
-        };
-        let Ok(data) = serde_json::from_str::<UndoManager>(&content) else {
-            return false;
-        };
-        self.undo_stack = data.undo_stack;
-        self.redo_stack = data.redo_stack;
-        self.clean_nonexistent();
-        self.last_loaded_mtime = Some(mtime);
-        true
-    }
+pub struct StorageService {
+    pub store: StorageStore,
+    pub startup_warning: Option<String>,
+}
 
-    pub fn sync_from_disk(&mut self) -> bool {
-        #[cfg(test)]
-        {
-            false
-        }
-        #[cfg(not(test))]
-        {
-            if let Some(path) = Self::get_history_file() {
-                return self.sync_from_disk_from_path(&path);
+impl StorageService {
+    pub fn open_default() -> Self {
+        let paths = match AppPaths::default_local() {
+            Ok(p) => p,
+            Err(e) => {
+                let fallback = std::env::temp_dir().join("FolderPainterFallback");
+                let store = StorageStore::open(AppPaths::with_roots(
+                    fallback.clone(),
+                    fallback.join("legacy"),
+                ))
+                .expect("Failed to open fallback SQLite store");
+                return Self {
+                    store,
+                    startup_warning: Some(format!("Using fallback data directory: {e}")),
+                };
             }
-            false
-        }
+        };
+        Self::open_with_paths(paths)
     }
 
-    pub fn push_action(
-        &mut self,
-        folder: String,
-        prev: Option<String>,
-        new: Option<String>,
-        recursive: bool,
-    ) {
-        self.sync_from_disk();
-        if self.undo_stack.len() >= 50 {
-            self.undo_stack.remove(0);
+    pub fn open_with_paths(paths: AppPaths) -> Self {
+        let store = StorageStore::open(paths).expect("Failed to initialize SQLite storage");
+        let warning = match store.migrate_legacy_history() {
+            Ok(_) => store.get_meta("last_migration_error").ok().flatten(),
+            Err(err) => Some(err),
+        };
+        Self {
+            store,
+            startup_warning: warning,
         }
-        let folder_name = Path::new(&folder)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&folder)
-            .to_string();
+    }
+}
 
-        let action_type = if new.is_some() {
-            "apply".to_string()
-        } else {
-            "restore".to_string()
-        };
+pub type UndoManagerState = Arc<StorageService>;
 
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+/// Managed cancellation handle for active apply/restore folder operations.
+#[derive(Debug, Default, Clone)]
+pub struct OperationCancelState(pub Arc<AtomicBool>);
 
-        let id = format!("{}_{}", timestamp, self.undo_stack.len() + 1);
+impl OperationCancelState {
+    pub fn reset(&self) -> Arc<AtomicBool> {
+        self.0.store(false, Ordering::Relaxed);
+        self.0.clone()
+    }
 
-        let preview_data_url = if let Some(icon_path) = &new {
-            crate::commands::icon_convert::get_icon_preview_data_url(icon_path.clone()).ok()
-        } else {
-            crate::commands::color_icons::get_default_folder_preview().ok()
-        };
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
-        self.undo_stack.push(UndoEntry {
-            id,
-            folder_path: folder,
-            folder_name,
-            previous_icon: prev,
-            new_icon: new,
-            action_type,
-            recursive,
-            timestamp,
-            preview_data_url,
+fn stored_op_to_entry(store: &StorageStore, op: &StoredOperation) -> UndoEntry {
+    let first_item_prev = store
+        .get_operation_items(&op.id)
+        .ok()
+        .and_then(|items| items.into_iter().next())
+        .and_then(|item| item.original_icon_resource);
+
+    let prev_icon = if op.action_type == "apply" {
+        first_item_prev
+    } else {
+        first_item_prev.or_else(|| op.target_icon.clone())
+    };
+
+    UndoEntry {
+        id: op.id.clone(),
+        folder_path: op.root_folder_path.clone(),
+        folder_name: op.root_folder_name.clone(),
+        previous_icon: prev_icon,
+        new_icon: op.target_icon.clone(),
+        action_type: op.action_type.clone(),
+        recursive: op.recursive,
+        timestamp: op.created_at.max(0) as u64,
+        preview_data_url: op.preview_data_url.clone(),
+        affected_count: op.succeeded_count.max(1),
+        is_legacy_unrecoverable: op.is_legacy_unrecoverable,
+        status: op.status.clone(),
+    }
+}
+
+pub fn build_undo_state_info(service: &StorageService) -> Result<UndoStateInfo, String> {
+    let undo_ops = service.store.list_operations_by_stack("undo")?;
+    let redo_ops = service.store.list_operations_by_stack("redo")?;
+    let interrupted_ops = service.store.list_interrupted_operations()?;
+
+    let undo_stack: Vec<UndoEntry> = undo_ops
+        .iter()
+        .map(|op| stored_op_to_entry(&service.store, op))
+        .collect();
+    let redo_stack: Vec<UndoEntry> = redo_ops
+        .iter()
+        .map(|op| stored_op_to_entry(&service.store, op))
+        .collect();
+
+    let mut interrupted = Vec::with_capacity(interrupted_ops.len());
+    for op in interrupted_ops {
+        let items = service
+            .store
+            .get_operation_items(&op.id)
+            .unwrap_or_default();
+        let applied_items = items.iter().filter(|i| i.state == "applied").count();
+        interrupted.push(InterruptedOperationInfo {
+            id: op.id,
+            action_type: op.action_type,
+            root_folder_path: op.root_folder_path,
+            root_folder_name: op.root_folder_name,
+            recursive: op.recursive,
+            created_at: op.created_at,
+            total_items: items.len(),
+            applied_items,
         });
-        self.redo_stack.clear();
-        let _ = self.save();
     }
 
-    pub fn undo(&mut self) -> Option<UndoEntry> {
-        self.sync_from_disk();
-        if let Some(entry) = self.undo_stack.pop() {
-            self.redo_stack.push(entry.clone());
-            let _ = self.save();
-            Some(entry)
+    Ok(UndoStateInfo {
+        can_undo: !undo_stack.is_empty(),
+        can_redo: !redo_stack.is_empty(),
+        undo_count: undo_stack.len(),
+        redo_count: redo_stack.len(),
+        last_undo: undo_stack.last().cloned(),
+        last_redo: redo_stack.last().cloned(),
+        undo_stack,
+        redo_stack,
+        interrupted_operations: interrupted,
+        storage_warning: service.startup_warning.clone(),
+    })
+}
+
+pub const PORTABLE_ICON_FILENAME: &str = ".folderpainter.ico";
+
+#[derive(Debug, Clone)]
+struct DirFullSnapshot {
+    desktop_snap: desktop_ini::FolderSnapshot,
+    portable_ico_existed: bool,
+    portable_ico_raw: Option<Vec<u8>>,
+}
+
+fn snapshot_from_stored_item(item: &StoredOperationItem) -> DirFullSnapshot {
+    DirFullSnapshot {
+        desktop_snap: desktop_ini::FolderSnapshot {
+            desktop_ini_existed: item.original_desktop_ini_existed,
+            desktop_ini_raw: item.original_desktop_ini_raw.clone(),
+            icon_resource: item.original_icon_resource.clone(),
+            icon_index: item.original_icon_index,
+            folder_attrs: item.original_folder_attrs,
+        },
+        portable_ico_existed: item.original_portable_ico_existed,
+        portable_ico_raw: item.original_portable_ico_raw.clone(),
+    }
+}
+
+fn capture_dir_full_snapshot(dir: &Path) -> Result<DirFullSnapshot, String> {
+    let desktop_snap = desktop_ini::capture_folder_snapshot(dir).map_err(|e| {
+        format!(
+            "Failed capturing desktop.ini snapshot of {}: {e}",
+            dir.display()
+        )
+    })?;
+    let portable_path = dir.join(PORTABLE_ICON_FILENAME);
+    let (portable_ico_existed, portable_ico_raw) =
+        if attributes::is_reparse_point_or_symlink(&portable_path) {
+            return Err(format!(
+                "Refusing to operate on symlinked portable icon file: {}",
+                portable_path.display()
+            ));
+        } else if portable_path.exists() {
+            let bytes = fs::read(&portable_path)
+                .map_err(|e| format!("Failed reading {}: {e}", portable_path.display()))?;
+            (true, Some(bytes))
         } else {
-            None
-        }
-    }
+            (false, None)
+        };
+    Ok(DirFullSnapshot {
+        desktop_snap,
+        portable_ico_existed,
+        portable_ico_raw,
+    })
+}
 
-    pub fn undo_entry_by_id(&mut self, entry_id: &str) -> Option<UndoEntry> {
-        self.sync_from_disk();
-        if let Some(pos) = self.undo_stack.iter().position(|e| e.id == entry_id) {
-            let entry = self.undo_stack.remove(pos);
-            self.redo_stack.push(entry.clone());
-            let _ = self.save();
-            Some(entry)
+fn write_portable_icon_file(dir: &Path, ico_bytes: &[u8]) -> Result<(), String> {
+    let dst = dir.join(PORTABLE_ICON_FILENAME);
+    if attributes::is_reparse_point_or_symlink(&dst) {
+        return Err(format!(
+            "Refusing to overwrite symlinked portable icon file: {}",
+            dst.display()
+        ));
+    }
+    if dst.exists() {
+        attributes::clear_file_readonly_hidden_system(&dst)
+            .map_err(|e| format!("Failed clearing attributes on {}: {e}", dst.display()))?;
+    }
+    fs::write(&dst, ico_bytes)
+        .map_err(|e| format!("Failed writing portable icon {}: {e}", dst.display()))?;
+    attributes::set_file_hidden_system(&dst)
+        .map_err(|e| format!("Failed hiding portable icon {}: {e}", dst.display()))?;
+    Ok(())
+}
+
+fn remove_portable_icon_file(dir: &Path) -> Result<(), String> {
+    let dst = dir.join(PORTABLE_ICON_FILENAME);
+    if !dst.exists() {
+        return Ok(());
+    }
+    if attributes::is_reparse_point_or_symlink(&dst) {
+        return Err(format!(
+            "Refusing to remove symlinked portable icon file: {}",
+            dst.display()
+        ));
+    }
+    attributes::clear_file_readonly_hidden_system(&dst)
+        .map_err(|e| format!("Failed clearing attributes on {}: {e}", dst.display()))?;
+    fs::remove_file(&dst)
+        .map_err(|e| format!("Failed removing portable icon {}: {e}", dst.display()))?;
+    Ok(())
+}
+
+fn restore_dir_full_snapshot(dir: &Path, full: &DirFullSnapshot) -> Result<(), String> {
+    if (!full.desktop_snap.desktop_ini_existed || full.desktop_snap.icon_resource.is_none())
+        && dir.join("desktop.ini").exists()
+    {
+        notify::sync_folder_custom_settings(dir, None);
+    }
+    if full.portable_ico_existed {
+        let bytes = full.portable_ico_raw.as_deref().unwrap_or_default();
+        write_portable_icon_file(dir, bytes)?;
+    } else {
+        remove_portable_icon_file(dir)?;
+    }
+    desktop_ini::restore_folder_snapshot(dir, &full.desktop_snap)
+        .map_err(|e| format!("Failed restoring folder snapshot in {}: {e}", dir.display()))?;
+    Ok(())
+}
+
+fn item_was_portable_apply(item: &StoredOperationItem) -> bool {
+    if let Some(ref raw) = item.applied_desktop_ini_raw
+        && let Ok(text) = desktop_ini::decode_ini_bytes(raw)
+    {
+        return text
+            .lines()
+            .any(|line| line.to_ascii_lowercase().contains(".folderpainter.ico"));
+    }
+    false
+}
+
+fn snapshot_to_new_item(
+    dir: &Path,
+    snap: &DirFullSnapshot,
+    applied_icon: Option<&str>,
+) -> NewOperationItem {
+    NewOperationItem {
+        folder_path: dir.to_string_lossy().into_owned(),
+        original_icon_resource: snap.desktop_snap.icon_resource.clone(),
+        original_icon_index: snap.desktop_snap.icon_index,
+        original_desktop_ini_existed: snap.desktop_snap.desktop_ini_existed,
+        original_desktop_ini_raw: snap.desktop_snap.desktop_ini_raw.clone(),
+        original_folder_attrs: snap.desktop_snap.folder_attrs,
+        applied_icon: applied_icon.map(|s| s.to_string()),
+        original_portable_ico_existed: snap.portable_ico_existed,
+        original_portable_ico_raw: snap.portable_ico_raw.clone(),
+    }
+}
+
+fn mutate_single_dir(
+    dir: &Path,
+    action_type: &str,
+    icon_path: Option<&str>,
+    portable_icon_bytes: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, String> {
+    if action_type == "apply" {
+        let icon = icon_path.ok_or_else(|| "Missing icon path for apply action".to_string())?;
+        let resource_target = if let Some(icon_bytes) = portable_icon_bytes {
+            write_portable_icon_file(dir, icon_bytes)?;
+            PORTABLE_ICON_FILENAME
         } else {
-            None
+            icon
+        };
+        desktop_ini::write_icon_resource(dir, resource_target)
+            .map_err(|e| format!("Failed to update desktop.ini in {}: {e}", dir.display()))?;
+        attributes::set_folder_system(dir)
+            .map_err(|e| format!("Failed to set folder attributes on {}: {e}", dir.display()))?;
+        let (clean_path, parsed_idx) = desktop_ini::parse_icon_entry(resource_target);
+        notify::sync_folder_custom_settings(dir, Some((&clean_path, parsed_idx.unwrap_or(0))));
+    } else {
+        if dir.join("desktop.ini").exists() {
+            notify::sync_folder_custom_settings(dir, None);
         }
+        desktop_ini::remove_icon_resource(dir)
+            .map_err(|e| format!("Failed to remove icon from {}: {e}", dir.display()))?;
+        remove_portable_icon_file(dir)?;
+        attributes::clear_folder_system(dir).map_err(|e| {
+            format!(
+                "Failed to clear folder attributes on {}: {e}",
+                dir.display()
+            )
+        })?;
     }
+    Ok(fs::read(dir.join("desktop.ini")).ok())
+}
 
-    pub fn redo(&mut self) -> Option<UndoEntry> {
-        self.sync_from_disk();
-        if let Some(entry) = self.redo_stack.pop() {
-            self.undo_stack.push(entry.clone());
-            let _ = self.save();
-            Some(entry)
-        } else {
-            None
-        }
-    }
+fn rollback_snapshots(
+    store: &StorageStore,
+    applied_records: &[(i64, PathBuf, DirFullSnapshot)],
+) -> (u32, Vec<String>) {
+    let mut rolled_back = 0u32;
+    let mut rollback_errors = Vec::new();
+    let mut item_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
 
-    pub fn get_info(&self) -> UndoStateInfo {
-        UndoStateInfo {
-            can_undo: !self.undo_stack.is_empty(),
-            can_redo: !self.redo_stack.is_empty(),
-            undo_count: self.undo_stack.len(),
-            redo_count: self.redo_stack.len(),
-            last_undo: self.undo_stack.last().cloned(),
-            last_redo: self.redo_stack.last().cloned(),
-            undo_stack: self.undo_stack.clone(),
-            redo_stack: self.redo_stack.clone(),
-        }
-    }
-
-    #[cfg(not(test))]
-    fn get_history_file() -> Option<PathBuf> {
-        let base = dirs::data_local_dir()?.join("FolderPainter");
-        if !base.exists() {
-            let _ = fs::create_dir_all(&base);
-        }
-        Some(base.join("history.json"))
-    }
-
-    fn save(&mut self) -> Result<(), String> {
-        #[cfg(test)]
-        {
-            return Ok(());
-        }
-        #[cfg(not(test))]
-        {
-            if let Some(path) = Self::get_history_file() {
-                let json = serde_json::to_string_pretty(self)
-                    .map_err(|e| format!("Failed to serialize history: {}", e))?;
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let tmp_path = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
-                fs::write(&tmp_path, json)
-                    .map_err(|e| format!("Failed to write temp history file: {}", e))?;
-                if let Err(e) = fs::rename(&tmp_path, &path) {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("Failed to finalize history file: {}", e));
-                }
-                self.last_loaded_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    for (item_id, dir, snap) in applied_records.iter().rev() {
+        match restore_dir_full_snapshot(dir, snap) {
+            Ok(()) => {
+                rolled_back += 1;
+                item_updates.push((*item_id, "rolled_back", None, None));
             }
-            Ok(())
+            Err(e) => {
+                rollback_errors.push(e.clone());
+                item_updates.push((*item_id, "failed", None, Some(e)));
+            }
+        }
+    }
+    let _ = store.update_items_batch(&item_updates);
+    (rolled_back, rollback_errors)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_internal<F, P>(
+    store: &StorageStore,
+    action_type: &str,
+    folder: &Path,
+    icon_path: Option<&str>,
+    recursive: bool,
+    portable: bool,
+    cancel: &AtomicBool,
+    mut before_dir_hook: F,
+    mut on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    if action_type == "apply" {
+        let target = icon_path.ok_or_else(|| "Missing icon path".to_string())?;
+        let icon_p = Path::new(target);
+        if !icon_p.exists() {
+            return Err(format!("Icon file does not exist: {target}"));
         }
     }
 
-    pub fn clean_nonexistent(&mut self) {
-        self.undo_stack.retain(|e| Path::new(&e.folder_path).exists());
-        self.redo_stack.retain(|e| Path::new(&e.folder_path).exists());
+    let tree = folder_icon::collect_directories_safe(folder, recursive)?;
+    let skipped_reparse_count = tree.skipped_reparse.len() as u32;
+
+    let mut snapshots = Vec::with_capacity(tree.dirs.len());
+    let mut new_items = Vec::with_capacity(tree.dirs.len());
+    for dir in &tree.dirs {
+        let snap = capture_dir_full_snapshot(dir)?;
+        new_items.push(snapshot_to_new_item(dir, &snap, icon_path));
+        snapshots.push(snap);
     }
 
-    fn load(&mut self) -> Result<(), String> {
-        #[cfg(test)]
-        {
-            return Ok(());
+    let preview_data_url = match icon_path {
+        Some(p) => crate::commands::icon_convert::get_icon_preview_data_url_sync(p).ok(),
+        None => crate::commands::color_icons::get_default_folder_preview().ok(),
+    };
+    let folder_str = folder.to_string_lossy().into_owned();
+    let folder_name = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&folder_str)
+        .to_string();
+
+    let op_handle = store.begin_operation(
+        action_type,
+        &folder_str,
+        &folder_name,
+        icon_path,
+        recursive,
+        preview_data_url.as_deref(),
+        &new_items,
+    )?;
+
+    let portable_icon_bytes = if action_type == "apply" && portable {
+        let icon = icon_path.ok_or_else(|| "Missing icon path for apply action".to_string())?;
+        Some(
+            fs::read(icon)
+                .map_err(|e| format!("Failed reading icon {icon} for portable copy: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    let total = tree.dirs.len();
+    let mut applied_records: Vec<(i64, PathBuf, DirFullSnapshot)> = Vec::new();
+    let mut pending_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
+    let mut failure_at: Option<(usize, String)> = None;
+    let mut was_cancelled = false;
+
+    for (idx, (dir, snap)) in tree.dirs.iter().zip(snapshots.iter()).enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
+            break;
         }
-        #[cfg(not(test))]
-        {
-            if let Some(path) = Self::get_history_file() {
-                if path.exists() {
-                    let _ = self.sync_from_disk_from_path(&path);
+
+        let item_id = op_handle.item_ids[idx];
+        on_progress(idx + 1, total, dir);
+
+        if let Err(hook_err) = before_dir_hook(dir) {
+            failure_at = Some((idx, hook_err));
+            break;
+        }
+
+        match mutate_single_dir(dir, action_type, icon_path, portable_icon_bytes.as_deref()) {
+            Ok(applied_raw) => {
+                pending_updates.push((item_id, "applied", applied_raw, None));
+                applied_records.push((item_id, dir.clone(), snap.clone()));
+                if pending_updates.len() >= 50 {
+                    store.update_items_batch(&pending_updates)?;
+                    pending_updates.clear();
                 }
             }
-            Ok(())
+            Err(err) => {
+                // Best-effort undo of partial change inside failing dir itself
+                let _ = restore_dir_full_snapshot(dir, snap);
+                failure_at = Some((idx, err));
+                break;
+            }
+        }
+    }
+
+    if !pending_updates.is_empty() {
+        store.update_items_batch(&pending_updates)?;
+        pending_updates.clear();
+    }
+
+    if was_cancelled || failure_at.is_some() {
+        let mut errors = Vec::new();
+        let mut unattempted_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
+        let start_skipped_idx = if let Some((fail_idx, ref err_msg)) = failure_at {
+            errors.push(err_msg.clone());
+            unattempted_updates.push((
+                op_handle.item_ids[fail_idx],
+                "failed",
+                None,
+                Some(err_msg.clone()),
+            ));
+            fail_idx + 1
+        } else {
+            applied_records.len()
+        };
+
+        for skip_idx in start_skipped_idx..total {
+            unattempted_updates.push((
+                op_handle.item_ids[skip_idx],
+                "skipped",
+                None,
+                Some(if was_cancelled {
+                    "Cancelled".to_string()
+                } else {
+                    "Skipped after earlier directory failure".to_string()
+                }),
+            ));
+        }
+        let _ = store.update_items_batch(&unattempted_updates);
+
+        let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied_records);
+        errors.extend(rollback_errors.iter().cloned());
+
+        let failed_count = if failure_at.is_some() { 1 } else { 0 } + rollback_errors.len() as u32;
+        let remaining_modified = applied_records.len() as u32 - rolled_back;
+        let skipped_total = skipped_reparse_count + (total - start_skipped_idx) as u32;
+
+        let final_status = if !rollback_errors.is_empty() {
+            "partial_failed"
+        } else if was_cancelled {
+            "cancelled"
+        } else {
+            "rolled_back"
+        };
+        let summary = if errors.is_empty() {
+            Some("Operation cancelled and rolled back cleanly".to_string())
+        } else {
+            Some(errors.join("; "))
+        };
+
+        store.finalize_operation(
+            &op_handle.operation_id,
+            final_status,
+            false,
+            remaining_modified,
+            failed_count,
+            skipped_total,
+            rolled_back,
+            summary.as_deref(),
+        )?;
+        notify::refresh_folder(folder);
+        if total == 1 {
+            notify::broadcast_icon_repair();
+        } else {
+            notify::broadcast_icon_change_nonblocking();
+        }
+
+        return Ok(BatchOperationResult {
+            operation_id: op_handle.operation_id,
+            status: final_status.to_string(),
+            succeeded: remaining_modified,
+            failed: failed_count,
+            skipped: skipped_total,
+            rolled_back,
+            cancelled: was_cancelled,
+            is_atomic: total == 1,
+            errors,
+            error_summary: summary,
+        });
+    }
+
+    store.finalize_operation(
+        &op_handle.operation_id,
+        "completed",
+        true,
+        total as u32,
+        0,
+        skipped_reparse_count,
+        0,
+        None,
+    )?;
+
+    if action_type == "apply"
+        && let Some(applied_path) = icon_path
+    {
+        let _ = store.record_successful_icon_application(
+            applied_path,
+            &folder.to_string_lossy(),
+            Some(&op_handle.operation_id),
+        );
+    }
+
+    if recursive {
+        for dir in &tree.dirs {
+            if dir != folder {
+                notify::refresh_folder_lightweight(dir);
+            }
+        }
+    }
+    notify::refresh_folder(folder);
+    if total == 1 {
+        notify::broadcast_icon_repair();
+    } else {
+        notify::broadcast_icon_change_nonblocking();
+    }
+
+    Ok(BatchOperationResult {
+        operation_id: op_handle.operation_id,
+        status: "completed".to_string(),
+        succeeded: total as u32,
+        failed: 0,
+        skipped: skipped_reparse_count,
+        rolled_back: 0,
+        cancelled: false,
+        is_atomic: total == 1,
+        errors: Vec::new(),
+        error_summary: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_tracked_apply_portable_with_store<F, P>(
+    store: &StorageStore,
+    folder: &Path,
+    icon_path: &str,
+    recursive: bool,
+    portable: bool,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal(
+        store,
+        "apply",
+        folder,
+        Some(icon_path),
+        recursive,
+        portable,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+pub fn execute_tracked_apply_with_store<F, P>(
+    store: &StorageStore,
+    folder: &Path,
+    icon_path: &str,
+    recursive: bool,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal(
+        store,
+        "apply",
+        folder,
+        Some(icon_path),
+        recursive,
+        false,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+pub fn execute_tracked_restore_with_store<F, P>(
+    store: &StorageStore,
+    folder: &Path,
+    recursive: bool,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal(
+        store,
+        "restore",
+        folder,
+        None,
+        recursive,
+        false,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+fn check_external_modifications(
+    op: &StoredOperation,
+    items: &[StoredOperationItem],
+) -> Vec<ConflictDetail> {
+    let mut conflicts = Vec::new();
+    for item in items {
+        let dir = Path::new(&item.folder_path);
+        let ini_path = dir.join("desktop.ini");
+        if let Some(expected_raw) = &item.applied_desktop_ini_raw {
+            let current_raw = fs::read(&ini_path).ok();
+            if current_raw.as_ref() != Some(expected_raw) {
+                conflicts.push(ConflictDetail {
+                    folder_path: item.folder_path.clone(),
+                    reason: "Folder desktop.ini was modified or removed externally".to_string(),
+                    conflicting_operation_id: None,
+                });
+            }
+        } else if op.action_type == "restore"
+            && !op.is_legacy_unrecoverable
+            && let Ok(Some(_)) = desktop_ini::read_icon_resource(dir)
+        {
+            conflicts.push(ConflictDetail {
+                folder_path: item.folder_path.clone(),
+                reason: "Folder icon was set externally after restore".to_string(),
+                conflicting_operation_id: None,
+            });
+        }
+    }
+    conflicts
+}
+
+pub fn execute_undo_op_with_store(
+    store: &StorageStore,
+    operation_id: Option<&str>,
+    force: bool,
+) -> Result<UndoActionOutcome, String> {
+    let undo_ops = store.list_operations_by_stack("undo")?;
+    let target_op = match operation_id {
+        Some(id) => undo_ops.into_iter().find(|op| op.id == id),
+        None => undo_ops.into_iter().last(),
+    };
+    let Some(op) = target_op else {
+        return Ok(UndoActionOutcome {
+            status: "empty".to_string(),
+            entry: None,
+            conflicts: Vec::new(),
+            message: None,
+        });
+    };
+
+    let entry = stored_op_to_entry(store, &op);
+
+    if op.is_legacy_unrecoverable && !force {
+        return Ok(UndoActionOutcome {
+            status: "legacy_unrecoverable".to_string(),
+            entry: Some(entry),
+            conflicts: Vec::new(),
+            message: Some(
+                "Legacy recursive entry from pre-v0.2.6 history did not save individual child folder icons. Dismiss it or force root-only restoration."
+                    .to_string(),
+            ),
+        });
+    }
+
+    let history_conflicts = store.check_selective_undo_conflicts(&op.id)?;
+    if !history_conflicts.is_empty() && !force {
+        return Ok(UndoActionOutcome {
+            status: "conflict".to_string(),
+            entry: Some(entry),
+            conflicts: history_conflicts,
+            message: Some(
+                "One or more folders were modified by a newer active operation. Undo newer changes first or force overwrite."
+                    .to_string(),
+            ),
+        });
+    }
+
+    let items: Vec<StoredOperationItem> = store
+        .get_operation_items(&op.id)?
+        .into_iter()
+        .filter(|i| i.state == "applied")
+        .collect();
+
+    if items.is_empty() {
+        return Err(format!(
+            "No applied directory records found for operation {}",
+            op.id
+        ));
+    }
+
+    // Validate every folder still exists & is safe BEFORE mutating anything
+    for item in &items {
+        let dir = Path::new(&item.folder_path);
+        folder_icon::validate_target_folder(dir).map_err(|e| {
+            format!(
+                "Cannot undo because folder is missing, moved, or inaccessible ({}): {e}",
+                item.folder_path
+            )
+        })?;
+    }
+
+    if !force {
+        let ext_conflicts = check_external_modifications(&op, &items);
+        if !ext_conflicts.is_empty() {
+            return Ok(UndoActionOutcome {
+                status: "conflict".to_string(),
+                entry: Some(entry),
+                conflicts: ext_conflicts,
+                message: Some(
+                    "One or more folders were modified externally after this operation. Force undo to overwrite external changes."
+                        .to_string(),
+                ),
+            });
+        }
+    }
+
+    // Capture current states before undo so any mid-undo error can roll back cleanly
+    let mut pre_undo_snaps = Vec::with_capacity(items.len());
+    for item in items.iter().rev() {
+        let dir = Path::new(&item.folder_path);
+        let snap = capture_dir_full_snapshot(dir)?;
+        pre_undo_snaps.push((dir.to_path_buf(), snap));
+    }
+
+    let mut applied_undo: Vec<(PathBuf, DirFullSnapshot)> = Vec::new();
+    for (idx, item) in items.iter().rev().enumerate() {
+        let dir = Path::new(&item.folder_path);
+        let target_snap = snapshot_from_stored_item(item);
+        if let Err(e) = restore_dir_full_snapshot(dir, &target_snap) {
+            for (rb_dir, rb_snap) in applied_undo.iter().rev() {
+                let _ = restore_dir_full_snapshot(rb_dir, rb_snap);
+            }
+            return Err(format!("Undo failed at {}: {e}", dir.display()));
+        }
+        applied_undo.push(pre_undo_snaps[idx].clone());
+    }
+
+    store.transition_operation_stack(&op.id, "undo", "redo", "undone")?;
+
+    let root = Path::new(&op.root_folder_path);
+    if op.recursive {
+        for item in &items {
+            let p = Path::new(&item.folder_path);
+            if p != root {
+                notify::refresh_folder_lightweight(p);
+            }
+        }
+    }
+    notify::refresh_folder(root);
+    notify::broadcast_icon_repair();
+
+    Ok(UndoActionOutcome {
+        status: "completed".to_string(),
+        entry: Some(entry),
+        conflicts: Vec::new(),
+        message: None,
+    })
+}
+
+pub fn execute_redo_with_store(
+    store: &StorageStore,
+    force: bool,
+) -> Result<UndoActionOutcome, String> {
+    let redo_ops = store.list_operations_by_stack("redo")?;
+    let Some(op) = redo_ops.into_iter().last() else {
+        return Ok(UndoActionOutcome {
+            status: "empty".to_string(),
+            entry: None,
+            conflicts: Vec::new(),
+            message: None,
+        });
+    };
+
+    let entry = stored_op_to_entry(store, &op);
+    if op.is_legacy_unrecoverable && !force {
+        return Ok(UndoActionOutcome {
+            status: "legacy_unrecoverable".to_string(),
+            entry: Some(entry),
+            conflicts: Vec::new(),
+            message: Some(
+                "Legacy recursive redo entry lacks per-folder target records.".to_string(),
+            ),
+        });
+    }
+
+    if op.action_type == "apply"
+        && let Some(ref icon_path) = op.target_icon
+        && !Path::new(icon_path).exists()
+    {
+        return Err(format!(
+            "Cannot redo: icon file no longer exists ({icon_path})"
+        ));
+    }
+
+    let items: Vec<StoredOperationItem> = store
+        .get_operation_items(&op.id)?
+        .into_iter()
+        .filter(|i| i.state == "undone")
+        .collect();
+    if items.is_empty() {
+        return Err(format!("No undone directory records found for {}", op.id));
+    }
+
+    let mut pre_redo_snaps = Vec::with_capacity(items.len());
+    for item in &items {
+        let dir = Path::new(&item.folder_path);
+        folder_icon::validate_target_folder(dir).map_err(|e| {
+            format!(
+                "Cannot redo because folder is missing, moved, or inaccessible ({}): {e}",
+                item.folder_path
+            )
+        })?;
+        let snap = capture_dir_full_snapshot(dir)?;
+        pre_redo_snaps.push((dir.to_path_buf(), snap));
+    }
+
+    let mut portable_cache: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
+    let mut updated_raws: Vec<ItemStateUpdate<'_>> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let dir = Path::new(&item.folder_path);
+        let portable = item_was_portable_apply(item);
+        let icon_src = item.applied_icon.as_deref().or(op.target_icon.as_deref());
+        let portable_bytes = if portable && op.action_type == "apply" {
+            let src_path =
+                icon_src.ok_or_else(|| "Missing icon path for portable redo action".to_string())?;
+            if !portable_cache.contains_key(src_path) {
+                let bytes = fs::read(src_path).map_err(|e| {
+                    format!("Failed reading icon {src_path} for portable copy: {e}")
+                })?;
+                portable_cache.insert(src_path.to_string(), bytes);
+            }
+            portable_cache.get(src_path).map(|v| v.as_slice())
+        } else {
+            None
+        };
+        let res = mutate_single_dir(dir, &op.action_type, icon_src, portable_bytes);
+        match res {
+            Ok(applied_raw) => {
+                updated_raws.push((item.id, "applied", applied_raw, None));
+            }
+            Err(e) => {
+                for (rb_dir, rb_snap) in pre_redo_snaps[..idx].iter().rev() {
+                    let _ = restore_dir_full_snapshot(rb_dir, rb_snap);
+                }
+                return Err(format!("Redo failed at {}: {e}", dir.display()));
+            }
+        }
+    }
+
+    store.update_items_batch(&updated_raws)?;
+    store.transition_operation_stack(&op.id, "redo", "undo", "applied")?;
+
+    let root = Path::new(&op.root_folder_path);
+    if op.recursive {
+        for item in &items {
+            let p = Path::new(&item.folder_path);
+            if p != root {
+                notify::refresh_folder_lightweight(p);
+            }
+        }
+    }
+    notify::refresh_folder(root);
+    if items.len() == 1 {
+        notify::broadcast_icon_repair();
+    } else {
+        notify::broadcast_icon_change_nonblocking();
+    }
+
+    Ok(UndoActionOutcome {
+        status: "completed".to_string(),
+        entry: Some(entry),
+        conflicts: Vec::new(),
+        message: None,
+    })
+}
+
+pub fn recover_interrupted_with_store(
+    store: &StorageStore,
+    operation_id: &str,
+    strategy: &str,
+) -> Result<BatchOperationResult, String> {
+    let op = store
+        .get_operation(operation_id)?
+        .ok_or_else(|| format!("Interrupted operation '{operation_id}' was not found"))?;
+    let items = store.get_operation_items(operation_id)?;
+
+    match strategy {
+        "dismiss" => {
+            store.archive_operation(operation_id)?;
+            Ok(BatchOperationResult {
+                operation_id: operation_id.to_string(),
+                status: "dismissed".to_string(),
+                succeeded: 0,
+                failed: 0,
+                skipped: items.len() as u32,
+                rolled_back: 0,
+                cancelled: false,
+                is_atomic: false,
+                errors: Vec::new(),
+                error_summary: None,
+            })
+        }
+        "keep" => {
+            let applied_count = items.iter().filter(|i| i.state == "applied").count() as u32;
+            let skipped_count = items.len() as u32 - applied_count;
+            store.finalize_operation(
+                operation_id,
+                "completed",
+                applied_count > 0,
+                applied_count,
+                0,
+                skipped_count,
+                0,
+                None,
+            )?;
+            Ok(BatchOperationResult {
+                operation_id: operation_id.to_string(),
+                status: "completed".to_string(),
+                succeeded: applied_count,
+                failed: 0,
+                skipped: skipped_count,
+                rolled_back: 0,
+                cancelled: false,
+                is_atomic: false,
+                errors: Vec::new(),
+                error_summary: None,
+            })
+        }
+        _ => {
+            let applied: Vec<(i64, PathBuf, DirFullSnapshot)> = items
+                .iter()
+                .filter(|i| i.state == "applied")
+                .map(|i| {
+                    (
+                        i.id,
+                        PathBuf::from(&i.folder_path),
+                        snapshot_from_stored_item(i),
+                    )
+                })
+                .collect();
+            let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied);
+            let failed_count = rollback_errors.len() as u32;
+            let skipped_count = (items.len() - applied.len()) as u32;
+            let status = if failed_count == 0 {
+                "rolled_back"
+            } else {
+                "partial_failed"
+            };
+            let summary = if rollback_errors.is_empty() {
+                None
+            } else {
+                Some(rollback_errors.join("; "))
+            };
+            store.finalize_operation(
+                operation_id,
+                status,
+                false,
+                applied.len() as u32 - rolled_back,
+                failed_count,
+                skipped_count,
+                rolled_back,
+                summary.as_deref(),
+            )?;
+            notify::refresh_folder(Path::new(&op.root_folder_path));
+            Ok(BatchOperationResult {
+                operation_id: operation_id.to_string(),
+                status: status.to_string(),
+                succeeded: applied.len() as u32 - rolled_back,
+                failed: failed_count,
+                skipped: skipped_count,
+                rolled_back,
+                cancelled: false,
+                is_atomic: false,
+                errors: rollback_errors,
+                error_summary: summary,
+            })
         }
     }
 }
 
-pub type UndoManagerState = Mutex<UndoManager>;
-
-#[tauri::command]
-pub fn apply_icon_tracked(
+#[tauri::command(async)]
+pub async fn apply_icon_tracked(
     folder_path: String,
     icon_path: String,
     recursive: Option<bool>,
+    portable: Option<bool>,
+    app: AppHandle,
     state: State<'_, UndoManagerState>,
-) -> Result<u32, String> {
-    let folder = Path::new(&folder_path);
-    if !folder.exists() {
-        return Err(format!("Folder does not exist: {}", folder_path));
-    }
-
+    cancel_state: State<'_, OperationCancelState>,
+) -> Result<BatchOperationResult, String> {
+    let service = state.inner().clone();
+    let cancel = cancel_state.reset();
     let is_rec = recursive.unwrap_or(false);
-    let prev = folder_icon::get_current_icon(folder_path.clone())?;
-    let count = folder_icon::apply_icon_tree(folder, &icon_path, is_rec)?;
+    let is_portable = portable.unwrap_or(false);
 
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    manager.push_action(folder_path, prev, Some(icon_path), is_rec);
-    Ok(count)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        execute_tracked_apply_portable_with_store(
+            &service.store,
+            Path::new(&folder_path),
+            &icon_path,
+            is_rec,
+            is_portable,
+            &cancel,
+            |_| Ok(()),
+            |processed, total, current| {
+                if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 50 {
+                    last_emit = std::time::Instant::now();
+                    let _ = app.emit(
+                        "operation-progress",
+                        OperationProgressPayload {
+                            processed,
+                            total,
+                            current_folder: current.to_string_lossy().into_owned(),
+                            phase: "apply".to_string(),
+                        },
+                    );
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("Background task error: {e}"))?
 }
 
-#[tauri::command]
-pub fn restore_icon_tracked(
+#[tauri::command(async)]
+pub async fn restore_icon_tracked(
     folder_path: String,
     recursive: Option<bool>,
+    app: AppHandle,
     state: State<'_, UndoManagerState>,
-) -> Result<u32, String> {
-    let folder = Path::new(&folder_path);
-    if !folder.exists() {
-        return Err(format!("Folder does not exist: {}", folder_path));
-    }
-
+    cancel_state: State<'_, OperationCancelState>,
+) -> Result<BatchOperationResult, String> {
+    let service = state.inner().clone();
+    let cancel = cancel_state.reset();
     let is_rec = recursive.unwrap_or(false);
-    let prev = folder_icon::get_current_icon(folder_path.clone())?;
-    let count = folder_icon::restore_icon_tree(folder, is_rec)?;
 
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    manager.push_action(folder_path, prev, None, is_rec);
-    Ok(count)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        execute_tracked_restore_with_store(
+            &service.store,
+            Path::new(&folder_path),
+            is_rec,
+            &cancel,
+            |_| Ok(()),
+            |processed, total, current| {
+                if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 50 {
+                    last_emit = std::time::Instant::now();
+                    let _ = app.emit(
+                        "operation-progress",
+                        OperationProgressPayload {
+                            processed,
+                            total,
+                            current_folder: current.to_string_lossy().into_owned(),
+                            phase: "restore".to_string(),
+                        },
+                    );
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("Background task error: {e}"))?
 }
 
 #[tauri::command]
-pub fn undo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>, String> {
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    if let Some(entry) = manager.undo() {
-        let folder = Path::new(&entry.folder_path);
-        if folder.exists() {
-            if let Some(prev) = &entry.previous_icon {
-                let _ = folder_icon::apply_icon_tree(folder, prev, entry.recursive);
-            } else {
-                let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
-            }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
-        }
-        Ok(Some(entry))
-    } else {
-        Ok(None)
-    }
+pub fn cancel_current_operation(
+    cancel_state: State<'_, OperationCancelState>,
+) -> Result<(), String> {
+    cancel_state.cancel();
+    Ok(())
 }
 
-#[tauri::command]
-pub fn redo_last(state: State<'_, UndoManagerState>) -> Result<Option<UndoEntry>, String> {
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    if let Some(entry) = manager.redo() {
-        let folder = Path::new(&entry.folder_path);
-        if folder.exists() {
-            if let Some(new_icon) = &entry.new_icon {
-                let _ = folder_icon::apply_icon_tree(folder, new_icon, entry.recursive);
-            } else {
-                let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
-            }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
-        }
-        Ok(Some(entry))
-    } else {
-        Ok(None)
-    }
-}
-
-#[tauri::command]
-pub fn undo_specific(
-    entry_id: String,
+#[tauri::command(async)]
+pub async fn undo_last(
+    force: Option<bool>,
     state: State<'_, UndoManagerState>,
-) -> Result<Option<UndoEntry>, String> {
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    if let Some(entry) = manager.undo_entry_by_id(&entry_id) {
-        let folder = Path::new(&entry.folder_path);
-        if folder.exists() {
-            if let Some(prev) = &entry.previous_icon {
-                let _ = folder_icon::apply_icon_tree(folder, prev, entry.recursive);
-            } else {
-                let _ = folder_icon::restore_icon_tree(folder, entry.recursive);
-            }
-            crate::shell::notify::refresh_folder(folder);
-            crate::shell::notify::broadcast_icon_repair();
-        }
-        Ok(Some(entry))
-    } else {
-        Ok(None)
-    }
+) -> Result<UndoActionOutcome, String> {
+    let service = state.inner().clone();
+    let force_flag = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_undo_op_with_store(&service.store, None, force_flag)
+    })
+    .await
+    .map_err(|e| format!("Undo task error: {e}"))?
 }
 
-#[tauri::command]
-pub fn get_undo_state(state: State<'_, UndoManagerState>) -> Result<UndoStateInfo, String> {
-    let mut manager = state.lock().map_err(|e| e.to_string())?;
-    manager.sync_from_disk();
-    Ok(manager.get_info())
+#[tauri::command(async)]
+pub async fn redo_last(
+    force: Option<bool>,
+    state: State<'_, UndoManagerState>,
+) -> Result<UndoActionOutcome, String> {
+    let service = state.inner().clone();
+    let force_flag = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_redo_with_store(&service.store, force_flag)
+    })
+    .await
+    .map_err(|e| format!("Redo task error: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn undo_specific(
+    entry_id: String,
+    force: Option<bool>,
+    state: State<'_, UndoManagerState>,
+) -> Result<UndoActionOutcome, String> {
+    let service = state.inner().clone();
+    let force_flag = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_undo_op_with_store(&service.store, Some(&entry_id), force_flag)
+    })
+    .await
+    .map_err(|e| format!("Selective undo task error: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn recover_interrupted_operation(
+    operation_id: String,
+    strategy: String,
+    state: State<'_, UndoManagerState>,
+) -> Result<BatchOperationResult, String> {
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        recover_interrupted_with_store(&service.store, &operation_id, &strategy)
+    })
+    .await
+    .map_err(|e| format!("Recovery task error: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn dismiss_history_entry(
+    operation_id: String,
+    state: State<'_, UndoManagerState>,
+) -> Result<(), String> {
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.store.archive_operation(&operation_id))
+        .await
+        .map_err(|e| format!("Dismiss task error: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn get_undo_state(state: State<'_, UndoManagerState>) -> Result<UndoStateInfo, String> {
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || build_undo_state_info(&service))
+        .await
+        .map_err(|e| format!("Get undo state error: {e}"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::{attributes, desktop_ini};
+    use tempfile::tempdir;
 
-    #[test]
-    fn test_undo_and_redo_stack_flow() {
-        let mut manager = UndoManager {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
-        };
-
-        assert!(!manager.get_info().can_undo);
-        assert!(!manager.get_info().can_redo);
-
-        manager.push_action(
-            r"C:\TestFolder".to_string(),
-            None,
-            Some(r"C:\Icons\red.ico".to_string()),
-            false,
-        );
-
-        let info = manager.get_info();
-        assert!(info.can_undo);
-        assert!(!info.can_redo);
-        assert_eq!(info.undo_count, 1);
-
-        let undone = manager.undo().unwrap();
-        assert_eq!(undone.folder_path, r"C:\TestFolder");
-        assert_eq!(undone.new_icon, Some(r"C:\Icons\red.ico".to_string()));
-        assert_eq!(undone.previous_icon, None);
-        assert!(!undone.recursive);
-
-        let info_after_undo = manager.get_info();
-        assert!(!info_after_undo.can_undo);
-        assert!(info_after_undo.can_redo);
-
-        let redone = manager.redo().unwrap();
-        assert_eq!(redone.folder_path, r"C:\TestFolder");
-        assert_eq!(redone.new_icon, Some(r"C:\Icons\red.ico".to_string()));
-
-        let info_after_redo = manager.get_info();
-        assert!(info_after_redo.can_undo);
-        assert!(!info_after_redo.can_redo);
+    fn test_service() -> (tempfile::TempDir, StorageService) {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        let svc = StorageService::open_with_paths(paths);
+        (tmp, svc)
     }
 
     #[test]
-    fn test_visual_undo_entries_metadata() {
-        let mut manager = UndoManager {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
-        };
+    fn test_recursive_apply_and_exact_per_folder_undo_preserves_distinct_icons_and_attrs() {
+        let (tmp, svc) = test_service();
+        let root = tmp.path().join("Root");
+        let child_a = root.join("ChildA");
+        let child_b = root.join("ChildB");
+        fs::create_dir_all(&child_a).unwrap();
+        fs::create_dir_all(&child_b).unwrap();
 
-        manager.push_action(
-            r"C:\Users\User\Projects".to_string(),
-            None,
-            Some(r"C:\Icons\blue.ico".to_string()),
+        let icon_root = tmp.path().join("root.ico");
+        let icon_child_a = tmp.path().join("child_a.ico");
+        let icon_new = tmp.path().join("new.ico");
+        fs::write(&icon_root, b"dummy").unwrap();
+        fs::write(&icon_child_a, b"dummy").unwrap();
+        fs::write(&icon_new, b"dummy").unwrap();
+
+        desktop_ini::write_icon_resource(&root, icon_root.to_str().unwrap()).unwrap();
+        attributes::set_folder_system(&root).unwrap();
+
+        let child_a_ini = format!(
+            "[.ShellClassInfo]\r\n; keep comment\r\nIconResource={},0\r\n[ViewState]\r\nMode=\r\n",
+            icon_child_a.to_str().unwrap()
+        );
+        fs::write(
+            child_a.join("desktop.ini"),
+            desktop_ini::encode_utf16le_bom(&child_a_ini),
+        )
+        .unwrap();
+        attributes::set_folder_system(&child_a).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let res = execute_tracked_apply_with_store(
+            &svc.store,
+            &root,
+            icon_new.to_str().unwrap(),
             true,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .expect("recursive apply should succeed");
+
+        assert_eq!(res.status, "completed");
+        assert_eq!(res.succeeded, 3);
+        assert!(!res.is_atomic);
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child_a).unwrap(),
+            Some(icon_new.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child_b).unwrap(),
+            Some(icon_new.to_string_lossy().into_owned())
         );
 
-        let info = manager.get_info();
-        assert!(info.last_undo.is_some());
-        let last = info.last_undo.unwrap();
-        assert_eq!(last.folder_name, "Projects");
-        assert_eq!(last.action_type, "apply");
-        assert!(last.recursive);
-        assert!(!last.id.is_empty());
-        assert_eq!(info.undo_stack.len(), 1);
+        let undo_res =
+            execute_undo_op_with_store(&svc.store, None, false).expect("undo should succeed");
+        assert_eq!(undo_res.status, "completed");
+
+        assert_eq!(
+            desktop_ini::read_icon_resource(&root).unwrap(),
+            Some(icon_root.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child_a).unwrap(),
+            Some(icon_child_a.to_string_lossy().into_owned())
+        );
+        let restored_a =
+            desktop_ini::decode_ini_bytes(&fs::read(child_a.join("desktop.ini")).unwrap()).unwrap();
+        assert!(restored_a.contains("; keep comment"));
+        assert!(restored_a.contains("[ViewState]"));
+        assert_eq!(desktop_ini::read_icon_resource(&child_b).unwrap(), None);
+        assert!(!child_b.join("desktop.ini").exists());
+
+        // Redo reapplies exact new.ico to all 3 folders
+        let redo_res = execute_redo_with_store(&svc.store, false).expect("redo should succeed");
+        assert_eq!(redo_res.status, "completed");
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child_b).unwrap(),
+            Some(icon_new.to_string_lossy().into_owned())
+        );
     }
 
     #[test]
-    fn test_undo_entry_by_id_specifically() {
-        let mut manager = UndoManager {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
-        };
+    fn test_partial_failure_triggers_exact_reverse_rollback_and_skips_undo_stack() {
+        let (tmp, svc) = test_service();
+        let root = tmp.path().join("Tree");
+        let sub1 = root.join("01_First");
+        let sub2 = root.join("02_Failing");
+        let sub3 = root.join("03_Skipped");
+        fs::create_dir_all(&sub1).unwrap();
+        fs::create_dir_all(&sub2).unwrap();
+        fs::create_dir_all(&sub3).unwrap();
 
-        // Push three entries: A, B, C
-        manager.push_action(r"C:\FolderA".to_string(), None, Some(r"C:\iconA.ico".to_string()), false);
-        manager.push_action(r"C:\FolderB".to_string(), None, Some(r"C:\iconB.ico".to_string()), false);
-        manager.push_action(r"C:\FolderC".to_string(), None, Some(r"C:\iconC.ico".to_string()), false);
+        let prev_root = tmp.path().join("prev_root.ico");
+        let target_icon = tmp.path().join("target.ico");
+        fs::write(&prev_root, b"prev").unwrap();
+        fs::write(&target_icon, b"target").unwrap();
 
-        assert_eq!(manager.undo_stack.len(), 3);
-        let target_b_id = manager.undo_stack[1].id.clone();
-        assert_eq!(manager.undo_stack[1].folder_name, "FolderB");
+        desktop_ini::write_icon_resource(&root, prev_root.to_str().unwrap()).unwrap();
+        attributes::set_folder_system(&root).unwrap();
 
-        // Specific undo on FolderB (item in the middle)
-        let undone = manager.undo_entry_by_id(&target_b_id).expect("Should find and undo FolderB");
-        assert_eq!(undone.folder_name, "FolderB");
+        let cancel = AtomicBool::new(false);
+        let res = execute_tracked_apply_with_store(
+            &svc.store,
+            &root,
+            target_icon.to_str().unwrap(),
+            true,
+            &cancel,
+            |dir| {
+                if dir.file_name().and_then(|n| n.to_str()) == Some("02_Failing") {
+                    Err("Simulated ACL denial".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
 
-        // Remaining in undo stack should be FolderA and FolderC
-        assert_eq!(manager.undo_stack.len(), 2);
-        assert_eq!(manager.undo_stack[0].folder_name, "FolderA");
-        assert_eq!(manager.undo_stack[1].folder_name, "FolderC");
+        assert_eq!(res.status, "rolled_back");
+        assert_eq!(res.succeeded, 0);
+        assert_eq!(res.failed, 1);
+        assert!(res.rolled_back >= 2);
+        assert!(res.skipped >= 1);
 
-        // Redo stack should now contain FolderB
-        assert_eq!(manager.redo_stack.len(), 1);
-        assert_eq!(manager.redo_stack[0].folder_name, "FolderB");
-    }
-
-    #[test]
-    fn test_filter_nonexistent_folders() {
-        let entry_real = UndoEntry {
-            id: "1".into(),
-            folder_path: std::env::current_dir().unwrap().to_str().unwrap().into(),
-            folder_name: "test".into(),
-            previous_icon: None,
-            new_icon: None,
-            action_type: "apply".into(),
-            recursive: false,
-            timestamp: 0,
-            preview_data_url: None,
-        };
-        let entry_fake = UndoEntry {
-            id: "2".into(),
-            folder_path: r"C:\FolderDoesNotExist123456789".into(),
-            folder_name: "FolderDoesNotExist".into(),
-            previous_icon: None,
-            new_icon: None,
-            action_type: "apply".into(),
-            recursive: false,
-            timestamp: 0,
-            preview_data_url: None,
-        };
-        let mut manager = UndoManager {
-            undo_stack: vec![entry_real, entry_fake],
-            redo_stack: vec![],
-            last_loaded_mtime: None,
-        };
-        manager.clean_nonexistent();
-        assert_eq!(manager.undo_stack.len(), 1);
-        assert_eq!(manager.undo_stack[0].id, "1");
-    }
-
-    #[test]
-    fn test_sync_from_disk_reloads_when_mtime_advances() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "fp_sync_test_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+        // Both root and sub1 must be cleanly rolled back to their original state
+        assert_eq!(
+            desktop_ini::read_icon_resource(&root).unwrap(),
+            Some(prev_root.to_string_lossy().into_owned())
+        );
+        assert!(!sub1.join("desktop.ini").exists());
+        assert!(
+            svc.store
+                .list_operations_by_stack("undo")
                 .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let history_path = temp_dir.join("history.json");
+                .is_empty()
+        );
+    }
 
-        let mut writer = UndoManager {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
+    #[test]
+    fn test_failed_apply_does_not_record_icon_usage() {
+        use crate::storage::library::SaveIconInput;
+
+        let (tmp, svc) = test_service();
+        let saved = svc
+            .store
+            .save_icon_to_library(SaveIconInput {
+                display_name: "Rollback Guard".to_string(),
+                ico_bytes: b"\x00\x00\x01\x00\x01\x00guard".to_vec(),
+                legacy_preserved_path: None,
+                source_type: "imported_ico".to_string(),
+                provider_id: "local-library".to_string(),
+                source_sha256: None,
+                original_filename: Some("guard.ico".to_string()),
+                attribution: None,
+                preview_data_url: None,
+                variant_count: 1,
+                max_dimension: 16,
+                preserved_original_ico: true,
+                source_format: "ico".to_string(),
+                collection_id: None,
+                skip_if_duplicate: false,
+                design_json: None,
+            })
+            .unwrap();
+
+        let root = tmp.path().join("Tree");
+        let sub = root.join("FailChild");
+        fs::create_dir_all(&sub).unwrap();
+
+        let res = execute_tracked_apply_with_store(
+            &svc.store,
+            &root,
+            &saved.icon.file_path,
+            true,
+            &AtomicBool::new(false),
+            |dir| {
+                if dir.file_name().and_then(|n| n.to_str()) == Some("FailChild") {
+                    Err("Simulated error".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.status, "rolled_back");
+
+        let refreshed = svc.store.get_library_icon(&saved.icon.id).unwrap().unwrap();
+        assert_eq!(refreshed.use_count, 0);
+        assert!(refreshed.last_used_at.is_none());
+    }
+
+    #[test]
+    fn test_cancellation_rolls_back_already_modified_folders() {
+        let (tmp, svc) = test_service();
+        let root = tmp.path().join("CancelTree");
+        let sub1 = root.join("A");
+        let sub2 = root.join("B");
+        fs::create_dir_all(&sub1).unwrap();
+        fs::create_dir_all(&sub2).unwrap();
+
+        let icon = tmp.path().join("c.ico");
+        fs::write(&icon, b"c").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = cancel.clone();
+
+        let res = execute_tracked_apply_with_store(
+            &svc.store,
+            &root,
+            icon.to_str().unwrap(),
+            true,
+            &cancel,
+            |_| Ok(()),
+            move |processed, _, _| {
+                if processed == 2 {
+                    cancel_trigger.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap();
+
+        assert_eq!(res.status, "cancelled");
+        assert!(res.cancelled);
+        assert_eq!(res.rolled_back, 2);
+        assert!(!root.join("desktop.ini").exists());
+        assert!(!sub1.join("desktop.ini").exists());
+    }
+
+    #[test]
+    fn test_selective_undo_conflicts_external_mods_and_deleted_folder_error() {
+        let (tmp, svc) = test_service();
+        let folder = tmp.path().join("Shared");
+        fs::create_dir_all(&folder).unwrap();
+        let icon1 = tmp.path().join("1.ico");
+        let icon2 = tmp.path().join("2.ico");
+        fs::write(&icon1, b"1").unwrap();
+        fs::write(&icon2, b"2").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let r1 = execute_tracked_apply_with_store(
+            &svc.store,
+            &folder,
+            icon1.to_str().unwrap(),
+            false,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        let _r2 = execute_tracked_apply_with_store(
+            &svc.store,
+            &folder,
+            icon2.to_str().unwrap(),
+            false,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        // Selective undo on op1 must refuse by default because op2 is newer on same folder
+        let conflict =
+            execute_undo_op_with_store(&svc.store, Some(&r1.operation_id), false).unwrap();
+        assert_eq!(conflict.status, "conflict");
+        assert!(!conflict.conflicts.is_empty());
+        assert_eq!(
+            desktop_ini::read_icon_resource(&folder).unwrap(),
+            Some(icon2.to_string_lossy().into_owned())
+        );
+
+        // Undo newest op2 cleanly, then externally edit desktop.ini
+        execute_undo_op_with_store(&svc.store, None, false).unwrap();
+        desktop_ini::write_icon_resource(&folder, icon2.to_str().unwrap()).unwrap();
+        let ext = execute_undo_op_with_store(&svc.store, Some(&r1.operation_id), false).unwrap();
+        assert_eq!(ext.status, "conflict");
+        assert!(ext.conflicts[0].reason.contains("externally"));
+
+        // Force overwrite succeeds cleanly
+        let forced = execute_undo_op_with_store(&svc.store, Some(&r1.operation_id), true).unwrap();
+        assert_eq!(forced.status, "completed");
+
+        // Deleted folder redo must fail cleanly without corrupting stack
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(execute_redo_with_store(&svc.store, false).is_err());
+        assert_eq!(svc.store.list_operations_by_stack("redo").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_crash_recovery_rolls_back_and_keeps_interrupted_operations() {
+        let (tmp, svc) = test_service();
+        let f1 = tmp.path().join("CrashFolder");
+        fs::create_dir_all(&f1).unwrap();
+        let old_icon = tmp.path().join("old.ico");
+        let new_icon = tmp.path().join("new.ico");
+        fs::write(&old_icon, b"o").unwrap();
+        fs::write(&new_icon, b"n").unwrap();
+
+        desktop_ini::write_icon_resource(&f1, old_icon.to_str().unwrap()).unwrap();
+        attributes::set_folder_system(&f1).unwrap();
+        let snap = capture_dir_full_snapshot(&f1).unwrap();
+
+        let h = svc
+            .store
+            .begin_operation(
+                "apply",
+                f1.to_str().unwrap(),
+                "CrashFolder",
+                Some(new_icon.to_str().unwrap()),
+                false,
+                None,
+                &[snapshot_to_new_item(
+                    &f1,
+                    &snap,
+                    Some(new_icon.to_str().unwrap()),
+                )],
+            )
+            .unwrap();
+        desktop_ini::write_icon_resource(&f1, new_icon.to_str().unwrap()).unwrap();
+        svc.store
+            .update_items_batch(&[(h.item_ids[0], "applied", None, None)])
+            .unwrap();
+
+        let state = build_undo_state_info(&svc).unwrap();
+        assert_eq!(state.interrupted_operations.len(), 1);
+
+        let rb = recover_interrupted_with_store(&svc.store, &h.operation_id, "rollback").unwrap();
+        assert_eq!(rb.status, "rolled_back");
+        assert_eq!(rb.rolled_back, 1);
+        assert_eq!(
+            desktop_ini::read_icon_resource(&f1).unwrap(),
+            Some(old_icon.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn test_legacy_recursive_entry_identified_and_never_corrupts_children() {
+        let tmp = tempdir().unwrap();
+        let data_root = tmp.path().join("data");
+        let legacy_root = tmp.path().join("legacy");
+        fs::create_dir_all(&legacy_root).unwrap();
+
+        let root = tmp.path().join("LegacyTree");
+        let child = root.join("KeepChildIcon");
+        fs::create_dir_all(&child).unwrap();
+        let root_prev = tmp.path().join("root_prev.ico");
+        let child_own = tmp.path().join("child_own.ico");
+        let applied = tmp.path().join("applied.ico");
+        fs::write(&root_prev, b"r").unwrap();
+        fs::write(&child_own, b"c").unwrap();
+        fs::write(&applied, b"a").unwrap();
+
+        desktop_ini::write_icon_resource(&root, applied.to_str().unwrap()).unwrap();
+        desktop_ini::write_icon_resource(&child, child_own.to_str().unwrap()).unwrap();
+
+        let json = serde_json::json!({
+            "undo_stack": [{
+                "id": "1700_1",
+                "folder_path": root.to_string_lossy(),
+                "folder_name": "LegacyTree",
+                "previous_icon": root_prev.to_string_lossy(),
+                "new_icon": applied.to_string_lossy(),
+                "action_type": "apply",
+                "recursive": true,
+                "timestamp": 1700
+            }],
+            "redo_stack": []
+        });
+        fs::write(
+            legacy_root.join("history.json"),
+            serde_json::to_vec(&json).unwrap(),
+        )
+        .unwrap();
+
+        let svc = StorageService::open_with_paths(AppPaths::with_roots(data_root, legacy_root));
+        let info = build_undo_state_info(&svc).unwrap();
+        assert_eq!(info.undo_stack.len(), 1);
+        assert!(info.undo_stack[0].is_legacy_unrecoverable);
+
+        let blocked = execute_undo_op_with_store(&svc.store, None, false).unwrap();
+        assert_eq!(blocked.status, "legacy_unrecoverable");
+        // Child folder untouched
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child).unwrap(),
+            Some(child_own.to_string_lossy().into_owned())
+        );
+
+        // Even forced undo only restores root item without touching children
+        let forced = execute_undo_op_with_store(&svc.store, None, true).unwrap();
+        assert_eq!(forced.status, "completed");
+        assert_eq!(
+            desktop_ini::read_icon_resource(&root).unwrap(),
+            Some(root_prev.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            desktop_ini::read_icon_resource(&child).unwrap(),
+            Some(child_own.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn test_portable_folder_icon_apply_undo_redo_and_restore() {
+        let (tmp, svc) = test_service();
+        let target = tmp.path().join("PortableDrive");
+        fs::create_dir_all(&target).unwrap();
+
+        let source_ico = tmp.path().join("source.ico");
+        let payload = b"\x00\x00\x01\x00\x01\x00portable-bytes";
+        fs::write(&source_ico, payload).unwrap();
+
+        // Apply in portable mode
+        let res = execute_tracked_apply_portable_with_store(
+            &svc.store,
+            &target,
+            source_ico.to_str().unwrap(),
+            false,
+            true,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.status, "completed");
+
+        let local_ico = target.join(".folderpainter.ico");
+        assert!(local_ico.is_file());
+        assert_eq!(fs::read(&local_ico).unwrap(), payload);
+        assert_eq!(
+            desktop_ini::read_icon_resource(&target).unwrap(),
+            Some(".folderpainter.ico".to_string())
+        );
+
+        // Removing original source file leaves portable folder icon working
+        fs::remove_file(&source_ico).unwrap();
+        assert!(local_ico.is_file());
+
+        // Restore in a fresh copy-paste scenario removes portable .folderpainter.ico & restores on undo
+        let restore_res = execute_tracked_restore_with_store(
+            &svc.store,
+            &target,
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(restore_res.status, "completed");
+        assert!(!local_ico.exists());
+        assert_eq!(desktop_ini::read_icon_resource(&target).unwrap(), None);
+
+        // Undo restore -> restores both .folderpainter.ico and relative desktop.ini
+        let undo_restore = execute_undo_op_with_store(&svc.store, None, false).unwrap();
+        assert_eq!(undo_restore.status, "completed");
+        assert!(local_ico.is_file());
+        assert_eq!(fs::read(&local_ico).unwrap(), payload);
+        assert_eq!(
+            desktop_ini::read_icon_resource(&target).unwrap(),
+            Some(".folderpainter.ico".to_string())
+        );
+
+        // Redo restore -> removes .folderpainter.ico again
+        let redo_restore = execute_redo_with_store(&svc.store, false).unwrap();
+        assert_eq!(redo_restore.status, "completed");
+        assert!(!local_ico.exists());
+
+        // Undo back to portable apply, then undo portable apply cleanly
+        let _ = execute_undo_op_with_store(&svc.store, None, false).unwrap();
+        let undo_apply = execute_undo_op_with_store(&svc.store, None, false).unwrap();
+        assert_eq!(undo_apply.status, "completed");
+        assert!(!local_ico.exists());
+        assert!(!target.join("desktop.ini").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_apply_flushes_updateitem_synchronously_and_broadcasts_assocchanged() {
+        use windows::Win32::UI::Shell::{
+            SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_FLUSHNOWAIT,
         };
-        let existing_dir = temp_dir.to_string_lossy().to_string();
-        writer.push_action(existing_dir.clone(), None, Some(r"C:\red.ico".to_string()), false);
-        let initial_json = serde_json::to_string_pretty(&writer).unwrap();
-        std::fs::write(&history_path, &initial_json).unwrap();
 
-        let mut reader = UndoManager {
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_loaded_mtime: None,
-        };
-        assert!(reader.sync_from_disk_from_path(&history_path));
-        assert_eq!(reader.undo_stack.len(), 1);
-        assert!(!reader.sync_from_disk_from_path(&history_path));
+        let (tmp, svc) = test_service();
+        let target = tmp.path().join("InstantContextFolder");
+        fs::create_dir_all(&target).unwrap();
+        let icon_file = tmp.path().join("custom.ico");
+        fs::write(&icon_file, b"\x00\x00\x01\x00\x01\x00icon").unwrap();
 
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        writer.push_action(existing_dir, None, Some(r"C:\blue.ico".to_string()), false);
-        let updated_json = serde_json::to_string_pretty(&writer).unwrap();
-        std::fs::write(&history_path, &updated_json).unwrap();
+        let _ = notify::test_recorder::take_all();
+        let res = execute_tracked_apply_with_store(
+            &svc.store,
+            &target,
+            icon_file.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.status, "completed");
 
-        assert!(reader.sync_from_disk_from_path(&history_path));
-        assert_eq!(reader.undo_stack.len(), 2);
+        let events = notify::test_recorder::take_all();
+        let target_str = target.to_string_lossy().into_owned();
+        let has_flushed_folder_update = events.iter().any(|ev| {
+            ev.event == SHCNE_UPDATEITEM.0
+                && (ev.flags & SHCNF_FLUSHNOWAIT.0) == SHCNF_FLUSH.0
+                && ev.target.as_deref() == Some(target_str.as_str())
+        });
+        assert!(
+            has_flushed_folder_update,
+            "SHCNE_UPDATEITEM for folder must flush synchronously (without NOWAIT) before Explorer view refresh; got: {:?}",
+            events
+        );
+        let has_assoc_changed = events.iter().any(|ev| {
+            ev.event == SHCNE_ASSOCCHANGED.0 && (ev.flags & SHCNF_FLUSHNOWAIT.0) == SHCNF_FLUSH.0
+        });
+        assert!(
+            has_assoc_changed,
+            "Apply should broadcast SHCNE_ASSOCCHANGED so Explorer updates cached icons immediately; got: {:?}",
+            events
+        );
+    }
 
-        let _ = std::fs::remove_dir_all(&temp_dir);
+    #[test]
+    fn test_single_dir_apply_reports_atomic_true_and_recursive_false() {
+        let (tmp, svc) = test_service();
+        let single = tmp.path().join("SingleAtomic");
+        let tree_root = tmp.path().join("TreeRoot");
+        let child = tree_root.join("Child");
+        fs::create_dir_all(&single).unwrap();
+        fs::create_dir_all(&child).unwrap();
+        let icon = tmp.path().join("icon.ico");
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00x").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let res_single = execute_tracked_apply_with_store(
+            &svc.store,
+            &single,
+            icon.to_str().unwrap(),
+            false,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert!(
+            res_single.is_atomic,
+            "Single-folder apply must set is_atomic = true"
+        );
+
+        let res_tree = execute_tracked_apply_with_store(
+            &svc.store,
+            &tree_root,
+            icon.to_str().unwrap(),
+            true,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert!(
+            !res_tree.is_atomic,
+            "Multi-folder apply must set is_atomic = false"
+        );
     }
 }

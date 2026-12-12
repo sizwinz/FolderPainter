@@ -1,0 +1,30 @@
+{
+  "catalog_name": "FolderPainter Community Packs (Example Static Index)",
+  "catalog_version": "1.0",
+  "packs": [
+    {
+      "attribution": "Folder Base: FolderPainter (MIT) | Symbol Geometry: Lucide/Feather (ISC/MIT)",
+      "author_name": "FolderPainter",
+      "author_url": "https://github.com/sizwinz/FolderPainter",
+      "byte_size": 146444,
+      "description": "Clean-room 3D folders tailored for codebases, terminals, databases, Git branches, APIs, and builds.",
+      "download_url": "https://example.org/folderpainter-packs/developer-essentials-1.0.0.folderpack",
+      "homepage": "https://github.com/sizwinz/FolderPainter",
+      "icon_count": 6,
+      "id": "developer-essentials",
+      "license_id": "MIT AND ISC",
+      "min_app_version": "0.4.0",
+      "name": "Developer Workspaces",
+      "preview_url": null,
+      "sha256": "c5f7594532c9820703fadf83457497e933a597038a884175850c218504368960",
+      "tags": [
+        "developer",
+        "code",
+        "git",
+        "database"
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "updated_at": "2026-12-10"
+}

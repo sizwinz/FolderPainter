@@ -1,12 +1,20 @@
 import React, { useEffect, useState } from "react";
-import { Check, Loader2 } from "lucide-react";
-import { generateColorIcon, listPresetColors } from "../lib/invoke";
+import { BookmarkPlus, Check, Loader2 } from "lucide-react";
+import {
+  generateColorIcon,
+  librarySaveColorIcon,
+  listPresetColors,
+} from "../lib/invoke";
+import { useLanguage } from "../lib/i18n";
 import type { PresetColor } from "../lib/types";
+import type { StatusMessage } from "../hooks/useFolderIcon";
 
 interface IconGridProps {
   selectedIconPath: string | null;
   onSelectIcon: (iconPath: string, previewUrl: string, hex: string) => void;
   onSyncHsl?: (hsl: { hue: number; saturation: number; lightness: number }) => void;
+  onSavedToLibrary?: (iconPath: string, previewUrl: string, hex: string) => void;
+  onShowStatus?: (msg: StatusMessage) => void;
 }
 
 import defaultFolderPng from "../assets/windows_default_folder.png";
@@ -94,11 +102,11 @@ function hexToFilter(hex?: string): string | undefined {
   const s = l <= 0.5 ? delta / (max + min) : delta / (2 - max - min);
   let h = 0;
   if (max === rf) {
-    h = 60 * (((gf - bf) / delta) + (gf < bf ? 6 : 0));
+    h = 60 * ((gf - bf) / delta + (gf < bf ? 6 : 0));
   } else if (max === gf) {
-    h = 60 * (((bf - rf) / delta) + 2);
+    h = 60 * ((bf - rf) / delta + 2);
   } else {
-    h = 60 * (((rf - gf) / delta) + 4);
+    h = 60 * ((rf - gf) / delta + 4);
   }
 
   const hueRotate = Math.round(h - 44);
@@ -123,7 +131,7 @@ export function WindowsFolderIcon({
   return (
     <img
       src={iconSrc}
-      alt="Windows Folder"
+      alt="Folder"
       style={filterStyle ? { filter: filterStyle } : undefined}
       className={`${className} object-contain select-none`}
       draggable={false}
@@ -135,15 +143,57 @@ export const IconGrid: React.FC<IconGridProps> = ({
   selectedIconPath,
   onSelectIcon,
   onSyncHsl,
+  onSavedToLibrary,
+  onShowStatus,
 }) => {
+  const { t } = useLanguage();
   const [presets, setPresets] = useState<PresetColor[]>([]);
+  const [presetLoadError, setPresetLoadError] = useState<string | null>(null);
   const [loadingPreset, setLoadingPreset] = useState<string | null>(null);
+  const [savingPreset, setSavingPreset] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadPresets = React.useCallback(() => {
+    setPresetLoadError(null);
     listPresetColors()
       .then(setPresets)
-      .catch(() => {});
+      .catch((err: unknown) => {
+        setPresetLoadError(typeof err === "string" ? err : "Could not load color presets.");
+      });
   }, []);
+
+  useEffect(() => {
+    loadPresets();
+  }, [loadPresets]);
+
+  const handleSavePresetToLibrary = async (preset: PresetColor) => {
+    setSavingPreset(preset.hex);
+    try {
+      const outcome = await librarySaveColorIcon(
+        preset.name,
+        preset.hue,
+        preset.saturation,
+        preset.lightness,
+        "generated_preset",
+        null
+      );
+      onSavedToLibrary?.(
+        outcome.icon.file_path,
+        outcome.icon.preview_data_url || "",
+        preset.hex
+      );
+      onShowStatus?.({
+        text: `Saved "${outcome.icon.display_name}" to My Icons.`,
+        type: "success",
+      });
+    } catch (err: unknown) {
+      onShowStatus?.({
+        text: typeof err === "string" ? err : "Could not save icon.",
+        type: "error",
+      });
+    } finally {
+      setSavingPreset(null);
+    }
+  };
 
   const handleSelectPreset = async (preset: PresetColor) => {
     setLoadingPreset(preset.hex);
@@ -159,6 +209,11 @@ export const IconGrid: React.FC<IconGridProps> = ({
         preset.lightness
       );
       onSelectIcon(result.icon_path, result.preview_data_url, preset.hex);
+    } catch (err: unknown) {
+      onShowStatus?.({
+        text: typeof err === "string" ? err : "Could not load color preset.",
+        type: "error",
+      });
     } finally {
       setLoadingPreset(null);
     }
@@ -167,15 +222,28 @@ export const IconGrid: React.FC<IconGridProps> = ({
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-          Color Presets
+        <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+          {t("Pick a Folder Color")}
         </h2>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Select a classic Windows folder preset or fine-tune any shade with the HSL sliders below.
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+          {t("Click any color to preview it, then click Paint Folder.")}
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+      {presetLoadError && presets.length === 0 && (
+        <div className="p-4 rounded-xl border border-dashed border-rose-300 dark:border-rose-800/70 bg-rose-50/60 dark:bg-rose-950/30 flex items-center justify-between gap-2 text-xs">
+          <span className="text-rose-700 dark:text-rose-300">{t("Could not load color presets.")}</span>
+          <button
+            type="button"
+            onClick={loadPresets}
+            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+          >
+            {t("Retry")}
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5 sm:gap-3">
         {presets.map((preset) => {
           const isLoading = loadingPreset === preset.hex;
           const isSelected =
@@ -186,43 +254,70 @@ export const IconGrid: React.FC<IconGridProps> = ({
               )}_l${Math.round(preset.lightness * 100)}`
             );
 
+          const isSaving = savingPreset === preset.hex;
           return (
-            <button
+            <div
               key={preset.hex}
-              onClick={() => handleSelectPreset(preset)}
-              disabled={isLoading}
-              className={`group relative flex items-center gap-3 p-2.5 rounded-lg border text-left transition-all ${
+              role="button"
+              tabIndex={0}
+              title={`${preset.name} (${preset.hex})`}
+              onClick={() => !isLoading && handleSelectPreset(preset)}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && !isLoading) {
+                  e.preventDefault();
+                  handleSelectPreset(preset);
+                }
+              }}
+              aria-disabled={isLoading}
+              className={`group relative flex flex-col items-center gap-2 p-3 rounded-2xl border text-center transition-all cursor-pointer ${
                 isSelected
-                  ? "border-blue-600 dark:border-blue-500 bg-blue-50/40 dark:bg-blue-950/20 ring-1 ring-blue-600 dark:ring-blue-500"
-                  : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
+                  ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 ring-2 ring-blue-500/25 shadow-xs"
+                  : "border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50/90 dark:hover:bg-zinc-800/50 hover:-translate-y-0.5"
               }`}
             >
               <div
-                className="w-10 h-10 shrink-0 rounded-md flex items-center justify-center shadow-xs transition-transform group-hover:scale-105"
-                style={{ backgroundColor: `${preset.hex}15` }}
+                className="w-14 h-14 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
+                style={{ backgroundColor: `${preset.hex}18` }}
               >
                 {isLoading ? (
-                  <Loader2 className="w-5 h-5 animate-spin text-zinc-500" />
+                  <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
                 ) : (
-                  <WindowsFolderIcon color={preset.hex} className="w-7 h-7 drop-shadow-xs" />
+                  <WindowsFolderIcon color={preset.hex} className="w-11 h-11 drop-shadow-xs" />
                 )}
               </div>
 
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                  {preset.name}
-                </div>
-                <div className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
-                  {preset.hex}
-                </div>
-              </div>
+              <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate w-full">
+                {preset.name}
+              </span>
+
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSavePresetToLibrary(preset);
+                }}
+                title={t("Save to My Icons")}
+                aria-label={`${t("Save to My Icons")}: ${preset.name}`}
+                className={`absolute top-2 left-2 p-1 rounded-lg transition-opacity cursor-pointer ${
+                  isSaving
+                    ? "opacity-100 text-indigo-500"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-indigo-500 hover:bg-indigo-500/10"
+                }`}
+              >
+                {isSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                )}
+              </button>
 
               {isSelected && (
-                <div className="absolute top-2 right-2 w-4 h-4 rounded-full bg-blue-600 dark:bg-blue-500 text-white flex items-center justify-center shadow-xs">
-                  <Check className="w-2.5 h-2.5 stroke-[3]" />
+                <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-xs pointer-events-none">
+                  <Check className="w-3 h-3 stroke-[3]" />
                 </div>
               )}
-            </button>
+            </div>
           );
         })}
       </div>

@@ -1,12 +1,15 @@
 {
   "name": "folderpainter",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:catalog": "node scripts/build-offline-catalog.mjs",
     "build": "tsc && vite build",
     "build:context-menu": "powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/scripts/build-context-menu.ps1",
+    "test:frontend": "node --test tests/frontend-regression.test.mjs",
+    "test:ui": "vitest run",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -20,14 +23,21 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@iconify-json/lucide": "^1.2.165",
+    "@iconify-json/tabler": "^1.2.50",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "jsdom": "^31.2.0",
     "lucide-react": "^1.63.0",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }

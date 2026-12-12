@@ -1,0 +1,136 @@
+{
+  "format_version": "1.0",
+  "id": "developer-essentials",
+  "name": "Developer Workspaces",
+  "description": "Clean-room 3D folders tailored for codebases, terminals, databases, Git branches, APIs, and builds.",
+  "version": "1.0.0",
+  "author": {
+    "name": "FolderPainter",
+    "url": "https://github.com/sizwinz/FolderPainter",
+    "email": null
+  },
+  "license": {
+    "id": "MIT AND ISC",
+    "text_file": "LICENSE",
+    "attribution": "Folder Base: FolderPainter (MIT) | Symbol Geometry: Lucide/Feather (ISC/MIT)"
+  },
+  "homepage": "https://github.com/sizwinz/FolderPainter",
+  "preview": "preview.png",
+  "tags": [
+    "developer",
+    "code",
+    "git",
+    "database"
+  ],
+  "collections": [
+    {
+      "id": "dev-essentials",
+      "name": "Developer Workspaces",
+      "description": "Clean-room 3D folders tailored for codebases, terminals, databases, Git branches, APIs, and builds."
+    }
+  ],
+  "icons": [
+    {
+      "id": "terminal",
+      "name": "Terminal & Scripts",
+      "path": "icons/terminal.ico",
+      "sha256": "fbe80f756cb60cb882a143e56bf8add76698eec7e650df4d4677a1e2f682544c",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "cli",
+        "shell",
+        "terminal"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    },
+    {
+      "id": "source-code",
+      "name": "Source Code",
+      "path": "icons/source-code.ico",
+      "sha256": "fa5d1cf1d80680dac00d75c0c8af786ca21a9742f3f295779f7ce34f8a71b452",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "code",
+        "src",
+        "repo"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    },
+    {
+      "id": "database",
+      "name": "Databases & Data",
+      "path": "icons/database.ico",
+      "sha256": "21fd5a4c656bf8b829e1701f135cfda68073afb517f1ed67c5e310681c65288c",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "sql",
+        "sqlite",
+        "data"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    },
+    {
+      "id": "git-branch",
+      "name": "Git Repositories",
+      "path": "icons/git-branch.ico",
+      "sha256": "6e05389d37d8b91406ea3f8b566bf7862f19cfdd4d70d04b76c1bf7007245937",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "git",
+        "branch",
+        "vcs"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    },
+    {
+      "id": "hardware-cpu",
+      "name": "Builds & Toolchains",
+      "path": "icons/hardware-cpu.ico",
+      "sha256": "93d20048ac736c3695d7a764f6bd91b94021af767216f2c4df21bcaf9eb02693",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "build",
+        "hardware",
+        "compiler"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    },
+    {
+      "id": "server-cloud",
+      "name": "Servers & Services",
+      "path": "icons/server-cloud.ico",
+      "sha256": "80dec8b3d1320ba4577ef84dbf9f8ac8d5e938692e81c12f8b38a98afc6cb6de",
+      "collection_ids": [
+        "dev-essentials"
+      ],
+      "tags": [
+        "server",
+        "api",
+        "backend"
+      ],
+      "license": "MIT AND ISC",
+      "attribution": "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+      "preview": null
+    }
+  ]
+}

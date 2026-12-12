@@ -1,12 +1,16 @@
 use crate::commands::color_icons::{
-    base64_decode, encode_multi_res_ico, encode_png_data_url, get_icons_cache_dir,
-    tint_windows_folder,
+    base64_decode, encode_multi_res_ico, encode_png_data_url, tint_windows_folder,
 };
+use crate::storage::paths::AppPaths;
+use image::RgbaImage;
 use image::imageops::FilterType;
-use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesignOptions {
@@ -31,6 +35,44 @@ pub struct DesignOptions {
     pub sticker_offset_y: f32,            // -100.0 to 100.0 pixels
     pub sticker_opacity: f32,             // 0.0 to 1.0 (default 1.0)
     pub sticker_tint_hex: Option<String>, // e.g. "#FFFFFF" or None
+    #[serde(default)]
+    pub text_overlay_data_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub show_base: bool,
+    #[serde(default = "default_true")]
+    pub show_cover: bool,
+    #[serde(default = "default_true")]
+    pub show_sticker: bool,
+    #[serde(default = "default_true")]
+    pub show_text: bool,
+}
+
+impl Default for DesignOptions {
+    fn default() -> Self {
+        Self {
+            hue: 44.0,
+            saturation: 0.98,
+            lightness: 0.725,
+            custom_cover_path: None,
+            custom_cover_data_url: None,
+            cover_fit_mode: None,
+            cover_scale: None,
+            cover_offset_x: None,
+            cover_offset_y: None,
+            sticker_path: None,
+            sticker_data_url: None,
+            sticker_scale: 0.50,
+            sticker_offset_x: 0.0,
+            sticker_offset_y: 0.0,
+            sticker_opacity: 1.0,
+            sticker_tint_hex: None,
+            text_overlay_data_url: None,
+            show_base: true,
+            show_cover: true,
+            show_sticker: true,
+            show_text: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +80,6 @@ pub struct DesignedIconResult {
     pub icon_path: String,
     pub preview_data_url: String,
 }
-
 
 fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let s = hex.trim().trim_start_matches('#');
@@ -111,229 +152,284 @@ fn is_in_front_flap(px: f32, py: f32) -> bool {
     true
 }
 
-#[tauri::command]
-pub fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIconResult, String> {
-    // 1. Base Folder Canvas (256x256): Always use authentic Windows default folder tinted with HSL
-    let mut canvas: RgbaImage = tint_windows_folder(options.hue, options.saturation, options.lightness);
+static FRONT_FLAP_MASK: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
 
-    // 2. Load Cover Image if provided and composite onto front flap
-    let cover_img_opt: Option<RgbaImage> = if let Some(path_str) = &options.custom_cover_path {
+fn front_flap_mask() -> &'static [bool] {
+    FRONT_FLAP_MASK.get_or_init(|| {
+        let mut mask = vec![false; 256 * 256];
+        for y in 0..256 {
+            for x in 0..256 {
+                mask[y * 256 + x] = is_in_front_flap(x as f32, y as f32);
+            }
+        }
+        mask
+    })
+}
+
+fn load_layer_image(
+    path_opt: Option<&str>,
+    data_url_opt: Option<&str>,
+    remote_err_msg: &str,
+) -> Result<Option<RgbaImage>, String> {
+    if let Some(path_str) = path_opt {
         let path = Path::new(path_str);
         if path.exists() {
-            image::open(path).map(|i| i.to_rgba8()).ok()
-        } else {
-            None
+            return Ok(image::open(path).map(|i| i.to_rgba8()).ok());
         }
-    } else if let Some(data_url) = &options.custom_cover_data_url {
+    }
+    if let Some(data_url) = data_url_opt {
         if data_url.starts_with("http://") || data_url.starts_with("https://") {
-            if let Ok(mut res) = crate::commands::icon_library::get_http_agent().get(data_url).call() {
-                if let Ok(bytes) = res.body_mut().read_to_vec() {
-                    image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok()
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            let b64 = if let Some(idx) = data_url.find("base64,") {
-                &data_url[idx + 7..]
-            } else {
-                data_url.as_str()
-            };
-            if let Some(bytes) = base64_decode(b64) {
-                image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok()
-            } else {
-                None
-            }
+            let policy = crate::commands::icon_library::DownloadPolicy::production_strict();
+            return Err(
+                crate::commands::icon_library::download_remote_image_checked(data_url, &policy)
+                    .err()
+                    .unwrap_or_else(|| remote_err_msg.to_string()),
+            );
         }
+        let b64 = if let Some(idx) = data_url.find("base64,") {
+            &data_url[idx + 7..]
+        } else {
+            data_url
+        };
+        if let Some(bytes) = base64_decode(b64) {
+            return Ok(image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok());
+        }
+    }
+    Ok(None)
+}
+
+fn composite_layer_clipped(
+    canvas: &mut RgbaImage,
+    layer: &RgbaImage,
+    top_left_x: i32,
+    top_left_y: i32,
+    clip_to_front_flap: bool,
+) {
+    let (lw, lh) = (layer.width() as i32, layer.height() as i32);
+    let x_start = 0.max(-top_left_x);
+    let y_start = 0.max(-top_left_y);
+    let x_end = lw.min(256 - top_left_x);
+    let y_end = lh.min(256 - top_left_y);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+
+    let flap_mask = if clip_to_front_flap {
+        Some(front_flap_mask())
     } else {
         None
     };
+    let canvas_buf = canvas.as_mut();
+    let layer_buf = layer.as_raw();
+    let lw_usize = lw as usize;
 
-    if let Some(cover_rgba) = cover_img_opt {
-        let (cw, ch) = (cover_rgba.width(), cover_rgba.height());
-        if cw > 0 && ch > 0 {
-            let flap_w = 224.0f32;
-            let flap_h = 148.0f32;
-            let fit_mode = options.cover_fit_mode.as_deref().unwrap_or("cover");
-            let user_scale = options.cover_scale.unwrap_or(1.0).clamp(0.2, 5.0);
+    for sy in y_start..y_end {
+        let dest_y = (top_left_y + sy) as usize;
+        let layer_row = (sy as usize) * lw_usize;
+        let canvas_row = dest_y * 256;
+        for sx in x_start..x_end {
+            let dest_x = (top_left_x + sx) as usize;
+            if let Some(mask) = flap_mask
+                && !mask[canvas_row + dest_x]
+            {
+                continue;
+            }
+            let s_off = (layer_row + sx as usize) * 4;
+            let s_alpha_byte = layer_buf[s_off + 3];
+            if s_alpha_byte == 0 {
+                continue;
+            }
+            let d_off = (canvas_row + dest_x) * 4;
+            if s_alpha_byte == 255 {
+                canvas_buf[d_off..d_off + 4].copy_from_slice(&layer_buf[s_off..s_off + 4]);
+                continue;
+            }
 
-            let base_scale = match fit_mode {
-                "contain" => (flap_w / cw as f32).min(flap_h / ch as f32),
-                _ => (flap_w / cw as f32).max(flap_h / ch as f32),
-            };
-            let scale = base_scale * user_scale;
+            let s_a = s_alpha_byte as f32 / 255.0;
+            let d_a = canvas_buf[d_off + 3] as f32 / 255.0;
+            let out_a = s_a + d_a * (1.0 - s_a);
+            if out_a > 0.0 {
+                let inv_s = 1.0 - s_a;
+                canvas_buf[d_off] = ((layer_buf[s_off] as f32 * s_a
+                    + canvas_buf[d_off] as f32 * d_a * inv_s)
+                    / out_a)
+                    .round() as u8;
+                canvas_buf[d_off + 1] = ((layer_buf[s_off + 1] as f32 * s_a
+                    + canvas_buf[d_off + 1] as f32 * d_a * inv_s)
+                    / out_a)
+                    .round() as u8;
+                canvas_buf[d_off + 2] = ((layer_buf[s_off + 2] as f32 * s_a
+                    + canvas_buf[d_off + 2] as f32 * d_a * inv_s)
+                    / out_a)
+                    .round() as u8;
+                canvas_buf[d_off + 3] = (out_a * 255.0).round() as u8;
+            }
+        }
+    }
+}
 
-            let target_w = ((cw as f32 * scale).round() as u32).max(1);
-            let target_h = ((ch as f32 * scale).round() as u32).max(1);
+#[tauri::command(async)]
+pub async fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIconResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base_dir = AppPaths::default_local()
+            .map(|p| p.designed_icons_dir())
+            .map_err(|e| format!("Failed to locate designed icons storage: {e}"))?;
+        generate_designed_icon_to_dir(options, &base_dir)
+    })
+    .await
+    .map_err(|e| format!("Icon designer task failed: {e}"))?
+}
 
-            let resized_cover = image::imageops::resize(
-                &cover_rgba,
-                target_w,
-                target_h,
-                FilterType::Lanczos3,
-            );
+pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, String), String> {
+    // 1. Base Folder Canvas (256x256): authentic Windows default folder tinted with HSL, or transparent when base layer is hidden
+    let mut canvas: RgbaImage = if options.show_base {
+        tint_windows_folder(options.hue, options.saturation, options.lightness)
+    } else {
+        RgbaImage::new(256, 256)
+    };
 
-            let center_x = 128.0 + options.cover_offset_x.unwrap_or(0.0);
-            let center_y = 136.0 + options.cover_offset_y.unwrap_or(0.0);
-            let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
-            let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
+    // 2. Load Cover Image if enabled and composite clipped onto front flap
+    if options.show_cover {
+        let cover_img_opt = load_layer_image(
+            options.custom_cover_path.as_deref(),
+            options.custom_cover_data_url.as_deref(),
+            "Remote cover image URL is not permitted",
+        )?;
 
-            for cy in 0..target_h {
-                for cx in 0..target_w {
-                    let dest_x = top_left_x + cx as i32;
-                    let dest_y = top_left_y + cy as i32;
-                    if dest_x >= 0 && dest_x < 256 && dest_y >= 0 && dest_y < 256 {
-                        if is_in_front_flap(dest_x as f32, dest_y as f32) {
-                            let c_px = resized_cover.get_pixel(cx, cy);
-                            let c_a = c_px[3] as f32 / 255.0;
-                            if c_a > 0.001 {
-                                let d_px = canvas.get_pixel(dest_x as u32, dest_y as u32);
-                                let d_a = d_px[3] as f32 / 255.0;
-                                let out_a = c_a + d_a * (1.0 - c_a);
-                                if out_a > 0.0 {
-                                    let r = ((c_px[0] as f32 * c_a + d_px[0] as f32 * d_a * (1.0 - c_a))
-                                        / out_a)
-                                        .round() as u8;
-                                    let g = ((c_px[1] as f32 * c_a + d_px[1] as f32 * d_a * (1.0 - c_a))
-                                        / out_a)
-                                        .round() as u8;
-                                    let b = ((c_px[2] as f32 * c_a + d_px[2] as f32 * d_a * (1.0 - c_a))
-                                        / out_a)
-                                        .round() as u8;
-                                    let a = (out_a * 255.0).round() as u8;
-                                    canvas.put_pixel(dest_x as u32, dest_y as u32, Rgba([r, g, b, a]));
-                                }
-                            }
-                        }
-                    }
-                }
+        if let Some(cover_rgba) = cover_img_opt {
+            let (cw, ch) = (cover_rgba.width(), cover_rgba.height());
+            if cw > 0 && ch > 0 {
+                let flap_w = 224.0f32;
+                let flap_h = 148.0f32;
+                let fit_mode = options.cover_fit_mode.as_deref().unwrap_or("cover");
+                let user_scale = options.cover_scale.unwrap_or(1.0).clamp(0.2, 5.0);
+
+                let base_scale = match fit_mode {
+                    "contain" => (flap_w / cw as f32).min(flap_h / ch as f32),
+                    _ => (flap_w / cw as f32).max(flap_h / ch as f32),
+                };
+                let scale = base_scale * user_scale;
+
+                let target_w = ((cw as f32 * scale).round() as u32).max(1);
+                let target_h = ((ch as f32 * scale).round() as u32).max(1);
+
+                let resized_cover =
+                    image::imageops::resize(&cover_rgba, target_w, target_h, FilterType::Lanczos3);
+
+                let center_x = 128.0 + options.cover_offset_x.unwrap_or(0.0);
+                let center_y = 136.0 + options.cover_offset_y.unwrap_or(0.0);
+                let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
+                let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
+
+                composite_layer_clipped(&mut canvas, &resized_cover, top_left_x, top_left_y, true);
             }
         }
     }
 
-    // 3. Load Sticker Image if provided
-    let sticker_img_opt: Option<RgbaImage> = if let Some(path_str) = &options.sticker_path {
-        let path = Path::new(path_str);
-        if path.exists() {
-            image::open(path).map(|i| i.to_rgba8()).ok()
-        } else {
-            None
-        }
-    } else if let Some(data_url) = &options.sticker_data_url {
-        if data_url.starts_with("http://") || data_url.starts_with("https://") {
-            if let Ok(mut res) = crate::commands::icon_library::get_http_agent().get(data_url).call() {
-                if let Ok(bytes) = res.body_mut().read_to_vec() {
-                    image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok()
+    // 3. Load and composite Sticker layer if enabled
+    if options.show_sticker {
+        let sticker_img_opt = load_layer_image(
+            options.sticker_path.as_deref(),
+            options.sticker_data_url.as_deref(),
+            "Remote sticker URL is not permitted",
+        )?;
+
+        if let Some(sticker_rgba) = sticker_img_opt {
+            let (sw, sh) = (sticker_rgba.width(), sticker_rgba.height());
+            if sw > 0 && sh > 0 {
+                let scale = options.sticker_scale.clamp(0.15, 0.95);
+                let max_box = (256.0 * scale).round() as u32;
+
+                let (target_w, target_h) = if sw >= sh {
+                    let h = ((sh as f32 / sw as f32) * max_box as f32).round() as u32;
+                    (max_box.max(1), h.max(1))
                 } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            let b64 = if let Some(idx) = data_url.find("base64,") {
-                &data_url[idx + 7..]
-            } else {
-                data_url.as_str()
-            };
-            if let Some(bytes) = base64_decode(b64) {
-                image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok()
-            } else {
-                None
-            }
-        }
-    } else {
-        None
-    };
+                    let w = ((sw as f32 / sh as f32) * max_box as f32).round() as u32;
+                    (w.max(1), max_box.max(1))
+                };
 
-    // 3. Composite sticker onto canvas
-    if let Some(sticker_rgba) = sticker_img_opt {
-        let (sw, sh) = (sticker_rgba.width(), sticker_rgba.height());
-        if sw > 0 && sh > 0 {
-            let scale = options.sticker_scale.clamp(0.15, 0.95);
-            let max_box = (256.0 * scale).round() as u32;
+                let mut resized_sticker = image::imageops::resize(
+                    &sticker_rgba,
+                    target_w,
+                    target_h,
+                    FilterType::Lanczos3,
+                );
 
-            let (target_w, target_h) = if sw >= sh {
-                let h = ((sh as f32 / sw as f32) * max_box as f32).round() as u32;
-                (max_box.max(1), h.max(1))
-            } else {
-                let w = ((sw as f32 / sh as f32) * max_box as f32).round() as u32;
-                (w.max(1), max_box.max(1))
-            };
+                let tint_rgb = options
+                    .sticker_tint_hex
+                    .as_deref()
+                    .and_then(parse_hex_color);
+                let opacity = options.sticker_opacity.clamp(0.0, 1.0);
 
-            let mut resized_sticker = image::imageops::resize(
-                &sticker_rgba,
-                target_w,
-                target_h,
-                FilterType::Lanczos3,
-            );
-
-            let tint_rgb = options.sticker_tint_hex.as_deref().and_then(parse_hex_color);
-            let opacity = options.sticker_opacity.clamp(0.0, 1.0);
-
-            for pixel in resized_sticker.pixels_mut() {
-                if pixel[3] > 0 {
-                    if let Some((tr, tg, tb)) = tint_rgb {
-                        pixel[0] = tr;
-                        pixel[1] = tg;
-                        pixel[2] = tb;
-                    }
-                    if opacity < 1.0 {
-                        pixel[3] = ((pixel[3] as f32) * opacity).round() as u8;
-                    }
-                }
-            }
-
-            // Folder front pocket center is around (128, 154)
-            let center_x = 128.0 + options.sticker_offset_x;
-            let center_y = 154.0 + options.sticker_offset_y;
-            let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
-            let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
-
-            for sy in 0..target_h {
-                for sx in 0..target_w {
-                    let dest_x = top_left_x + sx as i32;
-                    let dest_y = top_left_y + sy as i32;
-                    if dest_x >= 0 && dest_x < 256 && dest_y >= 0 && dest_y < 256 {
-                        let s_px = resized_sticker.get_pixel(sx, sy);
-                        let s_a = s_px[3] as f32 / 255.0;
-                        if s_a > 0.001 {
-                            let d_px = canvas.get_pixel(dest_x as u32, dest_y as u32);
-                            let d_a = d_px[3] as f32 / 255.0;
-                            let out_a = s_a + d_a * (1.0 - s_a);
-                            if out_a > 0.0 {
-                                let r = ((s_px[0] as f32 * s_a + d_px[0] as f32 * d_a * (1.0 - s_a))
-                                    / out_a)
-                                    .round() as u8;
-                                let g = ((s_px[1] as f32 * s_a + d_px[1] as f32 * d_a * (1.0 - s_a))
-                                    / out_a)
-                                    .round() as u8;
-                                let b = ((s_px[2] as f32 * s_a + d_px[2] as f32 * d_a * (1.0 - s_a))
-                                    / out_a)
-                                    .round() as u8;
-                                let a = (out_a * 255.0).round() as u8;
-                                canvas.put_pixel(dest_x as u32, dest_y as u32, Rgba([r, g, b, a]));
+                if tint_rgb.is_some() || opacity < 1.0 {
+                    for pixel in resized_sticker.pixels_mut() {
+                        if pixel[3] > 0 {
+                            if let Some((tr, tg, tb)) = tint_rgb {
+                                pixel[0] = tr;
+                                pixel[1] = tg;
+                                pixel[2] = tb;
+                            }
+                            if opacity < 1.0 {
+                                pixel[3] = ((pixel[3] as f32) * opacity).round() as u8;
                             }
                         }
                     }
                 }
+
+                // Folder front pocket center is around (128, 154)
+                let center_x = 128.0 + options.sticker_offset_x;
+                let center_y = 154.0 + options.sticker_offset_y;
+                let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
+                let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
+
+                composite_layer_clipped(
+                    &mut canvas,
+                    &resized_sticker,
+                    top_left_x,
+                    top_left_y,
+                    false,
+                );
             }
         }
     }
 
-    // 4. Save to cache as multi-resolution ICO
+    // 4. Composite Text / Badge overlay layer if enabled (already rasterized at 256x256 cleanly by UI canvas)
+    if options.show_text
+        && let Some(text_rgba) = load_layer_image(
+            None,
+            options.text_overlay_data_url.as_deref(),
+            "Remote text overlay URL is not permitted",
+        )?
+    {
+        let (tw, th) = (text_rgba.width(), text_rgba.height());
+        if tw == 256 && th == 256 {
+            composite_layer_clipped(&mut canvas, &text_rgba, 0, 0, false);
+        } else if tw > 0 && th > 0 {
+            let resized_text = image::imageops::resize(&text_rgba, 256, 256, FilterType::Lanczos3);
+            composite_layer_clipped(&mut canvas, &resized_text, 0, 0, false);
+        }
+    }
+
+    // Encode multi-resolution ICO & preview data URL cleanly
     let preview_data_url = encode_png_data_url(&canvas)?;
-    let base_dir = get_icons_cache_dir()?;
+    let ico_bytes = encode_multi_res_ico(&canvas)
+        .map_err(|e| format!("Failed to encode designed ICO file: {}", e))?;
+    Ok((ico_bytes, preview_data_url))
+}
+
+pub fn generate_designed_icon_to_dir(
+    options: DesignOptions,
+    base_dir: &Path,
+) -> Result<DesignedIconResult, String> {
+    let (ico_bytes, preview_data_url) = render_designed_icon_bytes(&options)?;
+    fs::create_dir_all(base_dir)
+        .map_err(|e| format!("Failed to create designed icons directory: {e}"))?;
 
     let opt_json = serde_json::to_string(&options).unwrap_or_default();
     let hash = simple_hash(&opt_json);
     let output_path = base_dir.join(format!("design_v2_{:x}.ico", hash));
 
     if !output_path.exists() {
-        let ico_bytes = encode_multi_res_ico(&canvas)
-            .map_err(|e| format!("Failed to encode designed ICO file: {}", e))?;
         fs::write(&output_path, ico_bytes)
             .map_err(|e| format!("Failed to write designed ICO file: {}", e))?;
     }
@@ -347,6 +443,7 @@ pub fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIconResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgba;
 
     #[test]
     fn test_generate_designed_icon_composites_folder_and_sticker() {
@@ -384,10 +481,16 @@ mod tests {
             sticker_offset_y: 0.0,
             sticker_opacity: 1.0,
             sticker_tint_hex: Some("#FFFFFF".to_string()),
+            ..Default::default()
         };
 
-        let result = generate_designed_icon(options).expect("Should generate designed icon");
-        assert!(result.preview_data_url.starts_with("data:image/png;base64,"));
+        let result = generate_designed_icon_to_dir(options, &temp_dir)
+            .expect("Should generate designed icon");
+        assert!(
+            result
+                .preview_data_url
+                .starts_with("data:image/png;base64,")
+        );
         assert!(Path::new(&result.icon_path).exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -395,17 +498,10 @@ mod tests {
 
     #[test]
     fn test_generate_designed_icon_masks_cover_to_folder_front_flap() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "test_mask_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&temp_dir).unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_path = temp_dir.path();
 
-        // 1. Create a pure red image
-        let cover_file = temp_dir.join("red_cover.png");
+        let cover_file = temp_path.join("red_cover.png");
         let mut red_img = RgbaImage::new(100, 100);
         for pixel in red_img.pixels_mut() {
             *pixel = Rgba([255, 0, 0, 255]);
@@ -429,29 +525,87 @@ mod tests {
             sticker_offset_y: 0.0,
             sticker_opacity: 1.0,
             sticker_tint_hex: None,
+            ..Default::default()
         };
 
-        let result = generate_designed_icon(options).expect("Should generate designed icon");
+        let result = generate_designed_icon_to_dir(options, temp_path)
+            .expect("Should generate designed icon");
         // Decode the preview to verify pixels
         let b64 = result.preview_data_url.split(',').nth(1).unwrap();
         let bytes = base64_decode(b64).expect("valid base64");
-        let decoded = image::load_from_memory(&bytes).expect("load image").to_rgba8();
+        let decoded = image::load_from_memory(&bytes)
+            .expect("load image")
+            .to_rgba8();
 
         // Folder top tab at (50, 45) must NOT be pure red (it must preserve folder tab base color)
         let tab_pixel = decoded.get_pixel(50, 45);
-        assert_ne!(tab_pixel[0], 255, "Folder tab pixel at (50, 45) should not be overwritten by cover");
-        assert!(tab_pixel[2] > 100, "Folder tab pixel should preserve blue folder color");
+        assert_ne!(
+            tab_pixel[0], 255,
+            "Folder tab pixel at (50, 45) should not be overwritten by cover"
+        );
+        assert!(
+            tab_pixel[2] > 100,
+            "Folder tab pixel should preserve blue folder color"
+        );
 
         // Front flap at (128, 120) MUST be red from the cover
         let flap_pixel = decoded.get_pixel(128, 120);
-        assert_eq!(flap_pixel[0], 255, "Front flap pixel at (128, 120) should be covered by red cover");
+        assert_eq!(
+            flap_pixel[0], 255,
+            "Front flap pixel at (128, 120) should be covered by red cover"
+        );
 
         // Front flap center at (128, 150) must be red (cover is placed there)
         let flap_pixel = decoded.get_pixel(128, 150);
-        assert_eq!(flap_pixel[0], 255, "Front flap at (128, 150) should contain cover red pixel");
+        assert_eq!(
+            flap_pixel[0], 255,
+            "Front flap at (128, 150) should contain cover red pixel"
+        );
         assert_eq!(flap_pixel[1], 0);
         assert_eq!(flap_pixel[2], 0);
+    }
 
-        let _ = fs::remove_dir_all(&temp_dir);
+    #[test]
+    fn test_designer_layer_visibility_and_text_overlay_composition() {
+        let mut badge_img = RgbaImage::new(256, 256);
+        for y in 120..140 {
+            for x in 110..146 {
+                badge_img.put_pixel(x, y, Rgba([20, 220, 90, 255]));
+            }
+        }
+        let text_url = encode_png_data_url(&badge_img).unwrap();
+
+        let mut cover_img = RgbaImage::new(64, 64);
+        for px in cover_img.pixels_mut() {
+            *px = Rgba([255, 0, 0, 255]);
+        }
+        let cover_url = encode_png_data_url(&cover_img).unwrap();
+
+        let options = DesignOptions {
+            hue: 210.0,
+            saturation: 0.85,
+            lightness: 0.55,
+            custom_cover_data_url: Some(cover_url),
+            text_overlay_data_url: Some(text_url),
+            show_base: false,
+            show_cover: false,
+            show_sticker: true,
+            show_text: true,
+            ..Default::default()
+        };
+
+        let (_ico, preview_url) = render_designed_icon_bytes(&options).unwrap();
+        let b64 = preview_url.split(',').nth(1).unwrap();
+        let decoded = image::load_from_memory(&base64_decode(b64).unwrap())
+            .unwrap()
+            .to_rgba8();
+
+        // With show_base=false and show_cover=false, folder corners & tab remain transparent
+        assert_eq!(decoded.get_pixel(50, 45)[3], 0);
+        assert_eq!(decoded.get_pixel(200, 100)[3], 0);
+
+        // Text overlay badge pixels at (128, 130) must be green from text overlay
+        let text_px = decoded.get_pixel(128, 130);
+        assert_eq!(text_px, &Rgba([20, 220, 90, 255]));
     }
 }
