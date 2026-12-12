@@ -5,10 +5,10 @@ import path from "node:path";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
-test("README embeds the hero video above the main screenshot", () => {
+test("README embeds the hero video in its opening section", () => {
   const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
-  const video = readme.indexOf("\nhttps://github.com/user-attachments/assets/18f31f7d-226a-4987-b7fc-198c3ee6c53d\n");
-  assert.ok(video >= 0 && video < readme.indexOf('src="docs/screenshot.png"'));
+  const video = /^https:\/\/github\.com\/user-attachments\/assets\/18f31f7d-226a-4987-b7fc-198c3ee6c53d\r?$/m.exec(readme);
+  assert.ok(video && video.index < readme.indexOf("</div>"));
 });
 
 test("README presents installation before developer setup", () => {
@@ -18,9 +18,9 @@ test("README presents installation before developer setup", () => {
   assert.ok(download >= 0 && development > download, "Download instructions should precede developer setup");
 });
 
-test("README showcases all five current application screens", () => {
+test("README showcases the current application screens", () => {
   const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
-  for (const image of ["docs/screenshot.png", "docs/screenshots/designer.png", "docs/screenshots/gallery.png", "docs/screenshots/offline-icons.png", "docs/screenshots/my-icons.png"]) {
+  for (const image of ["docs/screenshots/designer.png", "docs/screenshots/gallery.png", "docs/screenshots/offline-icons.png", "docs/screenshots/my-icons.png"]) {
     assert.ok(readme.includes(image) && fs.existsSync(path.join(repoRoot, image)), `Missing README screenshot: ${image}`);
   }
 });
