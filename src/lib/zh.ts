@@ -721,5 +721,19 @@ export const zh: Record<string, string> = {
   "Icon file on disk is missing or inaccessible.": "磁盘上的图标文件已丢失或无法访问。",
   "Remove missing entry": "移除失效条目",
   "Installs per-user HKCU Explorer verbs with no admin privileges required. Available directly on Windows 10 and under \"Show more options\" on Windows 11.": "按当前用户 (HKCU) 安装资源管理器右键菜单，无需管理员权限。在 Windows 10 中直接显示，在 Windows 11 中位于“显示更多选项”内。",
-  "Shows \"{title}\" in the primary Windows 11 menu and removes Classic duplicates automatically.": "在 Windows 11 一级右键菜单中显示「{title}」，并自动清理经典子菜单中的重复项。"
+  "Shows \"{title}\" in the primary Windows 11 menu and removes Classic duplicates automatically.": "在 Windows 11 一级右键菜单中显示「{title}」，并自动清理经典子菜单中的重复项。",
+  "Edit Current Design": "编辑当前设计",
+  "Original Design Layers Not Available": "无法恢复原始设计图层",
+  "Open Flattened-Image Fallback": "以拼合图像模式打开",
+  "This folder icon was applied from an older version or external image file without saved layer data, so its original background color, cover photo, sticker, and text cannot be recovered separately.": "此文件夹图标来自旧版本或未保存图层数据的外部图片文件，因此无法分别恢复原始背景颜色、封面图片、贴纸和文字。",
+  "You can open the rendered icon as a flattened fallback image in the Studio to resize it, add overlays, or save a new design.": "您可以将当前渲染的图标作为拼合图像在设计器中打开，调整大小、添加叠加层或另存为新设计。",
+  "This folder is using the standard default icon.": "此文件夹正在使用系统默认图标。",
+  "Could not inspect the folder's current design.": "无法检查该文件夹当前的设计。",
+  "Update Saved Design": "更新已保存设计",
+  "Save as New Copy": "另存为新副本",
+  "Loaded flattened fallback for \"{name}\" into Icon Designer.": "已将「{name}」以拼合图像回退模式载入图标设计器。",
+  "Updated saved icon \"{name}\". Existing folders keep their current look until reapplied.": "已更新保存的图标「{name}」。已应用该图标的现有文件夹在重新应用前保持原样。",
+  "Failed updating saved design.": "更新已保存的设计失败。",
+  "Flattened-image fallback: original layer metadata was not saved with this icon. You can still resize, add overlays, or save it as a new design.": "拼合图像回退模式: 此图标未保存原始图层数据。您仍可调整大小、添加叠加层或另存为新设计。",
+  "Dismiss notice": "关闭提示"
 };

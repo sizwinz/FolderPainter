@@ -57,12 +57,17 @@ import type {
   LibraryCollection,
   LibraryIconView,
   LibraryQuery,
+  StagedDesignMeta,
 } from "../lib/types";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 
 interface MyLibraryTabProps {
   selectedIconPath: string | null;
-  onSelectIcon: (iconPath: string, previewUrl: string) => void;
+  onSelectIcon: (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onShowStatus: (msg: StatusMessage) => void;
   onContextMenuPinsChanged?: () => void;
   onGoToStudio?: () => void;
@@ -468,7 +473,14 @@ export function MyLibraryTab({
       });
       return;
     }
-    onSelectIcon(icon.file_path, icon.preview_data_url || "");
+    if (icon.design_json) {
+      onSelectIcon(icon.file_path, icon.preview_data_url || "", {
+        designJson: icon.design_json,
+        sourceIconId: icon.id,
+      });
+    } else {
+      onSelectIcon(icon.file_path, icon.preview_data_url || "");
+    }
   };
 
   const toggleSelectId = (id: string) => {

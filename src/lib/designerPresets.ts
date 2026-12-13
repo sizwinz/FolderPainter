@@ -172,7 +172,9 @@ export function parseDesignDocument(rawJson: string): DesignerDocumentState | nu
         stickerOffsetY: typeof stickerObj.offsetY === "number" ? stickerObj.offsetY : 0,
         stickerOpacity: typeof stickerObj.opacity === "number" ? stickerObj.opacity : 0.94,
         stickerTintHex:
-          typeof stickerObj.tintHex === "string" ? stickerObj.tintHex : "#FFFFFF",
+          typeof stickerObj.tintHex === "string" || stickerObj.tintHex === null
+            ? (stickerObj.tintHex as string | null)
+            : "#FFFFFF",
         showSticker: stickerObj.enabled !== false,
       };
     }
@@ -189,6 +191,42 @@ export function parseDesignDocument(rawJson: string): DesignerDocumentState | nu
   } catch {
     return null;
   }
+}
+
+export function serializeSolidColorDesignDoc(
+  hue: number,
+  saturation: number,
+  lightness: number
+): string {
+  return JSON.stringify({
+    version: 1,
+    hue,
+    saturation,
+    lightness,
+    showBase: true,
+    showCover: false,
+    showSticker: false,
+    showText: false,
+    stickerTintHex: null,
+  });
+}
+
+export function buildFlattenedFallbackDesignJson(previewDataUrl: string): string {
+  return JSON.stringify({
+    ...DEFAULT_DESIGN_DOCUMENT,
+    version: 1,
+    customStickerPath: null,
+    customStickerDataUrl: previewDataUrl,
+    stickerScale: 1.0,
+    stickerOffsetX: 0,
+    stickerOffsetY: -26,
+    stickerOpacity: 1.0,
+    stickerTintHex: null,
+    showBase: false,
+    showCover: false,
+    showSticker: true,
+    showText: false,
+  });
 }
 
 export function buildFontFamilyCss(fontFamily: string): string {

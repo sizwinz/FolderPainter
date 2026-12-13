@@ -18,6 +18,7 @@ import type {
   DeletionImpact,
   DesignOptions,
   DesignedIconResult,
+  FolderDesignInfo,
   FolderIconPreview,
   GeneratedIconResult,
   ImportPreviewResponse,
@@ -191,13 +192,17 @@ export async function applyIcon(
   folderPath: string,
   iconPath: string,
   recursive?: boolean,
-  portable?: boolean
+  portable?: boolean,
+  designJson?: string | null,
+  sourceIconId?: string | null
 ): Promise<BatchOperationResult> {
   return await invoke<BatchOperationResult>("apply_icon_tracked", {
     folderPath,
     iconPath,
     recursive: recursive ?? false,
     portable: portable ?? false,
+    designJson: designJson ?? null,
+    sourceIconId: sourceIconId ?? null,
   });
 }
 
@@ -219,6 +224,12 @@ export async function getFolderCurrentIconPreview(
   folderPath: string
 ): Promise<FolderIconPreview> {
   return await invoke<FolderIconPreview>("get_folder_current_icon_preview", {
+    folderPath,
+  });
+}
+
+export async function getFolderCurrentDesign(folderPath: string): Promise<FolderDesignInfo> {
+  return await invoke<FolderDesignInfo>("get_folder_current_design", {
     folderPath,
   });
 }
@@ -435,6 +446,20 @@ export async function librarySaveDesignedIcon(
     options,
     collectionId: collectionId ?? null,
     designJson: designJson ?? null,
+  });
+}
+
+export async function libraryUpdateDesignedIcon(
+  iconId: string,
+  displayName: string | null,
+  options: DesignOptions,
+  designJson: string
+): Promise<SavedIconOutcome> {
+  return invoke<SavedIconOutcome>("library_update_designed_icon", {
+    iconId,
+    displayName,
+    options,
+    designJson,
   });
 }
 

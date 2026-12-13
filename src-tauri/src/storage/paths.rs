@@ -39,6 +39,10 @@ impl AppPaths {
         self.data_root.join("designed_icons")
     }
 
+    pub fn design_assets_dir(&self) -> PathBuf {
+        self.data_root.join("design_assets")
+    }
+
     pub fn cache_dir(&self) -> PathBuf {
         self.data_root.join("cache")
     }
@@ -89,6 +93,7 @@ impl AppPaths {
             &self.icons_dir(),
             &self.custom_icons_dir(),
             &self.designed_icons_dir(),
+            &self.design_assets_dir(),
             &self.library_assets_dir(),
             &self.cache_dir(),
             &self.context_menu_dir(),
@@ -121,6 +126,7 @@ mod tests {
         assert_eq!(paths.icons_dir(), data_root.join("icons"));
         assert_eq!(paths.custom_icons_dir(), data_root.join("custom_icons"));
         assert_eq!(paths.designed_icons_dir(), data_root.join("designed_icons"));
+        assert_eq!(paths.design_assets_dir(), data_root.join("design_assets"));
         assert_eq!(paths.cache_dir(), data_root.join("cache"));
         assert_eq!(paths.context_menu_dir(), data_root.join("context_menu"));
         assert_eq!(paths.backups_dir(), data_root.join("backups"));

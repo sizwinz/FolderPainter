@@ -2,12 +2,14 @@ import type { ElementType, KeyboardEvent, PointerEvent, RefObject } from "react"
 import {
   BookmarkPlus,
   Check,
+  Copy,
   Eye,
   EyeOff,
   Folder,
   Layers,
   Loader2,
   Maximize2,
+  Save,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -48,6 +50,8 @@ interface DesignerCanvasProps {
   badgeOffsetY: number;
   isGenerating: boolean;
   isSavingLibrary: boolean;
+  isUpdatingLibrary?: boolean;
+  isEditingSavedDesign?: boolean;
   stagedSuccess: boolean;
   onSelectSubTab: (tab: DesignerSubTab) => void;
   onToggleShowBase: () => void;
@@ -68,6 +72,7 @@ interface DesignerCanvasProps {
   onClearSticker: () => void;
   onGenerateAndStage: () => void;
   onSaveDesignToLibrary: () => void;
+  onUpdateSavedDesign?: () => void;
 }
 
 export function DesignerCanvas({
@@ -103,6 +108,8 @@ export function DesignerCanvas({
   badgeOffsetY,
   isGenerating,
   isSavingLibrary,
+  isUpdatingLibrary = false,
+  isEditingSavedDesign = false,
   stagedSuccess,
   onSelectSubTab,
   onToggleShowBase,
@@ -119,6 +126,7 @@ export function DesignerCanvas({
   onClearSticker,
   onGenerateAndStage,
   onSaveDesignToLibrary,
+  onUpdateSavedDesign,
 }: DesignerCanvasProps) {
   const { t } = useLanguage();
 
@@ -454,7 +462,7 @@ export function DesignerCanvas({
         <button
           type="button"
           onClick={onGenerateAndStage}
-          disabled={isGenerating || isSavingLibrary}
+          disabled={isGenerating || isSavingLibrary || isUpdatingLibrary}
           className={`w-full py-2.5 px-3 text-xs font-bold text-white rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer ${
             stagedSuccess
               ? "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20"
@@ -478,18 +486,35 @@ export function DesignerCanvas({
             </>
           )}
         </button>
+        {isEditingSavedDesign && onUpdateSavedDesign && (
+          <button
+            type="button"
+            onClick={onUpdateSavedDesign}
+            disabled={isGenerating || isSavingLibrary || isUpdatingLibrary}
+            className="w-full py-2 px-3 text-xs font-semibold rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            {isUpdatingLibrary ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>{t("Update Saved Design")}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onSaveDesignToLibrary}
-          disabled={isGenerating || isSavingLibrary}
+          disabled={isGenerating || isSavingLibrary || isUpdatingLibrary}
           className="w-full py-2 px-3 text-xs font-semibold rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
         >
           {isSavingLibrary ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : isEditingSavedDesign ? (
+            <Copy className="w-3.5 h-3.5 text-indigo-500" />
           ) : (
             <BookmarkPlus className="w-3.5 h-3.5 text-indigo-500" />
           )}
-          <span>{t("Save to My Icons")}</span>
+          <span>{isEditingSavedDesign ? t("Save as New Copy") : t("Save to My Icons")}</span>
         </button>
         <p className="text-[10px] text-zinc-500 text-center mt-1">
           {t("Drag items on the preview or use arrow keys to nudge.")}

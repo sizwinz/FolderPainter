@@ -6,14 +6,25 @@ import {
   listPresetColors,
 } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
-import type { PresetColor } from "../lib/types";
+import { serializeSolidColorDesignDoc } from "../lib/designerPresets";
+import type { PresetColor, StagedDesignMeta } from "../lib/types";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 
 interface IconGridProps {
   selectedIconPath: string | null;
-  onSelectIcon: (iconPath: string, previewUrl: string, hex: string) => void;
+  onSelectIcon: (
+    iconPath: string,
+    previewUrl: string,
+    hex: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onSyncHsl?: (hsl: { hue: number; saturation: number; lightness: number }) => void;
-  onSavedToLibrary?: (iconPath: string, previewUrl: string, hex: string) => void;
+  onSavedToLibrary?: (
+    iconPath: string,
+    previewUrl: string,
+    hex: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onShowStatus?: (msg: StatusMessage) => void;
 }
 
@@ -179,7 +190,13 @@ export const IconGrid: React.FC<IconGridProps> = ({
       onSavedToLibrary?.(
         outcome.icon.file_path,
         outcome.icon.preview_data_url || "",
-        preset.hex
+        preset.hex,
+        {
+          designJson:
+            outcome.icon.design_json ||
+            serializeSolidColorDesignDoc(preset.hue, preset.saturation, preset.lightness),
+          sourceIconId: outcome.icon.id,
+        }
       );
       onShowStatus?.({
         text: `Saved "${outcome.icon.display_name}" to My Icons.`,
@@ -208,7 +225,14 @@ export const IconGrid: React.FC<IconGridProps> = ({
         preset.saturation,
         preset.lightness
       );
-      onSelectIcon(result.icon_path, result.preview_data_url, preset.hex);
+      onSelectIcon(result.icon_path, result.preview_data_url, preset.hex, {
+        designJson: serializeSolidColorDesignDoc(
+          preset.hue,
+          preset.saturation,
+          preset.lightness
+        ),
+        sourceIconId: null,
+      });
     } catch (err: unknown) {
       onShowStatus?.({
         text: typeof err === "string" ? err : "Could not load color preset.",

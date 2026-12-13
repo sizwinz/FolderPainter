@@ -1,5 +1,5 @@
 use crate::commands::color_icons::{
-    encode_multi_res_ico, encode_png_data_url, tint_windows_folder,
+    color_design_json, encode_multi_res_ico, encode_png_data_url, tint_windows_folder,
 };
 use crate::commands::context_menu::sync_active_context_menu_pins;
 use crate::commands::icon_designer::{DesignOptions, render_designed_icon_bytes};
@@ -17,6 +17,7 @@ use crate::commands::providers::{
     save_catalog_item_to_library,
 };
 use crate::commands::undo::UndoManagerState;
+use crate::storage::design::{preserve_design_document_assets, sync_design_options_from_json};
 use crate::storage::library::{
     DeleteIconsResult, DeletionImpact, LibraryCollection, LibraryIconView, LibraryQuery,
     LibrarySettings, ProviderRecord, SaveIconInput, SavedIconOutcome,
@@ -281,7 +282,7 @@ pub async fn library_save_color_icon(
             source_format: "ico".to_string(),
             collection_id,
             skip_if_duplicate: false,
-            design_json: None,
+            design_json: Some(color_design_json(hue, saturation, lightness)),
         })
     })
     .await
@@ -291,16 +292,24 @@ pub async fn library_save_color_icon(
 #[tauri::command(async)]
 pub async fn library_save_designed_icon(
     display_name: String,
-    options: DesignOptions,
+    mut options: DesignOptions,
     collection_id: Option<String>,
     design_json: Option<String>,
     state: State<'_, UndoManagerState>,
 ) -> Result<SavedIconOutcome, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let serialized_design = design_json.or_else(|| serde_json::to_string(&options).ok());
+        let raw_design = design_json.or_else(|| serde_json::to_string(&options).ok());
+        let preserved_design = match raw_design {
+            Some(ref json) => {
+                let preserved = preserve_design_document_assets(&svc.store.paths, json)?;
+                sync_design_options_from_json(&mut options, &preserved);
+                Some(preserved)
+            }
+            None => None,
+        };
         let (ico_bytes, preview_data_url) = render_designed_icon_bytes(&options)?;
-        svc.store.save_icon_to_library(SaveIconInput {
+        let outcome = svc.store.save_icon_to_library(SaveIconInput {
             display_name,
             ico_bytes,
             legacy_preserved_path: None,
@@ -316,11 +325,54 @@ pub async fn library_save_designed_icon(
             source_format: "ico".to_string(),
             collection_id,
             skip_if_duplicate: false,
-            design_json: serialized_design,
-        })
+            design_json: preserved_design.clone(),
+        })?;
+
+        if let Some(ref json) = preserved_design {
+            let _ = svc.store.record_design_snapshot(
+                json,
+                &outcome.icon.sha256,
+                Some(&outcome.icon.file_path),
+                Some(&outcome.icon.id),
+                Some(&outcome.icon.display_name),
+            );
+        }
+
+        Ok(outcome)
     })
     .await
     .map_err(|e| format!("Save designed icon task error: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn library_update_designed_icon(
+    icon_id: String,
+    display_name: Option<String>,
+    mut options: DesignOptions,
+    design_json: String,
+    app: AppHandle,
+    state: State<'_, UndoManagerState>,
+) -> Result<SavedIconOutcome, String> {
+    let svc = state.inner().clone();
+    let res_dir = app.path().resource_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let preserved_design = preserve_design_document_assets(&svc.store.paths, &design_json)?;
+        sync_design_options_from_json(&mut options, &preserved_design);
+        let (ico_bytes, preview_data_url) = render_designed_icon_bytes(&options)?;
+        let outcome = svc.store.update_designed_library_icon(
+            &icon_id,
+            display_name.as_deref(),
+            ico_bytes,
+            Some(preview_data_url),
+            preserved_design,
+        )?;
+        if outcome.icon.pinned_order.is_some() || outcome.icon.is_favorite {
+            let _ = sync_active_context_menu_pins(&svc.store, res_dir.as_deref());
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(|e| format!("Update designed icon task error: {e}"))?
 }
 
 #[tauri::command(async)]

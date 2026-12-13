@@ -28,6 +28,7 @@ import {
   MoreHorizontal,
   Paintbrush,
   ImagePlus,
+  Pencil,
 } from "lucide-react";
 import logoUrl from "./assets/logo-128.png";
 import { IconGrid, WindowsFolderIcon } from "./components/IconGrid";
@@ -42,10 +43,17 @@ import {
   repairIconCache,
   selectFolderDialog,
   getContextMenuStatus,
+  getFolderCurrentDesign,
   libraryGetSettings,
   takeLaunchImportFolder,
 } from "./lib/invoke";
-import type { LibraryIconView, LibrarySettings, MainTabType } from "./lib/types";
+import { buildFlattenedFallbackDesignJson } from "./lib/designerPresets";
+import type {
+  LibraryIconView,
+  LibrarySettings,
+  LoadedDesignerContext,
+  MainTabType,
+} from "./lib/types";
 
 const MyLibraryTab = lazy(() =>
   import("./components/MyLibraryTab").then((m) => ({ default: m.MyLibraryTab }))
@@ -80,10 +88,10 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSidebarOptions, setShowSidebarOptions] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [editingDesign, setEditingDesign] = useState<{
-    name: string;
-    designJson: string;
-    nonce: number;
+  const [editingDesign, setEditingDesign] = useState<LoadedDesignerContext | null>(null);
+  const [legacyEditFallbackPrompt, setLegacyEditFallbackPrompt] = useState<{
+    folderName: string;
+    previewDataUrl: string;
   } | null>(null);
   const [syncedHsl, setSyncedHsl] = useState<{
     hue: number;
@@ -114,6 +122,15 @@ export default function App() {
   const designerDropNonceRef = useRef(0);
   const consumeLoadedDesign = useCallback(() => setEditingDesign(null), []);
   const consumeDroppedDesignerImage = useCallback(() => setDroppedDesignerImagePath(null), []);
+
+  const openDesignInStudio = useCallback((ctx: Omit<LoadedDesignerContext, "nonce">) => {
+    designLoadNonceRef.current += 1;
+    setEditingDesign({
+      ...ctx,
+      nonce: designLoadNonceRef.current,
+    });
+    setCurrentTab("designer");
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -255,6 +272,44 @@ export default function App() {
     showStatus,
     clearStatus,
   } = useFolderIcon();
+
+  const handleEditCurrentFolderDesign = async () => {
+    if (!selectedFolder) return;
+    const folderName =
+      selectedFolder.split(/[\\/]/).filter(Boolean).pop() || selectedFolder;
+    try {
+      const resolved = await getFolderCurrentDesign(selectedFolder);
+      if (!resolved.has_custom_icon) {
+        showStatus({
+          text: t("This folder is using the standard default icon."),
+          type: "info",
+        });
+        return;
+      }
+      if (resolved.has_editable_design && resolved.design_json) {
+        openDesignInStudio({
+          name: resolved.source_icon_name || folderName,
+          designJson: resolved.design_json,
+          libraryIconId: resolved.is_library_icon_current ? resolved.source_icon_id : null,
+          libraryIconName: resolved.source_icon_name,
+          isFlattenedFallback: false,
+        });
+        return;
+      }
+      setLegacyEditFallbackPrompt({
+        folderName,
+        previewDataUrl: resolved.preview_data_url || previewImageUrl || "",
+      });
+    } catch (err: unknown) {
+      showStatus({
+        text:
+          typeof err === "string"
+            ? err
+            : t("Could not inspect the folder's current design."),
+        type: "error",
+      });
+    }
+  };
 
   // Global keyboard shortcuts (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, Ctrl+,, Ctrl+1..4, Escape)
   useEffect(() => {
@@ -661,15 +716,25 @@ export default function App() {
               <WindowsFolderIcon className="w-16 h-16 lg:w-22 lg:h-22 drop-shadow-md transition-transform hover:scale-105" />
             )}
 
-            <div className="mt-2 flex items-center justify-center">
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
               {showingFolderCurrentIcon ? (
                 currentFolderIcon ? (
-                  <span
-                    title={currentFolderIcon}
-                    className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-full border border-emerald-200/80 dark:border-emerald-900"
-                  >
-                    {t("Custom icon active")}
-                  </span>
+                  <>
+                    <span
+                      title={currentFolderIcon}
+                      className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-full border border-emerald-200/80 dark:border-emerald-900"
+                    >
+                      {t("Custom icon active")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleEditCurrentFolderDesign()}
+                      className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-0.5 rounded-full border border-blue-200/80 dark:border-blue-900 transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>{t("Edit Current Design")}</span>
+                    </button>
+                  </>
                 ) : (
                   <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-2.5 py-0.5 rounded-full">
                     {t("Standard folder")}
@@ -1132,8 +1197,8 @@ export default function App() {
                 selectedIconPath={selectedIconPath}
                 onSelectIcon={selectColorPreset}
                 onSyncHsl={setSyncedHsl}
-                onSavedToLibrary={(iconPath, previewUrl, hex) => {
-                  selectColorPreset(iconPath, previewUrl, hex);
+                onSavedToLibrary={(iconPath, previewUrl, hex, designMeta) => {
+                  selectColorPreset(iconPath, previewUrl, hex, designMeta);
                   bumpLibraryRefresh();
                 }}
                 onShowStatus={showStatus}
@@ -1143,8 +1208,8 @@ export default function App() {
                 <ColorWheel
                   onSelectIcon={selectColorPreset}
                   syncedHsl={syncedHsl}
-                  onSavedToLibrary={(iconPath, previewUrl, hex) => {
-                    selectColorPreset(iconPath, previewUrl, hex);
+                  onSavedToLibrary={(iconPath, previewUrl, hex, designMeta) => {
+                    selectColorPreset(iconPath, previewUrl, hex, designMeta);
                     bumpLibraryRefresh();
                   }}
                   onShowStatus={showStatus}
@@ -1190,11 +1255,11 @@ export default function App() {
                 isDraggingImage={isDesignerDragOver}
                 droppedImagePath={droppedDesignerImagePath}
                 onConsumeDroppedImage={consumeDroppedDesignerImage}
-                onSelectDesignedIcon={(iconPath, previewUrl) => {
-                  selectCustomImagePath(iconPath, previewUrl);
+                onSelectDesignedIcon={(iconPath, previewUrl, designMeta) => {
+                  selectCustomImagePath(iconPath, previewUrl, designMeta);
                 }}
-                onSavedToLibrary={(iconPath, previewUrl) => {
-                  selectCustomImagePath(iconPath, previewUrl);
+                onSavedToLibrary={(iconPath, previewUrl, designMeta) => {
+                  selectCustomImagePath(iconPath, previewUrl, designMeta);
                   bumpLibraryRefresh();
                 }}
                 onShowStatus={showStatus}
@@ -1227,13 +1292,13 @@ export default function App() {
                 confirmBeforeDestructive={appSettings?.confirm_before_destructive ?? true}
                 onEditDesignInStudio={(icon: LibraryIconView) => {
                   if (!icon.design_json) return;
-                  designLoadNonceRef.current += 1;
-                  setEditingDesign({
+                  openDesignInStudio({
                     name: icon.display_name,
                     designJson: icon.design_json,
-                    nonce: designLoadNonceRef.current,
+                    libraryIconId: icon.id,
+                    libraryIconName: icon.display_name,
+                    isFlattenedFallback: false,
                   });
-                  setCurrentTab("designer");
                 }}
               />
             </Suspense>
@@ -1248,8 +1313,8 @@ export default function App() {
                 onSelectRemoteIcon={(assetUrl) => {
                   void selectRemoteIcon(assetUrl);
                 }}
-                onSavedToLibrary={(iconPath, previewUrl) => {
-                  selectCustomImagePath(iconPath, previewUrl);
+                onSavedToLibrary={(iconPath, previewUrl, designMeta) => {
+                  selectCustomImagePath(iconPath, previewUrl, designMeta);
                   bumpLibraryRefresh();
                 }}
                 onShowStatus={showStatus}
@@ -1491,6 +1556,78 @@ export default function App() {
                 {pendingConflict.outcome.status === "legacy_unrecoverable"
                   ? t("Restore Root Only")
                   : t("Overwrite Anyway")}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(legacyEditFallbackPrompt)}
+        onClose={() => setLegacyEditFallbackPrompt(null)}
+        labelledBy="legacy-edit-fallback-title"
+        maxWidthClass="max-w-md"
+        zIndexClass="z-[60]"
+        panelClassName="p-5 space-y-4"
+      >
+        {legacyEditFallbackPrompt && (
+          <>
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <h3
+                  id="legacy-edit-fallback-title"
+                  className="text-sm font-bold text-zinc-900 dark:text-zinc-100"
+                >
+                  {t("Original Design Layers Not Available")}
+                </h3>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  {t(
+                    "This folder icon was applied from an older version or external image file without saved layer data, so its original background color, cover photo, sticker, and text cannot be recovered separately."
+                  )}
+                </p>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  {t(
+                    "You can open the rendered icon as a flattened fallback image in the Studio to resize it, add overlays, or save a new design."
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {legacyEditFallbackPrompt.previewDataUrl && (
+              <div className="flex items-center justify-center py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                <img
+                  src={legacyEditFallbackPrompt.previewDataUrl}
+                  alt={legacyEditFallbackPrompt.folderName}
+                  className="w-16 h-16 object-contain"
+                />
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setLegacyEditFallbackPrompt(null)}
+                className="px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer"
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = legacyEditFallbackPrompt;
+                  setLegacyEditFallbackPrompt(null);
+                  openDesignInStudio({
+                    name: pending.folderName,
+                    designJson: buildFlattenedFallbackDesignJson(pending.previewDataUrl),
+                    libraryIconId: null,
+                    libraryIconName: null,
+                    isFlattenedFallback: true,
+                  });
+                }}
+                className="px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer"
+              >
+                {t("Open Flattened-Image Fallback")}
               </button>
             </div>
           </>

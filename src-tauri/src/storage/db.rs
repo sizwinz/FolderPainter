@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 const BUSY_TIMEOUT_MS: u64 = 5000;
 
 pub fn canonical_folder_key(path: &str) -> String {
@@ -101,6 +101,8 @@ pub struct StoredOperationItem {
     pub original_portable_ico_raw: Option<Vec<u8>>,
     pub state: String,
     pub error_message: Option<String>,
+    pub previous_design_id: Option<String>,
+    pub applied_design_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -454,6 +456,67 @@ impl StorageStore {
             if design_col_exists == 0 {
                 tx.execute("ALTER TABLE icons ADD COLUMN design_json TEXT", [])
                     .map_err(|e| format!("Failed adding icons.design_json: {e}"))?;
+            }
+
+            tx.pragma_update(None, "user_version", 4)
+                .map_err(|e| format!("Failed to update SQLite user_version to 4: {e}"))?;
+        }
+
+        if version < 5 {
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS design_documents (
+                    id TEXT PRIMARY KEY,
+                    design_sha256 TEXT NOT NULL,
+                    ico_sha256 TEXT NOT NULL,
+                    ico_path TEXT,
+                    design_json TEXT NOT NULL,
+                    source_icon_id TEXT,
+                    display_name TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_design_docs_dedup
+                    ON design_documents (design_sha256, ico_sha256);
+                CREATE INDEX IF NOT EXISTS idx_design_docs_ico_sha
+                    ON design_documents (ico_sha256, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS folder_design_links (
+                    folder_key TEXT NOT NULL,
+                    ico_sha256 TEXT NOT NULL,
+                    design_id TEXT NOT NULL REFERENCES design_documents(id) ON DELETE CASCADE,
+                    folder_path TEXT NOT NULL,
+                    source_icon_id TEXT,
+                    operation_id TEXT,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (folder_key, ico_sha256)
+                );
+                CREATE INDEX IF NOT EXISTS idx_folder_design_links_ico_sha
+                    ON folder_design_links (ico_sha256, updated_at DESC);
+                ",
+            )
+            .map_err(|e| {
+                format!("Failed to initialize SQLite v5 design persistence schema: {e}")
+            })?;
+
+            for (col_name, col_def) in [
+                ("previous_design_id", "TEXT"),
+                ("applied_design_id", "TEXT"),
+            ] {
+                let exists: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('operation_items') WHERE name = ?1",
+                        [col_name],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| format!("Failed checking operation_items.{col_name}: {e}"))?;
+                if exists == 0 {
+                    tx.execute(
+                        &format!("ALTER TABLE operation_items ADD COLUMN {col_name} {col_def}"),
+                        [],
+                    )
+                    .map_err(|e| format!("Failed adding operation_items.{col_name}: {e}"))?;
+                }
             }
 
             tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
@@ -831,6 +894,38 @@ impl StorageStore {
         Ok(())
     }
 
+    pub fn set_operation_item_design_ids(
+        &self,
+        updates: &[(i64, Option<String>, Option<String>)],
+    ) -> Result<(), String> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to start design id update transaction: {e}"))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "
+                    UPDATE operation_items
+                    SET previous_design_id = COALESCE(?2, previous_design_id),
+                        applied_design_id = COALESCE(?3, applied_design_id)
+                    WHERE id = ?1
+                    ",
+                )
+                .map_err(|e| format!("Failed to prepare design id update: {e}"))?;
+            for (item_id, prev_id, applied_id) in updates {
+                stmt.execute(params![item_id, prev_id, applied_id])
+                    .map_err(|e| format!("Failed to update item design ids for {item_id}: {e}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit design id updates: {e}"))?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn finalize_operation(
         &self,
@@ -976,7 +1071,8 @@ impl StorageStore {
                        original_desktop_ini_existed, original_desktop_ini_raw,
                        original_folder_attrs, applied_icon, applied_desktop_ini_raw,
                        original_portable_ico_existed, original_portable_ico_raw,
-                       state, error_message
+                       state, error_message,
+                       previous_design_id, applied_design_id
                 FROM operation_items
                 WHERE operation_id = ?1
                 ORDER BY item_order ASC
@@ -1002,6 +1098,8 @@ impl StorageStore {
                     original_portable_ico_raw: row.get(13)?,
                     state: row.get(14)?,
                     error_message: row.get(15)?,
+                    previous_design_id: row.get(16)?,
+                    applied_design_id: row.get(17)?,
                 })
             })
             .map_err(|e| format!("Failed to query items for '{operation_id}': {e}"))?;
@@ -1893,7 +1991,10 @@ mod tests {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4, "must migrate v3 DB cleanly to user_version = 4");
+        assert_eq!(
+            version, CURRENT_SCHEMA_VERSION,
+            "must migrate v3 DB cleanly to current user_version"
+        );
 
         let has_design_col: i64 = conn
             .query_row(
@@ -1910,5 +2011,148 @@ mod tests {
         let icon = store.get_library_icon("icon-v3").unwrap().unwrap();
         assert_eq!(icon.display_name, "V3 Icon");
         assert_eq!(icon.design_json, None);
+    }
+
+    #[test]
+    fn test_sqlite_schema_v4_to_v5_migration_preserves_data_and_creates_design_tables() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        paths.ensure_layout().unwrap();
+
+        {
+            let conn = Connection::open(paths.db_path()).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE operations (
+                    id TEXT PRIMARY KEY,
+                    action_type TEXT NOT NULL,
+                    root_folder_path TEXT NOT NULL,
+                    root_folder_name TEXT NOT NULL,
+                    target_icon TEXT,
+                    recursive INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    stack_state TEXT NOT NULL,
+                    stack_seq INTEGER NOT NULL DEFAULT 0,
+                    is_legacy_unrecoverable INTEGER NOT NULL DEFAULT 0,
+                    succeeded_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    rolled_back_count INTEGER NOT NULL DEFAULT 0,
+                    error_summary TEXT,
+                    preview_data_url TEXT
+                );
+                CREATE TABLE operation_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    operation_id TEXT NOT NULL,
+                    item_order INTEGER NOT NULL,
+                    folder_path TEXT NOT NULL,
+                    folder_key TEXT NOT NULL,
+                    original_icon_resource TEXT,
+                    original_icon_index INTEGER,
+                    original_desktop_ini_existed INTEGER NOT NULL DEFAULT 0,
+                    original_desktop_ini_raw BLOB,
+                    original_folder_attrs INTEGER NOT NULL DEFAULT 0,
+                    applied_icon TEXT,
+                    applied_desktop_ini_raw BLOB,
+                    original_portable_ico_existed INTEGER NOT NULL DEFAULT 0,
+                    original_portable_ico_raw BLOB,
+                    state TEXT NOT NULL,
+                    error_message TEXT
+                );
+                CREATE TABLE providers (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    is_online INTEGER NOT NULL DEFAULT 0, is_verified INTEGER NOT NULL DEFAULT 1,
+                    enabled INTEGER NOT NULL DEFAULT 1, hidden INTEGER NOT NULL DEFAULT 0,
+                    license_name TEXT NOT NULL, attribution_text TEXT, homepage_url TEXT,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE icon_assets (
+                    id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, file_path TEXT NOT NULL,
+                    byte_size INTEGER NOT NULL, variant_count INTEGER NOT NULL DEFAULT 1,
+                    max_dimension INTEGER NOT NULL DEFAULT 256, preserved_original_ico INTEGER NOT NULL DEFAULT 0,
+                    is_legacy_preserved INTEGER NOT NULL DEFAULT 0, source_format TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE icons (
+                    id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES icon_assets(id),
+                    display_name TEXT NOT NULL, source_type TEXT NOT NULL, provider_id TEXT NOT NULL,
+                    source_sha256 TEXT, original_filename TEXT, attribution TEXT,
+                    is_favorite INTEGER NOT NULL DEFAULT 0, pinned_order INTEGER, preview_data_url TEXT,
+                    use_count INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, design_json TEXT
+                );
+                CREATE TABLE collections (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE collection_memberships (
+                    collection_id TEXT NOT NULL, icon_id TEXT NOT NULL, added_at INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, icon_id)
+                );
+                CREATE TABLE icon_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, icon_id TEXT NOT NULL,
+                    folder_path TEXT NOT NULL, operation_id TEXT, used_at INTEGER NOT NULL
+                );
+                CREATE TABLE installed_packs (
+                    pack_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '', version TEXT NOT NULL, author_name TEXT NOT NULL DEFAULT '',
+                    author_url TEXT, license_id TEXT NOT NULL, attribution_text TEXT NOT NULL DEFAULT '',
+                    homepage_url TEXT, tags_json TEXT NOT NULL DEFAULT '[]', source_kind TEXT NOT NULL,
+                    source_url TEXT, pack_sha256 TEXT, preview_data_url TEXT, manifest_json TEXT NOT NULL,
+                    is_builtin INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+                    hidden INTEGER NOT NULL DEFAULT 0, installed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE pack_icons (
+                    pack_id TEXT NOT NULL, pack_icon_id TEXT NOT NULL, icon_id TEXT,
+                    asset_sha256 TEXT NOT NULL, collection_id TEXT, detached_by_user INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (pack_id, pack_icon_id)
+                );
+                INSERT INTO providers VALUES ('local-library', 'My Local Library', 'local_library', 0, 1, 1, 0, 'User-Owned', NULL, NULL, 100);
+                INSERT INTO icon_assets VALUES ('asset-v4', 'sha-v4', 'C:\\v4.ico', 64, 1, 256, 0, 0, 'ico', 100);
+                INSERT INTO icons VALUES ('icon-v4', 'asset-v4', 'V4 Design', 'designed', 'local-library', NULL, NULL, NULL, 1, NULL, NULL, 2, 100, 100, 100, '{\"version\":1,\"hue\":210}');
+                PRAGMA user_version = 4;
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = StorageStore::open(paths).unwrap();
+        let conn = Connection::open(store.db_path()).unwrap();
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5, "must migrate v4 DB cleanly to user_version = 5");
+
+        for table in ["design_documents", "folder_design_links"] {
+            let exists: i32 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing v5 table {table}");
+        }
+
+        for col in ["previous_design_id", "applied_design_id"] {
+            let has_col: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('operation_items') WHERE name = ?1",
+                    [col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(has_col, 1, "missing operation_items.{col}");
+        }
+
+        let icon = store.get_library_icon("icon-v4").unwrap().unwrap();
+        assert_eq!(icon.display_name, "V4 Design");
+        assert_eq!(
+            icon.design_json.as_deref(),
+            Some("{\"version\":1,\"hue\":210}")
+        );
     }
 }

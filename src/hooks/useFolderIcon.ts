@@ -7,6 +7,7 @@ import {
   dismissHistoryEntry,
   downloadAndConvertIcon,
   getDefaultFolderPreview,
+  getFolderCurrentDesign,
   getFolderCurrentIconPreview,
   getIconPreviewDataUrl,
   getUndoState,
@@ -19,7 +20,9 @@ import {
 } from "../lib/invoke";
 import { memoryBlobCache, resolveIconUrl } from "../components/CachedIconImage";
 import type {
+  FolderDesignInfo,
   OperationProgressPayload,
+  StagedDesignMeta,
   UndoActionOutcome,
   UndoStateInfo,
 } from "../lib/types";
@@ -40,8 +43,10 @@ export function useFolderIcon() {
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [currentFolderIcon, setCurrentFolderIcon] = useState<string | null>(null);
   const [folderCurrentPreviewUrl, setFolderCurrentPreviewUrl] = useState<string | null>(null);
+  const [folderDesignInfo, setFolderDesignInfo] = useState<FolderDesignInfo | null>(null);
   const [showingFolderCurrentIcon, setShowingFolderCurrentIcon] = useState<boolean>(false);
   const [selectedIconPath, setSelectedIconPath] = useState<string | null>(null);
+  const [stagedDesign, setStagedDesign] = useState<StagedDesignMeta | null>(null);
   const [previewColorHex, setPreviewColorHex] = useState<string | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [applyToSubfolders, setApplyToSubfolders] = useState<boolean>(false);
@@ -93,16 +98,38 @@ export function useFolderIcon() {
   ) => {
     const reqId = ++folderLoadSeqRef.current;
     try {
-      const preview = await getFolderCurrentIconPreview(folder);
+      let designInfo: FolderDesignInfo | undefined;
+      try {
+        designInfo = await getFolderCurrentDesign(folder);
+      } catch (innerErr: unknown) {
+        if (typeof innerErr === "string" && innerErr.includes("Folder does not exist:")) {
+          throw innerErr;
+        }
+      }
+      const preview =
+        designInfo && typeof designInfo.has_custom_icon === "boolean"
+          ? designInfo
+          : await getFolderCurrentIconPreview(folder).then((basic) => ({
+              ...basic,
+              resolved_icon_path: null,
+              ico_sha256: null,
+              has_editable_design: false,
+              design_json: null,
+              source_icon_id: null,
+              source_icon_name: null,
+              is_library_icon_current: false,
+            }));
       if (reqId !== folderLoadSeqRef.current) {
         return null;
       }
       setCurrentFolderIcon(preview.icon_path);
       setFolderCurrentPreviewUrl(preview.preview_data_url);
+      setFolderDesignInfo(preview);
       if (setAsActivePreview) {
         setPreviewImageUrl(preview.preview_data_url);
         setPreviewColorHex(null);
         setSelectedIconPath(null);
+        setStagedDesign(null);
         setShowingFolderCurrentIcon(true);
       }
       return preview;
@@ -118,7 +145,9 @@ export function useFolderIcon() {
         setSelectedFolder(null);
         setCurrentFolderIcon(null);
         setFolderCurrentPreviewUrl(null);
+        setFolderDesignInfo(null);
         setSelectedIconPath(null);
+        setStagedDesign(null);
         setPreviewColorHex(null);
         setShowingFolderCurrentIcon(false);
         setStatusMessage({
@@ -129,6 +158,7 @@ export function useFolderIcon() {
       }
       setCurrentFolderIcon(null);
       setFolderCurrentPreviewUrl(null);
+      setFolderDesignInfo(null);
       setStatusMessage({
         text: errText,
         type: "error",
@@ -205,7 +235,9 @@ export function useFolderIcon() {
       setSelectedFolder(null);
       setCurrentFolderIcon(null);
       setFolderCurrentPreviewUrl(null);
+      setFolderDesignInfo(null);
       setSelectedIconPath(null);
+      setStagedDesign(null);
       setPreviewColorHex(null);
       setShowingFolderCurrentIcon(false);
       const defaultPreview = await getDefaultFolderPreview().catch(() => null);
@@ -219,9 +251,15 @@ export function useFolderIcon() {
     await loadFolderIcon(folder, true);
   };
 
-  const selectColorPreset = (iconPath: string, previewUrl: string, colorHex?: string) => {
+  const selectColorPreset = (
+    iconPath: string,
+    previewUrl: string,
+    colorHex?: string,
+    designMeta?: StagedDesignMeta | null
+  ) => {
     remoteSelectSeqRef.current += 1;
     setSelectedIconPath(iconPath);
+    setStagedDesign(designMeta ?? null);
     setPreviewImageUrl(previewUrl);
     setPreviewColorHex(colorHex || null);
     setShowingFolderCurrentIcon(false);
@@ -235,6 +273,7 @@ export function useFolderIcon() {
     const prevShowingCurrent = showingFolderCurrentIcon;
     const cachedBlob = memoryBlobCache.get(assetUrl);
 
+    setStagedDesign(null);
     setPreviewImageUrl(cachedBlob || assetUrl);
     setPreviewColorHex(null);
     setShowingFolderCurrentIcon(false);
@@ -277,6 +316,7 @@ export function useFolderIcon() {
     const reqId = ++remoteSelectSeqRef.current;
     setIsPreparingIcon(false);
     setSelectedIconPath(null);
+    setStagedDesign(null);
     setPreviewColorHex(null);
     if (selectedFolder && currentFolderIcon) {
       setShowingFolderCurrentIcon(true);
@@ -294,9 +334,14 @@ export function useFolderIcon() {
     }
   };
 
-  const selectCustomImagePath = (iconPath: string, previewUrl: string) => {
+  const selectCustomImagePath = (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => {
     remoteSelectSeqRef.current += 1;
     setSelectedIconPath(iconPath);
+    setStagedDesign(designMeta ?? null);
     setPreviewImageUrl(previewUrl);
     setPreviewColorHex(null);
     setShowingFolderCurrentIcon(false);
@@ -407,7 +452,9 @@ export function useFolderIcon() {
         selectedFolder,
         selectedIconPath,
         applyToSubfolders,
-        portableMode
+        portableMode,
+        stagedDesign?.designJson ?? null,
+        stagedDesign?.sourceIconId ?? null
       );
       await loadFolderIcon(selectedFolder, true);
       await refreshUndoState();
@@ -440,6 +487,7 @@ export function useFolderIcon() {
       const res = await restoreIcon(selectedFolder, applyToSubfolders);
       if (res.status === "completed") {
         setSelectedIconPath(null);
+        setStagedDesign(null);
         setPreviewColorHex(null);
       }
       await loadFolderIcon(selectedFolder, true);
@@ -628,6 +676,7 @@ export function useFolderIcon() {
     selectedFolder,
     currentFolderIcon,
     folderCurrentPreviewUrl,
+    folderDesignInfo,
     showingFolderCurrentIcon,
     selectedIconPath,
     previewColorHex,

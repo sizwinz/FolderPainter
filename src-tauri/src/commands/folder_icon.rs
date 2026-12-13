@@ -38,6 +38,20 @@ pub struct FolderIconPreview {
     pub preview_data_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FolderDesignInfo {
+    pub has_custom_icon: bool,
+    pub icon_path: Option<String>,
+    pub resolved_icon_path: Option<String>,
+    pub preview_data_url: String,
+    pub ico_sha256: Option<String>,
+    pub has_editable_design: bool,
+    pub design_json: Option<String>,
+    pub source_icon_id: Option<String>,
+    pub source_icon_name: Option<String>,
+    pub is_library_icon_current: bool,
+}
+
 pub fn apply_icon(folder_path: String, icon_path: String) -> Result<(), String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() || !folder.is_dir() {
@@ -105,6 +119,142 @@ pub async fn get_folder_current_icon_preview(
     tauri::async_runtime::spawn_blocking(move || get_folder_current_icon_preview_sync(&folder_path))
         .await
         .map_err(|e| format!("Preview task failed: {e}"))?
+}
+
+struct ResolvedFolderIconDetails {
+    has_custom_icon: bool,
+    icon_spec_raw: Option<String>,
+    resolved_file_path: Option<PathBuf>,
+    preview_data_url: String,
+}
+
+pub(crate) fn is_binary_icon_container(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|ext| matches!(ext.as_str(), "dll" | "exe" | "icl" | "mun"))
+}
+
+pub(crate) fn resolve_dir_ico_sha256(dir: &Path) -> Option<String> {
+    let spec = desktop_ini::read_icon_spec(dir).ok().flatten()?;
+    let (resolved, _) = desktop_ini::resolve_icon_reference(dir, &spec.raw_value);
+    if !resolved.is_file() || is_binary_icon_container(&resolved) {
+        return None;
+    }
+    crate::storage::design::compute_file_sha256(&resolved).ok()
+}
+
+fn inspect_folder_icon_details(folder: &Path) -> Result<ResolvedFolderIconDetails, String> {
+    if !folder.exists() {
+        return Err(format!("Folder does not exist: {}", folder.display()));
+    }
+
+    if let Ok(Some(spec)) = desktop_ini::read_icon_spec(folder) {
+        let (resolved, icon_idx) = desktop_ini::resolve_icon_reference(folder, &spec.raw_value);
+        if resolved.exists() {
+            let rgba_opt = if is_binary_icon_container(&resolved) {
+                extract_binary_icon_rgba(&resolved, icon_idx)
+            } else {
+                image::open(&resolved)
+                    .ok()
+                    .map(|img| img.to_rgba8())
+                    .or_else(|| extract_binary_icon_rgba(&resolved, icon_idx))
+            };
+
+            if let Some(rgba) = rgba_opt
+                && let Ok(data_url) = crate::commands::color_icons::encode_png_data_url(&rgba)
+            {
+                return Ok(ResolvedFolderIconDetails {
+                    has_custom_icon: true,
+                    icon_spec_raw: Some(spec.raw_value),
+                    resolved_file_path: Some(resolved),
+                    preview_data_url: data_url,
+                });
+            }
+        }
+    }
+
+    let default_preview = crate::commands::color_icons::get_default_folder_preview()?;
+    Ok(ResolvedFolderIconDetails {
+        has_custom_icon: false,
+        icon_spec_raw: None,
+        resolved_file_path: None,
+        preview_data_url: default_preview,
+    })
+}
+
+pub fn resolve_folder_design_with_store(
+    store: &crate::storage::db::StorageStore,
+    folder_path: &str,
+) -> Result<FolderDesignInfo, String> {
+    let details = inspect_folder_icon_details(Path::new(folder_path))?;
+    if !details.has_custom_icon {
+        return Ok(FolderDesignInfo {
+            has_custom_icon: false,
+            icon_path: None,
+            resolved_icon_path: None,
+            preview_data_url: details.preview_data_url,
+            ico_sha256: None,
+            has_editable_design: false,
+            design_json: None,
+            source_icon_id: None,
+            source_icon_name: None,
+            is_library_icon_current: false,
+        });
+    }
+
+    let resolved_path_str = details
+        .resolved_file_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string());
+    let ico_sha256 = details
+        .resolved_file_path
+        .as_deref()
+        .filter(|p| !is_binary_icon_container(p))
+        .and_then(|p| crate::storage::design::compute_file_sha256(p).ok());
+
+    if let Some(ref sha) = ico_sha256
+        && let Some(matched) = store.lookup_design_for_folder_icon(folder_path, sha)?
+    {
+        return Ok(FolderDesignInfo {
+            has_custom_icon: true,
+            icon_path: details.icon_spec_raw,
+            resolved_icon_path: resolved_path_str,
+            preview_data_url: details.preview_data_url,
+            ico_sha256: Some(matched.ico_sha256),
+            has_editable_design: true,
+            design_json: Some(matched.design_json),
+            source_icon_id: matched.source_icon_id,
+            source_icon_name: matched.source_icon_name,
+            is_library_icon_current: matched.is_library_icon_current,
+        });
+    }
+
+    Ok(FolderDesignInfo {
+        has_custom_icon: true,
+        icon_path: details.icon_spec_raw,
+        resolved_icon_path: resolved_path_str,
+        preview_data_url: details.preview_data_url,
+        ico_sha256,
+        has_editable_design: false,
+        design_json: None,
+        source_icon_id: None,
+        source_icon_name: None,
+        is_library_icon_current: false,
+    })
+}
+
+#[tauri::command(async)]
+pub async fn get_folder_current_design(
+    folder_path: String,
+    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
+) -> Result<FolderDesignInfo, String> {
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_folder_design_with_store(&service.store, &folder_path)
+    })
+    .await
+    .map_err(|e| format!("Design resolution task failed: {e}"))?
 }
 
 #[cfg(windows)]
@@ -229,46 +379,11 @@ fn extract_binary_icon_rgba(_icon_file: &Path, _icon_index: i32) -> Option<image
 pub fn get_folder_current_icon_preview_sync(
     folder_path: &str,
 ) -> Result<FolderIconPreview, String> {
-    let folder = Path::new(folder_path);
-    if !folder.exists() {
-        return Err(format!("Folder does not exist: {}", folder_path));
-    }
-
-    if let Ok(Some(spec)) = desktop_ini::read_icon_spec(folder) {
-        let (resolved, icon_idx) = desktop_ini::resolve_icon_reference(folder, &spec.raw_value);
-        if resolved.exists() {
-            let ext = resolved
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_default();
-
-            let rgba_opt = if matches!(ext.as_str(), "dll" | "exe" | "icl" | "mun") {
-                extract_binary_icon_rgba(&resolved, icon_idx)
-            } else {
-                image::open(&resolved)
-                    .ok()
-                    .map(|img| img.to_rgba8())
-                    .or_else(|| extract_binary_icon_rgba(&resolved, icon_idx))
-            };
-
-            if let Some(rgba) = rgba_opt
-                && let Ok(data_url) = crate::commands::color_icons::encode_png_data_url(&rgba)
-            {
-                return Ok(FolderIconPreview {
-                    has_custom_icon: true,
-                    icon_path: Some(spec.raw_value),
-                    preview_data_url: data_url,
-                });
-            }
-        }
-    }
-
-    let default_preview = crate::commands::color_icons::get_default_folder_preview()?;
+    let details = inspect_folder_icon_details(Path::new(folder_path))?;
     Ok(FolderIconPreview {
-        has_custom_icon: false,
-        icon_path: None,
-        preview_data_url: default_preview,
+        has_custom_icon: details.has_custom_icon,
+        icon_path: details.icon_spec_raw,
+        preview_data_url: details.preview_data_url,
     })
 }
 
@@ -746,5 +861,88 @@ mod tests {
         // Safe folder under temp_dir (%LOCALAPPDATA%\Temp\...) must still be permitted
         let tmp = tempfile::tempdir().unwrap();
         assert!(!is_protected_system_path(tmp.path()));
+    }
+
+    #[test]
+    fn test_resolve_folder_design_handles_editable_and_legacy_icons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::storage::paths::AppPaths::with_roots(
+            tmp.path().join("data"),
+            tmp.path().join("legacy"),
+        );
+        let store = crate::storage::db::StorageStore::open(paths).unwrap();
+
+        let designed_folder = tmp.path().join("DesignedFolder");
+        let legacy_folder = tmp.path().join("LegacyFolder");
+        fs::create_dir_all(&designed_folder).unwrap();
+        fs::create_dir_all(&legacy_folder).unwrap();
+
+        let opts = crate::commands::icon_designer::DesignOptions {
+            hue: 120.0,
+            saturation: 0.75,
+            lightness: 0.45,
+            ..Default::default()
+        };
+        let (ico_bytes, _) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts).unwrap();
+        let designed_ico = tmp.path().join("designed.ico");
+        let legacy_ico = tmp.path().join("legacy.ico");
+        fs::write(&designed_ico, &ico_bytes).unwrap();
+
+        let green_opts = crate::commands::icon_designer::DesignOptions {
+            hue: 35.0,
+            ..Default::default()
+        };
+        let (legacy_bytes, _) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&green_opts).unwrap();
+        fs::write(&legacy_ico, &legacy_bytes).unwrap();
+
+        desktop_ini::write_icon_resource(&designed_folder, designed_ico.to_str().unwrap()).unwrap();
+        desktop_ini::write_icon_resource(&legacy_folder, legacy_ico.to_str().unwrap()).unwrap();
+
+        let ico_sha = crate::storage::design::compute_file_sha256(&designed_ico).unwrap();
+        let doc_json = r#"{"version":1,"hue":120,"saturation":0.75,"lightness":0.45,"showBase":true,"showCover":false,"showSticker":false,"showText":false}"#;
+        let snap = store
+            .record_design_snapshot(
+                doc_json,
+                &ico_sha,
+                Some(designed_ico.to_str().unwrap()),
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .link_folders_to_design(
+                &[designed_folder.to_string_lossy().to_string()],
+                &ico_sha,
+                &snap.id,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let editable =
+            resolve_folder_design_with_store(&store, designed_folder.to_string_lossy().as_ref())
+                .unwrap();
+        assert!(editable.has_custom_icon);
+        assert!(editable.has_editable_design);
+        assert!(editable.design_json.is_some());
+        assert!(
+            editable
+                .preview_data_url
+                .starts_with("data:image/png;base64,")
+        );
+
+        let legacy =
+            resolve_folder_design_with_store(&store, legacy_folder.to_string_lossy().as_ref())
+                .unwrap();
+        assert!(legacy.has_custom_icon);
+        assert!(!legacy.has_editable_design);
+        assert!(legacy.design_json.is_none());
+        assert!(
+            legacy
+                .preview_data_url
+                .starts_with("data:image/png;base64,")
+        );
     }
 }

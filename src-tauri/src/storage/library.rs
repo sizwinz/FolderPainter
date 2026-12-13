@@ -1,5 +1,5 @@
 use crate::storage::db::{StorageStore, canonical_folder_key, now_unix_secs};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -304,7 +304,7 @@ fn normalize_context_menu_config(mut cfg: ContextMenuConfig) -> ContextMenuConfi
     cfg
 }
 
-fn atomic_write_durable_ico(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write_durable_ico(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     if dest.exists() {
         return Ok(());
     }
@@ -434,6 +434,96 @@ const ICON_SELECT_COLS: &str = "
     i.use_count, i.last_used_at, i.created_at, i.updated_at, i.design_json
 ";
 
+struct AssetUpsertParams<'a> {
+    asset_bytes: &'a [u8],
+    legacy_preserved_path: Option<&'a Path>,
+    variant_count: u32,
+    max_dimension: u32,
+    preserved_original_ico: bool,
+    source_format: &'a str,
+    now: i64,
+}
+
+fn ensure_icon_asset_tx(
+    tx: &Transaction<'_>,
+    paths: &crate::storage::paths::AppPaths,
+    params_in: AssetUpsertParams<'_>,
+) -> Result<(String, String, bool), String> {
+    let asset_sha = sha256_hex(params_in.asset_bytes);
+    let existing_asset: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, file_path FROM icon_assets WHERE sha256 = ?1",
+            [&asset_sha],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("Asset deduplication lookup failed: {e}"))?;
+
+    if let Some((existing_id, existing_path)) = existing_asset {
+        if Path::new(&existing_path).exists() {
+            return Ok((existing_id, asset_sha, true));
+        }
+        let (target_path, healed_legacy) = if let Some(legacy_p) = params_in.legacy_preserved_path {
+            (legacy_p.to_path_buf(), 1i64)
+        } else {
+            let managed = paths
+                .library_assets_dir()
+                .join(format!("{}.ico", &asset_sha[..24]));
+            atomic_write_durable_ico(&managed, params_in.asset_bytes)?;
+            (managed, 0i64)
+        };
+        tx.execute(
+            "UPDATE icon_assets SET file_path = ?2, byte_size = ?3, is_legacy_preserved = ?4 WHERE id = ?1",
+            params![
+                existing_id,
+                target_path.to_string_lossy().into_owned(),
+                params_in.asset_bytes.len() as i64,
+                healed_legacy
+            ],
+        )
+        .map_err(|e| format!("Failed restoring missing asset path: {e}"))?;
+        return Ok((existing_id, asset_sha, false));
+    }
+
+    let (durable_path, is_legacy_preserved) =
+        if let Some(legacy_p) = params_in.legacy_preserved_path {
+            (legacy_p.to_path_buf(), 1i64)
+        } else {
+            let managed = paths
+                .library_assets_dir()
+                .join(format!("{}.ico", &asset_sha[..24]));
+            atomic_write_durable_ico(&managed, params_in.asset_bytes)?;
+            (managed, 0i64)
+        };
+    let new_asset_id = Uuid::new_v4().to_string();
+    tx.execute(
+        "
+        INSERT INTO icon_assets (
+            id, sha256, file_path, byte_size, variant_count, max_dimension,
+            preserved_original_ico, is_legacy_preserved, source_format, created_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        ",
+        params![
+            new_asset_id,
+            asset_sha,
+            durable_path.to_string_lossy().into_owned(),
+            params_in.asset_bytes.len() as i64,
+            params_in.variant_count.max(1) as i64,
+            params_in.max_dimension.max(16) as i64,
+            if params_in.preserved_original_ico {
+                1
+            } else {
+                0
+            },
+            is_legacy_preserved,
+            params_in.source_format,
+            params_in.now
+        ],
+    )
+    .map_err(|e| format!("Failed to register icon_asset: {e}"))?;
+    Ok((new_asset_id, asset_sha, false))
+}
+
 impl StorageStore {
     pub fn get_library_icon(&self, icon_id: &str) -> Result<Option<LibraryIconView>, String> {
         let conn = self.connect()?;
@@ -491,7 +581,6 @@ impl StorageStore {
             input.ico_bytes.clone()
         };
 
-        let asset_sha = sha256_hex(&asset_bytes);
         let now = now_unix_secs();
 
         let mut conn = self.connect()?;
@@ -499,80 +588,19 @@ impl StorageStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed starting library save transaction: {e}"))?;
 
-        let existing_asset: Option<(String, String)> = tx
-            .query_row(
-                "SELECT id, file_path FROM icon_assets WHERE sha256 = ?1",
-                [&asset_sha],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| format!("Asset deduplication lookup failed: {e}"))?;
-
-        let mut deduplicated_asset = false;
-        let asset_id = if let Some((existing_id, existing_path)) = existing_asset {
-            if Path::new(&existing_path).exists() {
-                deduplicated_asset = true;
-                existing_id
-            } else {
-                let (target_path, healed_legacy) =
-                    if let Some(ref legacy_p) = input.legacy_preserved_path {
-                        (legacy_p.clone(), 1i64)
-                    } else {
-                        let managed = self
-                            .paths
-                            .library_assets_dir()
-                            .join(format!("{}.ico", &asset_sha[..24]));
-                        atomic_write_durable_ico(&managed, &asset_bytes)?;
-                        (managed, 0i64)
-                    };
-                tx.execute(
-                    "UPDATE icon_assets SET file_path = ?2, byte_size = ?3, is_legacy_preserved = ?4 WHERE id = ?1",
-                    params![
-                        existing_id,
-                        target_path.to_string_lossy().into_owned(),
-                        asset_bytes.len() as i64,
-                        healed_legacy
-                    ],
-                )
-                .map_err(|e| format!("Failed restoring missing asset path: {e}"))?;
-                existing_id
-            }
-        } else {
-            let (durable_path, is_legacy_preserved) =
-                if let Some(ref legacy_p) = input.legacy_preserved_path {
-                    (legacy_p.clone(), 1i64)
-                } else {
-                    let managed = self
-                        .paths
-                        .library_assets_dir()
-                        .join(format!("{}.ico", &asset_sha[..24]));
-                    atomic_write_durable_ico(&managed, &asset_bytes)?;
-                    (managed, 0i64)
-                };
-            let new_asset_id = Uuid::new_v4().to_string();
-            tx.execute(
-                "
-                INSERT INTO icon_assets (
-                    id, sha256, file_path, byte_size, variant_count, max_dimension,
-                    preserved_original_ico, is_legacy_preserved, source_format, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ",
-                params![
-                    new_asset_id,
-                    asset_sha,
-                    durable_path.to_string_lossy().into_owned(),
-                    asset_bytes.len() as i64,
-                    input.variant_count.max(1) as i64,
-                    input.max_dimension.max(16) as i64,
-                    if input.preserved_original_ico { 1 } else { 0 },
-                    is_legacy_preserved,
-                    input.source_format,
-                    now
-                ],
-            )
-            .map_err(|e| format!("Failed to register icon_asset: {e}"))?;
-            new_asset_id
-        };
+        let (asset_id, _asset_sha, deduplicated_asset) = ensure_icon_asset_tx(
+            &tx,
+            &self.paths,
+            AssetUpsertParams {
+                asset_bytes: &asset_bytes,
+                legacy_preserved_path: input.legacy_preserved_path.as_deref(),
+                variant_count: input.variant_count,
+                max_dimension: input.max_dimension,
+                preserved_original_ico: input.preserved_original_ico,
+                source_format: &input.source_format,
+                now,
+            },
+        )?;
 
         let existing_icon_id: Option<String> = if input.skip_if_duplicate {
             tx.query_row(
@@ -650,6 +678,96 @@ impl StorageStore {
             icon,
             deduplicated_asset,
             already_in_collection,
+        })
+    }
+
+    pub fn update_designed_library_icon(
+        &self,
+        icon_id: &str,
+        display_name: Option<&str>,
+        ico_bytes: Vec<u8>,
+        preview_data_url: Option<String>,
+        design_json: String,
+    ) -> Result<SavedIconOutcome, String> {
+        if ico_bytes.is_empty() {
+            return Err("Cannot update icon with empty payload".to_string());
+        }
+        let preserved_json =
+            crate::storage::design::preserve_design_document_assets(&self.paths, &design_json)?;
+        let now = now_unix_secs();
+
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed starting library icon update transaction: {e}"))?;
+
+        let existing_exists: Option<String> = tx
+            .query_row("SELECT id FROM icons WHERE id = ?1", [icon_id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("Failed looking up icon for update: {e}"))?;
+        if existing_exists.is_none() {
+            return Err("Saved icon not found".to_string());
+        }
+
+        // Write/deduplicate a brand-new asset row so folders referencing the prior ICO file stay intact.
+        let (new_asset_id, asset_sha, deduplicated_asset) = ensure_icon_asset_tx(
+            &tx,
+            &self.paths,
+            AssetUpsertParams {
+                asset_bytes: &ico_bytes,
+                legacy_preserved_path: None,
+                variant_count: 4,
+                max_dimension: 256,
+                preserved_original_ico: false,
+                source_format: "ico",
+                now,
+            },
+        )?;
+
+        let clean_name = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        tx.execute(
+            "UPDATE icons
+             SET asset_id = ?2,
+                 display_name = COALESCE(?3, display_name),
+                 preview_data_url = COALESCE(?4, preview_data_url),
+                 design_json = ?5,
+                 updated_at = ?6
+             WHERE id = ?1",
+            params![
+                icon_id,
+                new_asset_id,
+                clean_name,
+                preview_data_url,
+                preserved_json,
+                now
+            ],
+        )
+        .map_err(|e| format!("Failed updating library icon record: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed committing library icon update: {e}"))?;
+        drop(conn);
+
+        let icon = self
+            .get_library_icon(icon_id)?
+            .ok_or_else(|| "Updated icon record disappeared immediately".to_string())?;
+        let _ = self.record_design_snapshot(
+            &preserved_json,
+            &asset_sha,
+            Some(&icon.file_path),
+            Some(&icon.id),
+            Some(&icon.display_name),
+        );
+        Ok(SavedIconOutcome {
+            icon,
+            deduplicated_asset,
+            already_in_collection: false,
         })
     }
 
@@ -2090,5 +2208,106 @@ mod tests {
             })
             .unwrap();
         assert!(!healed.icon.is_legacy_preserved);
+    }
+
+    #[test]
+    fn test_update_designed_library_icon_preserves_other_folders_and_assets() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        let store = StorageStore::open(paths.clone()).unwrap();
+
+        let opts_v1 = crate::commands::icon_designer::DesignOptions {
+            hue: 205.0,
+            saturation: 0.75,
+            lightness: 0.50,
+            ..Default::default()
+        };
+        let (ico_v1_bytes, preview_v1) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts_v1).unwrap();
+        let doc_v1 = r#"{"version":1,"hue":205,"badgeText":"V1","showBase":true}"#.to_string();
+
+        let saved_v1 = store
+            .save_icon_to_library(SaveIconInput {
+                display_name: "Work".into(),
+                ico_bytes: ico_v1_bytes.clone(),
+                legacy_preserved_path: None,
+                source_type: "designed".into(),
+                provider_id: "local-library".into(),
+                source_sha256: None,
+                original_filename: None,
+                attribution: None,
+                preview_data_url: Some(preview_v1),
+                variant_count: 4,
+                max_dimension: 256,
+                preserved_original_ico: false,
+                source_format: "ico".into(),
+                collection_id: None,
+                skip_if_duplicate: false,
+                design_json: Some(doc_v1.clone()),
+            })
+            .unwrap();
+
+        let folder_a = tmp.path().join("FolderA");
+        fs::create_dir_all(&folder_a).unwrap();
+        let snap_v1 = store
+            .record_design_snapshot(
+                &doc_v1,
+                &saved_v1.icon.sha256,
+                Some(&saved_v1.icon.file_path),
+                Some(&saved_v1.icon.id),
+                Some(&saved_v1.icon.display_name),
+            )
+            .unwrap();
+        store
+            .link_folders_to_design(
+                &[folder_a.to_string_lossy().to_string()],
+                &saved_v1.icon.sha256,
+                &snap_v1.id,
+                Some(&saved_v1.icon.id),
+                None,
+            )
+            .unwrap();
+
+        let old_asset_path = Path::new(&saved_v1.icon.file_path).to_path_buf();
+        let old_asset_bytes = fs::read(&old_asset_path).unwrap();
+
+        let opts_v2 = crate::commands::icon_designer::DesignOptions {
+            hue: 35.0,
+            saturation: 0.85,
+            lightness: 0.55,
+            ..Default::default()
+        };
+        let (ico_v2_bytes, preview_v2) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts_v2).unwrap();
+        let doc_v2 = r#"{"version":1,"hue":35,"badgeText":"V2","showBase":true}"#.to_string();
+
+        let updated = store
+            .update_designed_library_icon(
+                &saved_v1.icon.id,
+                Some("Work Updated"),
+                ico_v2_bytes,
+                Some(preview_v2),
+                doc_v2.clone(),
+            )
+            .unwrap();
+
+        assert_eq!(updated.icon.id, saved_v1.icon.id);
+        assert_eq!(updated.icon.display_name, "Work Updated");
+        assert_ne!(updated.icon.sha256, saved_v1.icon.sha256);
+        assert!(
+            old_asset_path.is_file(),
+            "old asset file must remain intact"
+        );
+        assert_eq!(fs::read(&old_asset_path).unwrap(), old_asset_bytes);
+
+        let folder_a_resolved = store
+            .lookup_design_for_folder_icon(
+                folder_a.to_string_lossy().as_ref(),
+                &saved_v1.icon.sha256,
+            )
+            .unwrap()
+            .expect("FolderA must retain its original V1 design");
+        assert!(folder_a_resolved.design_json.contains("V1"));
+        assert!(!folder_a_resolved.is_library_icon_current);
     }
 }

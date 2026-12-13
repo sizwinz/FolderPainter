@@ -419,6 +419,39 @@ fn execute_batch_internal<F, P>(
     recursive: bool,
     portable: bool,
     cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal_with_design(
+        store,
+        action_type,
+        folder,
+        icon_path,
+        recursive,
+        portable,
+        None,
+        None,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_internal_with_design<F, P>(
+    store: &StorageStore,
+    action_type: &str,
+    folder: &Path,
+    icon_path: Option<&str>,
+    recursive: bool,
+    portable: bool,
+    design_json: Option<&str>,
+    source_icon_id: Option<&str>,
+    cancel: &AtomicBool,
     mut before_dir_hook: F,
     mut on_progress: P,
 ) -> Result<BatchOperationResult, String>
@@ -439,7 +472,15 @@ where
 
     let mut snapshots = Vec::with_capacity(tree.dirs.len());
     let mut new_items = Vec::with_capacity(tree.dirs.len());
+    let mut prev_design_ids: Vec<Option<String>> = Vec::with_capacity(tree.dirs.len());
     for dir in &tree.dirs {
+        let prev_design_id = folder_icon::resolve_dir_ico_sha256(dir).and_then(|sha| {
+            store
+                .lookup_folder_design_id(&dir.to_string_lossy(), &sha)
+                .ok()
+                .flatten()
+        });
+        prev_design_ids.push(prev_design_id);
         let snap = capture_dir_full_snapshot(dir)?;
         new_items.push(snapshot_to_new_item(dir, &snap, icon_path));
         snapshots.push(snap);
@@ -619,6 +660,52 @@ where
             &folder.to_string_lossy(),
             Some(&op_handle.operation_id),
         );
+
+        let (resolved_json, resolved_source_icon_id) = match design_json {
+            Some(raw_json) => (
+                Some(raw_json.to_string()),
+                source_icon_id.map(str::to_string),
+            ),
+            None => match store.find_design_for_icon_path(Path::new(applied_path)) {
+                Ok(Some((found_json, found_icon_id))) => (
+                    Some(found_json),
+                    source_icon_id.map(str::to_string).or(found_icon_id),
+                ),
+                _ => (None, source_icon_id.map(str::to_string)),
+            },
+        };
+
+        if let Some(ref json_str) = resolved_json
+            && let Ok(ico_sha256) =
+                crate::storage::design::compute_file_sha256(Path::new(applied_path))
+            && let Ok(snapshot) = store.record_design_snapshot(
+                json_str,
+                &ico_sha256,
+                Some(applied_path),
+                resolved_source_icon_id.as_deref(),
+                None,
+            )
+        {
+            let applied_folder_paths: Vec<String> = tree
+                .dirs
+                .iter()
+                .map(|d| d.to_string_lossy().into_owned())
+                .collect();
+            let _ = store.link_folders_to_design(
+                &applied_folder_paths,
+                &ico_sha256,
+                &snapshot.id,
+                resolved_source_icon_id.as_deref(),
+                Some(&op_handle.operation_id),
+            );
+            let design_updates: Vec<(i64, Option<String>, Option<String>)> = op_handle
+                .item_ids
+                .iter()
+                .zip(prev_design_ids)
+                .map(|(&item_id, prev_id)| (item_id, prev_id, Some(snapshot.id.clone())))
+                .collect();
+            let _ = store.set_operation_item_design_ids(&design_updates);
+        }
     }
 
     if recursive {
@@ -671,6 +758,38 @@ where
         Some(icon_path),
         recursive,
         portable,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_tracked_apply_with_design_and_store<F, P>(
+    store: &StorageStore,
+    folder: &Path,
+    icon_path: &str,
+    recursive: bool,
+    portable: bool,
+    design_json: Option<&str>,
+    source_icon_id: Option<&str>,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal_with_design(
+        store,
+        "apply",
+        folder,
+        Some(icon_path),
+        recursive,
+        portable,
+        design_json,
+        source_icon_id,
         cancel,
         before_dir_hook,
         on_progress,
@@ -867,6 +986,20 @@ pub fn execute_undo_op_with_store(
 
     store.transition_operation_stack(&op.id, "undo", "redo", "undone")?;
 
+    for item in &items {
+        if let Some(ref prev_design_id) = item.previous_design_id
+            && let Some(restored_sha) =
+                folder_icon::resolve_dir_ico_sha256(Path::new(&item.folder_path))
+        {
+            let _ = store.restore_folder_design_link_by_id(
+                &item.folder_path,
+                &restored_sha,
+                prev_design_id,
+                Some(&op.id),
+            );
+        }
+    }
+
     let root = Path::new(&op.root_folder_path);
     if op.recursive {
         for item in &items {
@@ -981,6 +1114,22 @@ pub fn execute_redo_with_store(
     store.update_items_batch(&updated_raws)?;
     store.transition_operation_stack(&op.id, "redo", "undo", "applied")?;
 
+    if op.action_type == "apply" {
+        for item in &items {
+            if let Some(ref applied_design_id) = item.applied_design_id
+                && let Some(applied_sha) =
+                    folder_icon::resolve_dir_ico_sha256(Path::new(&item.folder_path))
+            {
+                let _ = store.restore_folder_design_link_by_id(
+                    &item.folder_path,
+                    &applied_sha,
+                    applied_design_id,
+                    Some(&op.id),
+                );
+            }
+        }
+    }
+
     let root = Path::new(&op.root_folder_path);
     if op.recursive {
         for item in &items {
@@ -1044,6 +1193,41 @@ pub fn recover_interrupted_with_store(
                 0,
                 None,
             )?;
+            if op.action_type == "apply" {
+                for item in items.iter().filter(|i| i.state == "applied") {
+                    if let Some(applied_sha) =
+                        folder_icon::resolve_dir_ico_sha256(Path::new(&item.folder_path))
+                    {
+                        if let Some(ref applied_design_id) = item.applied_design_id {
+                            let _ = store.restore_folder_design_link_by_id(
+                                &item.folder_path,
+                                &applied_sha,
+                                applied_design_id,
+                                Some(operation_id),
+                            );
+                        } else if let Some(icon_src) =
+                            item.applied_icon.as_deref().or(op.target_icon.as_deref())
+                            && let Ok(Some((json_str, source_id))) =
+                                store.find_design_for_icon_path(Path::new(icon_src))
+                            && let Ok(snap) = store.record_design_snapshot(
+                                &json_str,
+                                &applied_sha,
+                                Some(icon_src),
+                                source_id.as_deref(),
+                                None,
+                            )
+                        {
+                            let _ = store.link_folders_to_design(
+                                std::slice::from_ref(&item.folder_path),
+                                &applied_sha,
+                                &snap.id,
+                                source_id.as_deref(),
+                                Some(operation_id),
+                            );
+                        }
+                    }
+                }
+            }
             Ok(BatchOperationResult {
                 operation_id: operation_id.to_string(),
                 status: "completed".to_string(),
@@ -1110,11 +1294,14 @@ pub fn recover_interrupted_with_store(
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_icon_tracked(
     folder_path: String,
     icon_path: String,
     recursive: Option<bool>,
     portable: Option<bool>,
+    design_json: Option<String>,
+    source_icon_id: Option<String>,
     app: AppHandle,
     state: State<'_, UndoManagerState>,
     cancel_state: State<'_, OperationCancelState>,
@@ -1126,12 +1313,14 @@ pub async fn apply_icon_tracked(
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        execute_tracked_apply_portable_with_store(
+        execute_tracked_apply_with_design_and_store(
             &service.store,
             Path::new(&folder_path),
             &icon_path,
             is_rec,
             is_portable,
+            design_json.as_deref(),
+            source_icon_id.as_deref(),
             &cancel,
             |_| Ok(()),
             |processed, total, current| {
@@ -1853,6 +2042,178 @@ mod tests {
         assert!(
             !res_tree.is_atomic,
             "Multi-folder apply must set is_atomic = false"
+        );
+    }
+
+    #[test]
+    fn test_tracked_apply_with_design_persists_and_handles_failure_undo_redo() {
+        let (tmp, svc) = test_service();
+        let dir_a = tmp.path().join("DirA");
+        fs::create_dir_all(&dir_a).unwrap();
+        let tree_root = tmp.path().join("TreeDesign");
+        let child_one = tree_root.join("ChildOne");
+        let child_two = tree_root.join("ChildTwo");
+        fs::create_dir_all(&child_one).unwrap();
+        fs::create_dir_all(&child_two).unwrap();
+
+        let opts_a = crate::commands::icon_designer::DesignOptions {
+            hue: 185.0,
+            saturation: 0.72,
+            lightness: 0.48,
+            ..Default::default()
+        };
+        let (ico_a_bytes, _) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts_a).unwrap();
+        let ico_a = tmp.path().join("design_a.ico");
+        fs::write(&ico_a, &ico_a_bytes).unwrap();
+
+        let opts_b = crate::commands::icon_designer::DesignOptions {
+            hue: 310.0,
+            saturation: 0.80,
+            lightness: 0.52,
+            ..Default::default()
+        };
+        let (ico_b_bytes, _) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts_b).unwrap();
+        let ico_b = tmp.path().join("design_b.ico");
+        fs::write(&ico_b, &ico_b_bytes).unwrap();
+
+        let doc_a = r#"{"version":1,"hue":185,"saturation":0.72,"lightness":0.48,"badgeText":"ALPHA","showBase":true,"showCover":false,"showSticker":false,"showText":true,"stickerTintHex":null}"#;
+        let doc_b = r#"{"version":1,"hue":310,"saturation":0.80,"lightness":0.52,"badgeText":"BETA","showBase":true,"showCover":false,"showSticker":false,"showText":true,"stickerTintHex":null}"#;
+
+        let cancel = AtomicBool::new(false);
+
+        // 1. Failed apply must NOT persist design metadata.
+        let failed = execute_tracked_apply_with_design_and_store(
+            &svc.store,
+            &dir_a,
+            ico_a.to_str().unwrap(),
+            false,
+            false,
+            Some(doc_a),
+            None,
+            &cancel,
+            |_| Err("simulated failure".to_string()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_ne!(failed.status, "completed");
+        let after_fail = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            dir_a.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(!after_fail.has_editable_design);
+
+        // 2. Successful portable apply must persist design and survive undo/redo.
+        let applied = execute_tracked_apply_with_design_and_store(
+            &svc.store,
+            &dir_a,
+            ico_a.to_str().unwrap(),
+            false,
+            true,
+            Some(doc_a),
+            None,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(applied.status, "completed");
+        let resolved_applied = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            dir_a.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(resolved_applied.has_editable_design);
+        assert!(
+            resolved_applied
+                .design_json
+                .as_deref()
+                .unwrap()
+                .contains("ALPHA")
+        );
+
+        let undo_res =
+            execute_undo_op_with_store(&svc.store, Some(&applied.operation_id), false).unwrap();
+        assert_eq!(undo_res.status, "completed");
+        let resolved_undone = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            dir_a.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(!resolved_undone.has_custom_icon);
+        assert!(!resolved_undone.has_editable_design);
+
+        let redo_res = execute_redo_with_store(&svc.store, false).unwrap();
+        assert_eq!(redo_res.status, "completed");
+        let resolved_redone = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            dir_a.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(resolved_redone.has_editable_design);
+        assert!(
+            resolved_redone
+                .design_json
+                .as_deref()
+                .unwrap()
+                .contains("ALPHA")
+        );
+
+        // 3. Recursive apply + editing a single child leaves siblings untouched.
+        let rec_res = execute_tracked_apply_with_design_and_store(
+            &svc.store,
+            &tree_root,
+            ico_a.to_str().unwrap(),
+            true,
+            false,
+            Some(doc_a),
+            None,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(rec_res.status, "completed");
+
+        execute_tracked_apply_with_design_and_store(
+            &svc.store,
+            &child_one,
+            ico_b.to_str().unwrap(),
+            false,
+            false,
+            Some(doc_b),
+            None,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        let child_one_design = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            child_one.to_str().unwrap(),
+        )
+        .unwrap();
+        let child_two_design = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &svc.store,
+            child_two.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            child_one_design
+                .design_json
+                .as_deref()
+                .unwrap()
+                .contains("BETA")
+        );
+        assert!(
+            child_two_design
+                .design_json
+                .as_deref()
+                .unwrap()
+                .contains("ALPHA")
         );
     }
 }

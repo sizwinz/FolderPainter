@@ -659,6 +659,21 @@ pub fn encode_png_data_url(img: &RgbaImage) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
+pub(crate) fn color_design_json(hue: f32, saturation: f32, lightness: f32) -> String {
+    serde_json::json!({
+        "version": 1,
+        "hue": hue,
+        "saturation": saturation,
+        "lightness": lightness,
+        "showBase": true,
+        "showCover": false,
+        "showSticker": false,
+        "showText": false,
+        "stickerTintHex": null
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

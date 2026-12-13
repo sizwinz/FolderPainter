@@ -69,15 +69,24 @@ import type {
   LibrarySettings,
   OnlineIconSetSpec,
   ProviderRecord,
+  StagedDesignMeta,
 } from "../lib/types";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 
 interface IconLibraryTabProps {
   selectedIconPath?: string | null;
   selectedRemoteUrl?: string | null;
-  onSelectIcon?: (iconPath: string, previewUrl: string) => void;
+  onSelectIcon?: (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onSelectRemoteIcon?: (assetUrl: string, name: string) => void;
-  onSavedToLibrary: (iconPath: string, previewUrl: string) => void;
+  onSavedToLibrary: (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onShowStatus: (msg: StatusMessage) => void;
   onSettingsUpdated?: (settings: LibrarySettings) => void;
   onPacksChanged?: () => void;
@@ -390,16 +399,46 @@ export function IconLibraryTab({
     return buildCatalogFolderDesignOptions(overlayDataUrl, selectedSwatch, inkHex);
   };
 
+  const buildCatalogEditableDoc = (icon: NormalizedVectorIcon, stickerDataUrl?: string | null) =>
+    JSON.stringify({
+      version: 1,
+      hue: selectedSwatch.hue,
+      saturation: selectedSwatch.sat,
+      lightness: selectedSwatch.lit,
+      customStickerDataUrl: stickerDataUrl ?? null,
+      stickerScale: 0.42,
+      stickerOffsetX: 0,
+      stickerOffsetY: 0,
+      stickerOpacity: 0.94,
+      stickerTintHex: inkHex,
+      showBase: true,
+      showSticker: true,
+      showCover: false,
+      showText: false,
+      catalogSource: {
+        id: icon.id,
+        attribution: icon.attribution,
+        license: icon.license,
+      },
+    });
+
   const handleSelectCatalogIcon = async (icon: NormalizedVectorIcon) => {
     setPreparingVectorId(icon.id);
     try {
       const options = await buildComposedDesignPayload(icon);
+      const editableDoc = buildCatalogEditableDoc(icon, options.sticker_data_url);
       const res = await generateDesignedIcon(options);
       setActiveVectorId(icon.id);
       if (onSelectIcon) {
-        onSelectIcon(res.icon_path, res.preview_data_url);
+        onSelectIcon(res.icon_path, res.preview_data_url, {
+          designJson: editableDoc,
+          sourceIconId: null,
+        });
       } else {
-        onSavedToLibrary(res.icon_path, res.preview_data_url);
+        onSavedToLibrary(res.icon_path, res.preview_data_url, {
+          designJson: editableDoc,
+          sourceIconId: null,
+        });
       }
     } catch (err: unknown) {
       onShowStatus({
@@ -415,34 +454,17 @@ export function IconLibraryTab({
     setSavingVectorId(icon.id);
     try {
       const options = await buildComposedDesignPayload(icon);
-      const editableDoc = JSON.stringify({
-        version: 1,
-        hue: selectedSwatch.hue,
-        saturation: selectedSwatch.sat,
-        lightness: selectedSwatch.lit,
-        customStickerDataUrl: options.sticker_data_url,
-        stickerScale: 0.42,
-        stickerOffsetX: 0,
-        stickerOffsetY: 0,
-        stickerOpacity: 0.94,
-        stickerTintHex: inkHex,
-        showBase: true,
-        showSticker: true,
-        showCover: false,
-        showText: false,
-        catalogSource: {
-          id: icon.id,
-          attribution: icon.attribution,
-          license: icon.license,
-        },
-      });
+      const editableDoc = buildCatalogEditableDoc(icon, options.sticker_data_url);
       const outcome = await librarySaveDesignedIcon(
         `${icon.name} (${selectedSwatch.name})`,
         options,
         targetCollectionId || null,
         editableDoc
       );
-      onSavedToLibrary(outcome.icon.file_path, outcome.icon.preview_data_url || "");
+      onSavedToLibrary(outcome.icon.file_path, outcome.icon.preview_data_url || "", {
+        designJson: outcome.icon.design_json || editableDoc,
+        sourceIconId: outcome.icon.id,
+      });
       onShowStatus({
         text: t('Saved "{name}" ({license}) to My Icons.', {
           name: outcome.icon.display_name,

@@ -3,12 +3,24 @@ import { BookmarkPlus, Check, Loader2, RotateCcw } from "lucide-react";
 import { generateColorIcon, librarySaveColorIcon } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
 import { WindowsFolderIcon } from "./IconGrid";
+import { serializeSolidColorDesignDoc } from "../lib/designerPresets";
+import type { StagedDesignMeta } from "../lib/types";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 
 interface ColorWheelProps {
-  onSelectIcon: (iconPath: string, previewUrl: string, hex: string) => void;
+  onSelectIcon: (
+    iconPath: string,
+    previewUrl: string,
+    hex: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   syncedHsl?: { hue: number; saturation: number; lightness: number } | null;
-  onSavedToLibrary?: (iconPath: string, previewUrl: string, hex: string) => void;
+  onSavedToLibrary?: (
+    iconPath: string,
+    previewUrl: string,
+    hex: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onShowStatus?: (msg: StatusMessage) => void;
 }
 
@@ -69,7 +81,10 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
         saturation / 100,
         lightness / 100
       );
-      onSelectIcon(result.icon_path, result.preview_data_url, hexColor);
+      onSelectIcon(result.icon_path, result.preview_data_url, hexColor, {
+        designJson: serializeSolidColorDesignDoc(hue, saturation / 100, lightness / 100),
+        sourceIconId: null,
+      });
     } catch (err: unknown) {
       onShowStatus?.({
         text: typeof err === "string" ? err : "Could not generate color icon.",
@@ -94,7 +109,13 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
       onSavedToLibrary?.(
         outcome.icon.file_path,
         outcome.icon.preview_data_url || "",
-        hexColor
+        hexColor,
+        {
+          designJson:
+            outcome.icon.design_json ||
+            serializeSolidColorDesignDoc(hue, saturation / 100, lightness / 100),
+          sourceIconId: outcome.icon.id,
+        }
       );
       onShowStatus?.({
         text: `Saved "${outcome.icon.display_name}" to My Icons.`,

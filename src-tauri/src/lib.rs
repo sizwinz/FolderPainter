@@ -10,8 +10,8 @@ use commands::context_menu::{
     set_context_menu_mode, unpin_missing_menu_icons,
 };
 use commands::folder_icon::{
-    LaunchFolderState, LaunchImportState, get_current_icon, get_folder_current_icon_preview,
-    take_launch_folder, take_launch_import_folder,
+    LaunchFolderState, LaunchImportState, get_current_icon, get_folder_current_design,
+    get_folder_current_icon_preview, take_launch_folder, take_launch_import_folder,
 };
 use commands::icon_convert::{convert_image_to_icon, get_icon_preview_data_url};
 use commands::icon_designer::generate_designed_icon;
@@ -33,6 +33,7 @@ use commands::library::{
     library_save_catalog_item, library_save_color_icon, library_save_designed_icon,
     library_save_gallery_icon, library_save_settings, library_set_favorites,
     library_set_icon_pinned, library_set_provider_preferences, library_update_collection,
+    library_update_designed_icon,
 };
 use commands::packs::{
     PackInstallCancelState, pack_browse_community, pack_cancel_install, pack_detach_icon,
@@ -160,6 +161,7 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
         get_current_icon,
+        get_folder_current_design,
         get_folder_current_icon_preview,
         list_preset_colors,
         generate_color_icon,
@@ -210,6 +212,7 @@ pub fn run() {
         library_move_between_collections,
         library_save_color_icon,
         library_save_designed_icon,
+        library_update_designed_icon,
         library_preview_import,
         library_bulk_import,
         library_cancel_import,

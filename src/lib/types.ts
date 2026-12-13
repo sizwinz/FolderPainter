@@ -24,6 +24,30 @@ export interface FolderIconPreview {
   preview_data_url: string;
 }
 
+export interface FolderDesignInfo extends FolderIconPreview {
+  resolved_icon_path: string | null;
+  ico_sha256: string | null;
+  has_editable_design: boolean;
+  design_json: string | null;
+  source_icon_id: string | null;
+  source_icon_name: string | null;
+  is_library_icon_current: boolean;
+}
+
+export interface StagedDesignMeta {
+  designJson: string;
+  sourceIconId?: string | null;
+}
+
+export interface LoadedDesignerContext {
+  name: string;
+  designJson: string;
+  nonce: number;
+  libraryIconId?: string | null;
+  libraryIconName?: string | null;
+  isFlattenedFallback?: boolean;
+}
+
 export interface UndoEntry {
   id?: string;
   folder_path: string;
@@ -182,7 +206,7 @@ export interface DesignerDocumentState {
   stickerOffsetX?: number;
   stickerOffsetY?: number;
   stickerOpacity?: number;
-  stickerTintHex?: string;
+  stickerTintHex?: string | null;
   badgeText?: string;
   badgeFont?: string;
   badgeBold?: boolean;

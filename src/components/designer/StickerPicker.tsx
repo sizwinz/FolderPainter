@@ -238,7 +238,7 @@ export function StickerPicker({
               <input
                 type="range"
                 min="15"
-                max="85"
+                max="100"
                 value={Math.round(stickerScale * 100)}
                 onChange={(e) => onChangeScale(Number(e.target.value) / 100)}
                 className="w-full accent-blue-600 cursor-pointer h-1.5 bg-zinc-200 dark:bg-zinc-700 rounded-lg"

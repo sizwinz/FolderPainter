@@ -1,5 +1,5 @@
 use crate::commands::color_icons::{
-    PresetColor, ensure_color_icon_file_in_dir, list_preset_colors,
+    PresetColor, color_design_json, ensure_color_icon_file_in_dir, list_preset_colors,
 };
 use crate::commands::context_menu::{register_classic_cli_if_allowed, uninstall_cleanup_cli};
 use crate::commands::icon_convert::{prepare_icon_payload_from_bytes, read_validated_import_bytes};
@@ -8,7 +8,7 @@ use crate::commands::packs::{
     list_installed_packs_with_store, preview_pack_file_with_store, sanitize_slug,
 };
 use crate::commands::undo::{
-    BatchOperationResult, StorageService, execute_tracked_apply_portable_with_store,
+    BatchOperationResult, StorageService, execute_tracked_apply_with_design_and_store,
     execute_tracked_restore_with_store,
 };
 use crate::shell::desktop_ini::{read_icon_spec, resolve_icon_reference};
@@ -809,7 +809,10 @@ fn outcome_from_batch(folder: &str, res: Result<BatchOperationResult, String>) -
     }
 }
 
-fn resolve_preset_ico_for_cli(store: &StorageStore, preset_query: &str) -> Result<String, String> {
+fn resolve_preset_ico_for_cli(
+    store: &StorageStore,
+    preset_query: &str,
+) -> Result<(String, String), String> {
     let resolved = resolve_preset_color(preset_query)?;
     let preset_id = preset_id_from_name(&resolved.name);
     let menu_hint = store
@@ -824,7 +827,8 @@ fn resolve_preset_ico_for_cli(store: &StorageStore, preset_query: &str) -> Resul
         resolved.lightness,
         Some(&menu_hint),
     )?;
-    Ok(icon_path.to_string_lossy().into_owned())
+    let design_json = color_design_json(resolved.hue, resolved.saturation, resolved.lightness);
+    Ok((icon_path.to_string_lossy().into_owned(), design_json))
 }
 
 fn format_batch_output(
@@ -895,6 +899,8 @@ fn run_apply_icon_path(
     recursive: bool,
     portable: bool,
     json: bool,
+    design_json: Option<&str>,
+    source_icon_id: Option<&str>,
     cancel: &AtomicBool,
 ) -> CliExecutionOutput {
     if !Path::new(icon_path).is_file() {
@@ -907,12 +913,14 @@ fn run_apply_icon_path(
     let mut outcomes = Vec::with_capacity(folders.len());
     for folder_str in folders {
         let folder = Path::new(folder_str);
-        let res = execute_tracked_apply_portable_with_store(
+        let res = execute_tracked_apply_with_design_and_store(
             store,
             folder,
             icon_path,
             recursive,
             portable,
+            design_json,
+            source_icon_id,
             cancel,
             |_| Ok(()),
             |_, _, _| {},
@@ -1201,6 +1209,8 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                 *recursive,
                 *portable,
                 *json,
+                icon.design_json.as_deref(),
+                Some(&icon.id),
                 &cancel,
             )
         }
@@ -1223,6 +1233,8 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                 *recursive,
                 *portable,
                 *json,
+                None,
+                None,
                 &cancel,
             )
         }
@@ -1233,7 +1245,7 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
             portable,
             json,
         } => {
-            let icon_path = match resolve_preset_ico_for_cli(store, preset) {
+            let (icon_path, preset_design_json) = match resolve_preset_ico_for_cli(store, preset) {
                 Ok(p) => p,
                 Err(e) => return CliExecutionOutput::error(e, 1, *json),
             };
@@ -1245,6 +1257,8 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                 *recursive,
                 *portable,
                 *json,
+                Some(&preset_design_json),
+                None,
                 &cancel,
             )
         }
@@ -1277,11 +1291,14 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                     false,
                     false,
                     false,
+                    icon.design_json.as_deref(),
+                    Some(&icon.id),
                     &cancel,
                 );
             }
 
-            let icon_path = match resolve_preset_ico_for_cli(store, preset_id) {
+            let (icon_path, preset_design_json) = match resolve_preset_ico_for_cli(store, preset_id)
+            {
                 Ok(p) => p,
                 Err(e) => return CliExecutionOutput::error(e, 1, false),
             };
@@ -1293,6 +1310,8 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                 false,
                 false,
                 false,
+                Some(&preset_design_json),
+                None,
                 &cancel,
             )
         }
@@ -1335,6 +1354,8 @@ pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliEx
                 false,
                 false,
                 false,
+                icon.design_json.as_deref(),
+                Some(&icon.id),
                 &cancel,
             )
         }
@@ -2292,5 +2313,92 @@ mod tests {
             &store,
         );
         assert_eq!(out_alias.exit_code, 0, "stderr: {}", out_alias.stderr);
+    }
+
+    #[test]
+    fn test_cli_apply_icon_and_context_preset_persist_editable_design() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::storage::paths::AppPaths::with_roots(
+            tmp.path().join("data"),
+            tmp.path().join("legacy"),
+        );
+        let store = StorageStore::open(paths).unwrap();
+
+        let target_preset = tmp.path().join("PresetMenuTarget");
+        let target_lib = tmp.path().join("LibraryCliTarget");
+        fs::create_dir_all(&target_preset).unwrap();
+        fs::create_dir_all(&target_lib).unwrap();
+
+        // 1. Applying a color preset via Explorer Context Menu must record an editable color design.
+        let out_preset = execute_cli_with_store(
+            &CliAction::ContextApply {
+                preset_id: "blue".to_string(),
+                folders: vec![target_preset.to_string_lossy().into_owned()],
+            },
+            &store,
+        );
+        assert_eq!(out_preset.exit_code, 0, "stderr: {}", out_preset.stderr);
+
+        let resolved_preset = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &store,
+            target_preset.to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        assert!(
+            resolved_preset.has_editable_design,
+            "Explorer preset apply should persist editable color design metadata"
+        );
+
+        // 2. Applying a designed library icon via --apply-icon / lib:<id> must link source_icon_id too.
+        let opts = crate::commands::icon_designer::DesignOptions {
+            hue: 165.0,
+            saturation: 0.75,
+            lightness: 0.45,
+            ..Default::default()
+        };
+        let (ico_bytes, preview) =
+            crate::commands::icon_designer::render_designed_icon_bytes(&opts).unwrap();
+        let doc_json = r#"{"version":1,"hue":165,"saturation":0.75,"lightness":0.45,"badgeText":"CLI","showBase":true}"#;
+        let saved = store
+            .save_icon_to_library(crate::storage::library::SaveIconInput {
+                display_name: "CLI Custom".into(),
+                ico_bytes,
+                legacy_preserved_path: None,
+                source_type: "designed".into(),
+                provider_id: "local-library".into(),
+                source_sha256: None,
+                original_filename: None,
+                attribution: None,
+                preview_data_url: Some(preview),
+                variant_count: 4,
+                max_dimension: 256,
+                preserved_original_ico: false,
+                source_format: "ico".into(),
+                collection_id: None,
+                skip_if_duplicate: false,
+                design_json: Some(doc_json.to_string()),
+            })
+            .unwrap();
+
+        let out_lib = execute_cli_with_store(
+            &CliAction::ContextApply {
+                preset_id: format!("lib:{}", saved.icon.id),
+                folders: vec![target_lib.to_string_lossy().into_owned()],
+            },
+            &store,
+        );
+        assert_eq!(out_lib.exit_code, 0, "stderr: {}", out_lib.stderr);
+
+        let resolved_lib = crate::commands::folder_icon::resolve_folder_design_with_store(
+            &store,
+            target_lib.to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        assert!(resolved_lib.has_editable_design);
+        assert_eq!(
+            resolved_lib.source_icon_id.as_deref(),
+            Some(saved.icon.id.as_str())
+        );
+        assert!(resolved_lib.is_library_icon_current);
     }
 }

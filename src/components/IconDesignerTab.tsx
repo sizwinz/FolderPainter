@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { Bookmark, Image as ImageIcon, Palette, Smile, Type, X } from "lucide-react";
+import { AlertTriangle, Bookmark, Image as ImageIcon, Palette, Smile, Type, X } from "lucide-react";
 import {
   generateDesignedIcon,
   selectImageDialog,
   getIconPreviewDataUrl,
   librarySaveDesignedIcon,
+  libraryUpdateDesignedIcon,
   listSystemFonts,
 } from "../lib/invoke";
 import { useLanguage } from "../lib/i18n";
@@ -17,7 +18,12 @@ import {
   saveCustomDesignPresets,
   type DesignPresetItem,
 } from "../lib/designerPresets";
-import type { DesignOptions, DesignerDocumentState } from "../lib/types";
+import type {
+  DesignOptions,
+  DesignerDocumentState,
+  LoadedDesignerContext,
+  StagedDesignMeta,
+} from "../lib/types";
 import type { StatusMessage } from "../hooks/useFolderIcon";
 import {
   BUILTIN_VECTOR_STICKERS,
@@ -47,10 +53,18 @@ import whiteFolderPng from "../assets/windows11_folders/white.png";
 import yellowFolderPng from "../assets/windows11_folders/yellow.png";
 
 interface IconDesignerTabProps {
-  onSelectDesignedIcon: (iconPath: string, previewUrl: string) => void;
-  onSavedToLibrary?: (iconPath: string, previewUrl: string) => void;
+  onSelectDesignedIcon: (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
+  onSavedToLibrary?: (
+    iconPath: string,
+    previewUrl: string,
+    designMeta?: StagedDesignMeta | null
+  ) => void;
   onShowStatus?: (msg: StatusMessage) => void;
-  loadedDesign?: { name: string; designJson: string; nonce: number } | null;
+  loadedDesign?: LoadedDesignerContext | null;
   onConsumeLoadedDesign?: () => void;
   dropZoneRef?: React.RefObject<HTMLDivElement | null>;
   isDraggingImage?: boolean;
@@ -144,6 +158,12 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [stagedSuccess, setStagedSuccess] = useState<boolean>(false);
   const [isSavingLibrary, setIsSavingLibrary] = useState(false);
+  const [isUpdatingLibrary, setIsUpdatingLibrary] = useState(false);
+  const [editingLibraryIcon, setEditingLibraryIcon] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [isFlattenedFallback, setIsFlattenedFallback] = useState(false);
 
   const svgCanvasRef = useRef<SVGSVGElement | null>(null);
   const hiddenSvgContainerRef = useRef<HTMLDivElement | null>(null);
@@ -262,7 +282,7 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     setStickerOffsetX(doc.stickerOffsetX ?? 0);
     setStickerOffsetY(doc.stickerOffsetY ?? 0);
     setStickerOpacity(doc.stickerOpacity ?? 1.0);
-    setStickerTintHex(doc.stickerTintHex ?? "#FFFFFF");
+    setStickerTintHex("stickerTintHex" in doc ? (doc.stickerTintHex ?? null) : "#FFFFFF");
     setBadgeText(doc.badgeText ?? "");
     setBadgeFont(doc.badgeFont ?? "");
     setBadgeBold(doc.badgeBold ?? true);
@@ -284,10 +304,23 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     const parsed = parseDesignDocument(loadedDesign.designJson);
     if (parsed) {
       applyDocumentState(parsed);
+      setEditingLibraryIcon(
+        loadedDesign.libraryIconId
+          ? {
+              id: loadedDesign.libraryIconId,
+              name: loadedDesign.libraryIconName || loadedDesign.name,
+            }
+          : null
+      );
+      setIsFlattenedFallback(Boolean(loadedDesign.isFlattenedFallback));
       onShowStatusRef.current?.({
-        text: tRef.current('Loaded editable design "{name}" into Icon Designer.', {
-          name: loadedDesign.name,
-        }),
+        text: loadedDesign.isFlattenedFallback
+          ? tRef.current('Loaded flattened fallback for "{name}" into Icon Designer.', {
+              name: loadedDesign.name,
+            })
+          : tRef.current('Loaded editable design "{name}" into Icon Designer.', {
+              name: loadedDesign.name,
+            }),
         type: "info",
       });
     }
@@ -373,7 +406,7 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     stickerOffsetX,
     stickerOffsetY,
     stickerOpacity,
-    stickerTintHex: stickerTintHex ?? "#FFFFFF",
+    stickerTintHex,
     badgeText,
     badgeFont,
     badgeBold,
@@ -509,8 +542,12 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
 
     try {
       const options = await buildCurrentDesignOptions();
+      const designJson = JSON.stringify(buildCurrentDocumentState());
       const result = await generateDesignedIcon(options);
-      onSelectDesignedIcon(result.icon_path, result.preview_data_url);
+      onSelectDesignedIcon(result.icon_path, result.preview_data_url, {
+        designJson,
+        sourceIconId: null,
+      });
       setStagedSuccess(true);
       setTimeout(() => setStagedSuccess(false), 2000);
     } catch (err) {
@@ -522,26 +559,37 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     } finally {
       setIsGenerating(false);
     }
-  }, [buildCurrentDesignOptions, onSelectDesignedIcon, onShowStatus]);
+  }, [buildCurrentDesignOptions, buildCurrentDocumentState, onSelectDesignedIcon, onShowStatus]);
+
+  const deriveDesignDisplayName = useCallback(() => {
+    if (badgeText.trim()) return `Folder "${badgeText.trim().slice(0, 18)}"`;
+    if (selectedEmoji) return `Custom ${selectedEmoji} Folder`;
+    if (customCoverPath || coverDataUrl) return "Covered Studio Folder";
+    if (selectedVectorId) return `Studio ${selectedVectorId} Folder`;
+    return "Custom Studio Folder";
+  }, [badgeText, selectedEmoji, customCoverPath, coverDataUrl, selectedVectorId]);
 
   const handleSaveDesignToLibrary = useCallback(async () => {
     setIsSavingLibrary(true);
     try {
       const options = await buildCurrentDesignOptions();
       const designJson = JSON.stringify(buildCurrentDocumentState());
-      const label = badgeText.trim()
-        ? `Folder "${badgeText.trim().slice(0, 18)}"`
-        : selectedEmoji
-        ? `Custom ${selectedEmoji} Folder`
-        : customCoverPath || coverDataUrl
-        ? "Covered Studio Folder"
-        : selectedVectorId
-        ? `Studio ${selectedVectorId} Folder`
-        : "Custom Studio Folder";
+      const baseLabel = deriveDesignDisplayName();
+      const label = editingLibraryIcon
+        ? `${editingLibraryIcon.name} (Copy)`
+        : baseLabel;
       const outcome = await librarySaveDesignedIcon(label, options, null, designJson);
+      setEditingLibraryIcon({
+        id: outcome.icon.id,
+        name: outcome.icon.display_name,
+      });
       onSavedToLibrary?.(
         outcome.icon.file_path,
-        outcome.icon.preview_data_url || ""
+        outcome.icon.preview_data_url || "",
+        {
+          designJson: outcome.icon.design_json || designJson,
+          sourceIconId: outcome.icon.id,
+        }
       );
       onShowStatus?.({
         text: t('Saved "{name}" to My Icons (editable design preserved).', {
@@ -560,11 +608,58 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
   }, [
     buildCurrentDesignOptions,
     buildCurrentDocumentState,
-    badgeText,
-    selectedEmoji,
-    customCoverPath,
-    coverDataUrl,
-    selectedVectorId,
+    deriveDesignDisplayName,
+    editingLibraryIcon,
+    onSavedToLibrary,
+    onShowStatus,
+    t,
+  ]);
+
+  const handleUpdateSavedDesign = useCallback(async () => {
+    if (!editingLibraryIcon) return;
+    setIsUpdatingLibrary(true);
+    try {
+      const options = await buildCurrentDesignOptions();
+      const designJson = JSON.stringify(buildCurrentDocumentState());
+      const outcome = await libraryUpdateDesignedIcon(
+        editingLibraryIcon.id,
+        editingLibraryIcon.name,
+        options,
+        designJson
+      );
+      setEditingLibraryIcon({
+        id: outcome.icon.id,
+        name: outcome.icon.display_name,
+      });
+      onSavedToLibrary?.(
+        outcome.icon.file_path,
+        outcome.icon.preview_data_url || "",
+        {
+          designJson: outcome.icon.design_json || designJson,
+          sourceIconId: outcome.icon.id,
+        }
+      );
+      onShowStatus?.({
+        text: t(
+          'Updated saved icon "{name}". Existing folders keep their current look until reapplied.',
+          {
+            name: outcome.icon.display_name,
+          }
+        ),
+        type: "success",
+      });
+    } catch (err: unknown) {
+      onShowStatus?.({
+        text: typeof err === "string" ? err : t("Failed updating saved design."),
+        type: "error",
+      });
+    } finally {
+      setIsUpdatingLibrary(false);
+    }
+  }, [
+    editingLibraryIcon,
+    buildCurrentDesignOptions,
+    buildCurrentDocumentState,
     onSavedToLibrary,
     onShowStatus,
     t,
@@ -811,7 +906,7 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
         setCoverFitMode("custom");
         setCoverScale((s) => Number(Math.max(0.25, Math.min(2.5, s + sign * 0.05)).toFixed(2)));
       } else if (activeLayer === "sticker") {
-        setStickerScale((s) => Number(Math.max(0.15, Math.min(0.9, s + sign * 0.03)).toFixed(2)));
+        setStickerScale((s) => Number(Math.max(0.15, Math.min(1.0, s + sign * 0.03)).toFixed(2)));
       } else {
         setBadgeScale((s) => Math.max(12, Math.min(84, s + sign * 2)));
       }
@@ -1043,6 +1138,31 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
       </div>
 
       {/* Main Studio Body: Canvas on Left, Controls on Right */}
+      {isFlattenedFallback && (
+        <div
+          role="status"
+          className="px-3 py-2 rounded-xl border border-amber-300/80 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              {t(
+                "Flattened-image fallback: original layer metadata was not saved with this icon. You can still resize, add overlays, or save it as a new design."
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsFlattenedFallback(false)}
+            title={t("Dismiss notice")}
+            aria-label={t("Dismiss notice")}
+            className="p-0.5 rounded hover:bg-amber-200/50 dark:hover:bg-amber-800/40 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       <div
         ref={dropZoneRef}
         className="flex-1 flex flex-col @xl:flex-row gap-3.5 overflow-y-auto @xl:overflow-hidden min-h-0"
@@ -1080,6 +1200,8 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
           badgeOffsetY={badgeOffsetY}
           isGenerating={isGenerating}
           isSavingLibrary={isSavingLibrary}
+          isUpdatingLibrary={isUpdatingLibrary}
+          isEditingSavedDesign={Boolean(editingLibraryIcon)}
           stagedSuccess={stagedSuccess}
           onSelectSubTab={setActiveSubTab}
           onToggleShowBase={() => setShowBase((v) => !v)}
@@ -1099,6 +1221,7 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
           onClearSticker={handleClearSticker}
           onGenerateAndStage={handleGenerateAndStage}
           onSaveDesignToLibrary={handleSaveDesignToLibrary}
+          onUpdateSavedDesign={handleUpdateSavedDesign}
         />
 
         {/* Right Column: Dynamic Tool Panel Based on Active SubTab */}

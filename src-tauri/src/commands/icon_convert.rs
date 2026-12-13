@@ -339,11 +339,10 @@ pub fn decode_image_path_sniffed(image_path: &Path, max_bytes: u64) -> Result<Rg
     decode_image_bytes_sniffed(&raw_bytes)
 }
 
-pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String> {
-    let rgba = decode_image_path_sniffed(Path::new(icon_path), MAX_PREVIEW_FILE_BYTES)?;
+pub fn encode_rgba_preview_data_url(rgba: &RgbaImage) -> Result<String, String> {
     let (w, h) = rgba.dimensions();
     if w <= MAX_PREVIEW_DIMENSION && h <= MAX_PREVIEW_DIMENSION {
-        return encode_png_data_url(&rgba);
+        return encode_png_data_url(rgba);
     }
     let (scaled_w, scaled_h) = if w >= h {
         let nh = ((h as f64 / w as f64) * MAX_PREVIEW_DIMENSION as f64).round() as u32;
@@ -352,8 +351,13 @@ pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String>
         let nw = ((w as f64 / h as f64) * MAX_PREVIEW_DIMENSION as f64).round() as u32;
         (nw.max(1), MAX_PREVIEW_DIMENSION)
     };
-    let scaled = image::imageops::resize(&rgba, scaled_w, scaled_h, FilterType::Triangle);
+    let scaled = image::imageops::resize(rgba, scaled_w, scaled_h, FilterType::Triangle);
     encode_png_data_url(&scaled)
+}
+
+pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String> {
+    let rgba = decode_image_path_sniffed(Path::new(icon_path), MAX_PREVIEW_FILE_BYTES)?;
+    encode_rgba_preview_data_url(&rgba)
 }
 
 #[tauri::command(async)]

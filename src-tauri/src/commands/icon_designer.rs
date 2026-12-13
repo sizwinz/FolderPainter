@@ -98,15 +98,6 @@ fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
-fn simple_hash(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 fn is_in_front_flap(px: f32, py: f32) -> bool {
     let front_left = 16.0;
     let front_right = 240.0;
@@ -344,7 +335,7 @@ pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, S
         if let Some(sticker_rgba) = sticker_img_opt {
             let (sw, sh) = (sticker_rgba.width(), sticker_rgba.height());
             if sw > 0 && sh > 0 {
-                let scale = options.sticker_scale.clamp(0.15, 0.95);
+                let scale = options.sticker_scale.clamp(0.15, 1.0);
                 let max_box = (256.0 * scale).round() as u32;
 
                 let (target_w, target_h) = if sw >= sh {
@@ -432,14 +423,10 @@ pub fn generate_designed_icon_to_dir(
     fs::create_dir_all(base_dir)
         .map_err(|e| format!("Failed to create designed icons directory: {e}"))?;
 
-    let opt_json = serde_json::to_string(&options).unwrap_or_default();
-    let hash = simple_hash(&opt_json);
-    let output_path = base_dir.join(format!("design_v2_{:x}.ico", hash));
+    let sha = crate::storage::library::sha256_hex(&ico_bytes);
+    let output_path = base_dir.join(format!("design_v3_{}.ico", &sha[..24]));
 
-    if !output_path.exists() {
-        fs::write(&output_path, ico_bytes)
-            .map_err(|e| format!("Failed to write designed ICO file: {}", e))?;
-    }
+    crate::storage::library::atomic_write_durable_ico(&output_path, &ico_bytes)?;
 
     Ok(DesignedIconResult {
         icon_path: output_path.to_string_lossy().to_string(),
@@ -668,5 +655,48 @@ mod tests {
             .to_rgba8();
         let flap_px2 = decoded2.get_pixel(128, 120);
         assert_eq!(flap_px2[1], 210);
+    }
+
+    #[test]
+    fn test_generate_designed_icon_uses_content_addressed_sha256_and_full_sticker_scale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cover_v1 = tmp.path().join("asset.png");
+        image::RgbaImage::from_pixel(64, 64, Rgba([240, 20, 40, 255]))
+            .save(&cover_v1)
+            .unwrap();
+
+        let opts = DesignOptions {
+            show_base: false,
+            show_cover: false,
+            show_sticker: true,
+            show_text: false,
+            sticker_path: Some(cover_v1.to_string_lossy().to_string()),
+            sticker_scale: 1.0,
+            sticker_offset_x: 0.0,
+            sticker_offset_y: -26.0,
+            ..Default::default()
+        };
+        let res1 = generate_designed_icon_to_dir(opts.clone(), tmp.path()).unwrap();
+        let file_name1 = Path::new(&res1.icon_path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(file_name1.starts_with("design_v3_"));
+
+        let b64 = res1.preview_data_url.split(',').nth(1).unwrap();
+        let decoded = image::load_from_memory(&base64_decode(b64).unwrap())
+            .unwrap()
+            .to_rgba8();
+        // Corner pixels inside 256x256 should be filled when sticker_scale == 1.0 (not clamped to 0.95).
+        assert_eq!(decoded.get_pixel(2, 2)[3], 255);
+
+        // Overwrite the source file with a different color while keeping identical options JSON:
+        // content-addressed naming must yield a distinct file path so old renders aren't reused stale.
+        image::RgbaImage::from_pixel(64, 64, Rgba([20, 220, 40, 255]))
+            .save(&cover_v1)
+            .unwrap();
+        let res2 = generate_designed_icon_to_dir(opts, tmp.path()).unwrap();
+        assert_ne!(res1.icon_path, res2.icon_path);
     }
 }
