@@ -457,6 +457,8 @@ export const zh: Record<string, string> = {
   "Refresh Shell": "刷新外壳扩展",
   "Save Menu": "保存菜单",
   "Loaded editable design \"{name}\" into Icon Designer.": "已将可编辑设计「{name}」加载到图标创作。",
+  "Failed to load cover image.": "加载封面图片失败。",
+  "Failed to load custom sticker image.": "加载自定义贴纸图片失败。",
   "Saved \"{name}\" to My Icons (editable design preserved).": "已将「{name}」保存到我的图标（已保留可编辑工程）。",
   "Failed saving design to My Icons.": "保存设计到我的图标失败。",
   "Fit Mode: {mode} (Click to toggle)": "适应模式: {mode}（点击切换）",

@@ -51,6 +51,11 @@ interface IconDesignerTabProps {
   onSavedToLibrary?: (iconPath: string, previewUrl: string) => void;
   onShowStatus?: (msg: StatusMessage) => void;
   loadedDesign?: { name: string; designJson: string; nonce: number } | null;
+  onConsumeLoadedDesign?: () => void;
+  dropZoneRef?: React.RefObject<HTMLDivElement | null>;
+  isDraggingImage?: boolean;
+  droppedImagePath?: { path: string; nonce: number } | null;
+  onConsumeDroppedImage?: () => void;
 }
 
 export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
@@ -58,6 +63,11 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
   onSavedToLibrary,
   onShowStatus,
   loadedDesign,
+  onConsumeLoadedDesign,
+  dropZoneRef,
+  isDraggingImage = false,
+  droppedImagePath,
+  onConsumeDroppedImage,
 }) => {
   const { t } = useLanguage();
   const [activeSubTab, setActiveSubTab] = useState<DesignerSubTab>("color");
@@ -137,6 +147,18 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
 
   const svgCanvasRef = useRef<SVGSVGElement | null>(null);
   const hiddenSvgContainerRef = useRef<HTMLDivElement | null>(null);
+  const appliedDesignNonceRef = useRef<number | null>(null);
+  const handledDropNonceRef = useRef<number | null>(null);
+  const activeSubTabRef = useRef<DesignerSubTab>(activeSubTab);
+  const onShowStatusRef = useRef(onShowStatus);
+  const onConsumeLoadedDesignRef = useRef(onConsumeLoadedDesign);
+  const onConsumeDroppedImageRef = useRef(onConsumeDroppedImage);
+  const tRef = useRef(t);
+  activeSubTabRef.current = activeSubTab;
+  onShowStatusRef.current = onShowStatus;
+  onConsumeLoadedDesignRef.current = onConsumeLoadedDesign;
+  onConsumeDroppedImageRef.current = onConsumeDroppedImage;
+  tRef.current = t;
 
   // Authentic Windows 11 Folder Base Image & Custom HSL Tint Filter
   const { folderBaseImage, folderBaseFilter } = useMemo(() => {
@@ -214,6 +236,18 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     setFolderLit(doc.lightness);
     setCustomCoverPath(doc.customCoverPath ?? null);
     setCoverDataUrl(doc.coverDataUrl ?? null);
+    if (doc.coverDataUrl) {
+      const img = new Image();
+      img.onload = () => {
+        setCoverNaturalSize({
+          width: img.naturalWidth || 216,
+          height: img.naturalHeight || 140,
+        });
+      };
+      img.src = doc.coverDataUrl;
+    } else {
+      setCoverNaturalSize({ width: 216, height: 140 });
+    }
     setCoverFitMode(doc.coverFitMode ?? "cover");
     setCoverScale(doc.coverScale ?? 1.0);
     setCoverOffsetX(doc.coverOffsetX ?? 0);
@@ -245,17 +279,20 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
 
   useEffect(() => {
     if (!loadedDesign?.designJson) return;
+    if (appliedDesignNonceRef.current === loadedDesign.nonce) return;
+    appliedDesignNonceRef.current = loadedDesign.nonce;
     const parsed = parseDesignDocument(loadedDesign.designJson);
     if (parsed) {
       applyDocumentState(parsed);
-      onShowStatus?.({
-        text: t('Loaded editable design "{name}" into Icon Designer.', {
+      onShowStatusRef.current?.({
+        text: tRef.current('Loaded editable design "{name}" into Icon Designer.', {
           name: loadedDesign.name,
         }),
         type: "info",
       });
     }
-  }, [loadedDesign?.nonce, loadedDesign?.designJson, loadedDesign?.name, applyDocumentState, onShowStatus, t]);
+    onConsumeLoadedDesignRef.current?.();
+  }, [loadedDesign, applyDocumentState]);
 
   const stickerGeometry = useMemo(() => {
     const size = 256 * stickerScale;
@@ -537,43 +574,84 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
     setResolvedStickerUrl(null);
   }, [selectedStickerUrl]);
 
-  const handleUploadCover = async () => {
-    const selected = await selectImageDialog();
-    if (selected) {
-      try {
-        const dataUrl = await getIconPreviewDataUrl(selected);
-        setCustomCoverPath(selected);
-        setCoverDataUrl(dataUrl);
-        setActiveSubTab("cover");
+  const reportImageError = useCallback((target: "cover" | "sticker", err: unknown) => {
+    const fallbackMsg =
+      target === "cover"
+        ? tRef.current("Failed to load cover image.")
+        : tRef.current("Failed to load custom sticker image.");
+    const errMsg =
+      typeof err === "string" && err.trim()
+        ? err
+        : err instanceof Error && err.message
+          ? err.message
+          : fallbackMsg;
+    onShowStatusRef.current?.({ text: errMsg, type: "error" });
+  }, []);
 
-        const img = new Image();
-        img.onload = () => {
-          setCoverNaturalSize({
-            width: img.naturalWidth || 216,
-            height: img.naturalHeight || 140,
-          });
-        };
-        img.src = dataUrl;
-      } catch (e) {
-        console.error("Failed to load cover preview:", e);
+  const attachImageFromPath = useCallback(
+    async (target: "cover" | "sticker", selectedPath: string) => {
+      try {
+        const dataUrl = await getIconPreviewDataUrl(selectedPath);
+        if (target === "cover") {
+          setCustomCoverPath(selectedPath);
+          setCoverDataUrl(dataUrl);
+          setShowCover(true);
+          setActiveSubTab("cover");
+
+          const img = new Image();
+          img.onload = () => {
+            setCoverNaturalSize({
+              width: img.naturalWidth || 216,
+              height: img.naturalHeight || 140,
+            });
+          };
+          img.src = dataUrl;
+        } else {
+          setCustomStickerPath(selectedPath);
+          setCustomStickerDataUrl(dataUrl);
+          setSelectedEmoji(null);
+          setSelectedVectorId(null);
+          setShowSticker(true);
+          setActiveSubTab("sticker");
+        }
+      } catch (e: unknown) {
+        console.error(`Failed to load ${target} preview:`, e);
+        reportImageError(target, e);
       }
-    }
+    },
+    [reportImageError]
+  );
+
+  const pickImageAndAttach = useCallback(
+    async (target: "cover" | "sticker") => {
+      try {
+        const selected = await selectImageDialog();
+        if (selected) {
+          await attachImageFromPath(target, selected);
+        }
+      } catch (e: unknown) {
+        console.error(`Failed to select ${target} image:`, e);
+        reportImageError(target, e);
+      }
+    },
+    [attachImageFromPath, reportImageError]
+  );
+
+  useEffect(() => {
+    if (!droppedImagePath?.path) return;
+    if (handledDropNonceRef.current === droppedImagePath.nonce) return;
+    handledDropNonceRef.current = droppedImagePath.nonce;
+    const target = activeSubTabRef.current === "sticker" ? "sticker" : "cover";
+    void attachImageFromPath(target, droppedImagePath.path);
+    onConsumeDroppedImageRef.current?.();
+  }, [droppedImagePath, attachImageFromPath]);
+
+  const handleUploadCover = () => {
+    void pickImageAndAttach("cover");
   };
 
-  const handleUploadCustomSticker = async () => {
-    const selected = await selectImageDialog();
-    if (selected) {
-      try {
-        const dataUrl = await getIconPreviewDataUrl(selected);
-        setCustomStickerPath(selected);
-        setCustomStickerDataUrl(dataUrl);
-        setSelectedEmoji(null);
-        setSelectedVectorId(null);
-        setActiveSubTab("sticker");
-      } catch (e) {
-        console.error("Failed to load sticker preview:", e);
-      }
-    }
+  const handleUploadCustomSticker = () => {
+    void pickImageAndAttach("sticker");
   };
 
   const handleClearCover = () => {
@@ -965,7 +1043,10 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
       </div>
 
       {/* Main Studio Body: Canvas on Left, Controls on Right */}
-      <div className="flex-1 flex flex-col @xl:flex-row gap-3.5 overflow-y-auto @xl:overflow-hidden min-h-0">
+      <div
+        ref={dropZoneRef}
+        className="flex-1 flex flex-col @xl:flex-row gap-3.5 overflow-y-auto @xl:overflow-hidden min-h-0"
+      >
         <DesignerCanvas
           svgCanvasRef={svgCanvasRef}
           activeSubTab={activeSubTab}
@@ -1042,6 +1123,7 @@ export const IconDesignerTab: React.FC<IconDesignerTabProps> = ({
           {activeSubTab === "cover" && (
             <CoverLayerControls
               hasCover={hasCover}
+              isDraggingImage={isDraggingImage}
               coverFitMode={coverFitMode}
               coverScale={coverScale}
               coverOffsetX={coverOffsetX}

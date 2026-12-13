@@ -173,8 +173,13 @@ fn load_layer_image(
 ) -> Result<Option<RgbaImage>, String> {
     if let Some(path_str) = path_opt {
         let path = Path::new(path_str);
-        if path.exists() {
-            return Ok(image::open(path).map(|i| i.to_rgba8()).ok());
+        if path.exists()
+            && let Ok(img) = crate::commands::icon_convert::decode_image_path_sniffed(
+                path,
+                crate::commands::icon_convert::MAX_PREVIEW_FILE_BYTES,
+            )
+        {
+            return Ok(Some(img));
         }
     }
     if let Some(data_url) = data_url_opt {
@@ -191,8 +196,10 @@ fn load_layer_image(
         } else {
             data_url
         };
-        if let Some(bytes) = base64_decode(b64) {
-            return Ok(image::load_from_memory(&bytes).map(|i| i.to_rgba8()).ok());
+        if let Some(bytes) = base64_decode(b64)
+            && let Ok(img) = crate::commands::icon_convert::decode_image_bytes_sniffed(&bytes)
+        {
+            return Ok(Some(img));
         }
     }
     Ok(None)
@@ -607,5 +614,59 @@ mod tests {
         // Text overlay badge pixels at (128, 130) must be green from text overlay
         let text_px = decoded.get_pixel(128, 130);
         assert_eq!(text_px, &Rgba([20, 220, 90, 255]));
+    }
+
+    #[test]
+    fn test_render_designed_icon_sniffs_mismatched_cover_extension_and_falls_back_to_data_url() {
+        use image::ImageEncoder;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut png_bytes = Vec::new();
+        let green_img = RgbaImage::from_pixel(64, 64, Rgba([20, 210, 80, 255]));
+        image::codecs::png::PngEncoder::new(&mut png_bytes)
+            .write_image(green_img.as_raw(), 64, 64, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let mismatched_cover = tmp.path().join("cover_mismatch.jpg");
+        fs::write(&mismatched_cover, &png_bytes).unwrap();
+
+        let options = DesignOptions {
+            hue: 210.0,
+            saturation: 0.85,
+            lightness: 0.55,
+            custom_cover_path: Some(mismatched_cover.to_str().unwrap().to_string()),
+            custom_cover_data_url: None,
+            show_cover: true,
+            ..Default::default()
+        };
+        let (_ico, preview_url) = render_designed_icon_bytes(&options).unwrap();
+        let b64 = preview_url.split(',').nth(1).unwrap();
+        let decoded = image::load_from_memory(&base64_decode(b64).unwrap())
+            .unwrap()
+            .to_rgba8();
+        let flap_px = decoded.get_pixel(128, 120);
+        assert_eq!(flap_px[0], 20);
+        assert_eq!(flap_px[1], 210);
+        assert_eq!(flap_px[2], 80);
+
+        // Corrupt path should fall back to custom_cover_data_url
+        let corrupt_cover = tmp.path().join("corrupt.jpg");
+        fs::write(&corrupt_cover, b"not an image").unwrap();
+        let fallback_options = DesignOptions {
+            hue: 210.0,
+            saturation: 0.85,
+            lightness: 0.55,
+            custom_cover_path: Some(corrupt_cover.to_str().unwrap().to_string()),
+            custom_cover_data_url: Some(encode_png_data_url(&green_img).unwrap()),
+            show_cover: true,
+            ..Default::default()
+        };
+        let (_ico2, preview_url2) = render_designed_icon_bytes(&fallback_options).unwrap();
+        let b64_2 = preview_url2.split(',').nth(1).unwrap();
+        let decoded2 = image::load_from_memory(&base64_decode(b64_2).unwrap())
+            .unwrap()
+            .to_rgba8();
+        let flap_px2 = decoded2.get_pixel(128, 120);
+        assert_eq!(flap_px2[1], 210);
     }
 }

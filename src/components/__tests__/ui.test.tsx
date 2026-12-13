@@ -421,6 +421,101 @@ describe("IconDesignerTab accessibility and sticker filtering", () => {
     await user.click(clearButtons[clearButtons.length - 1]);
     expect(screen.getByText("Smileys & Emotion")).toBeInTheDocument();
   });
+
+  it("preserves an attached cover photo across parent re-renders when loadedDesign has an unstable onShowStatus", async () => {
+    const user = userEvent.setup();
+    invokeMocks.selectImageDialog.mockResolvedValue("C:\\Images\\cover.jpg");
+    invokeMocks.getIconPreviewDataUrl.mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+
+    const loadedDesign = {
+      name: "Custom Folder",
+      designJson: JSON.stringify({
+        version: 1,
+        hue: 44,
+        saturation: 0.98,
+        lightness: 0.725,
+        selectedEmoji: "⚗️",
+      }),
+      nonce: 1,
+    };
+
+    function DesignerParentHarness() {
+      const [, setStatus] = useState<{ text: string; type: string } | null>(null);
+      const [parentTick, setParentTick] = useState(0);
+      return (
+        <LanguageProvider>
+          <button type="button" onClick={() => setParentTick((n) => n + 1)}>
+            Re-render Parent {parentTick}
+          </button>
+          <IconDesignerTab
+            loadedDesign={loadedDesign}
+            onSelectDesignedIcon={vi.fn()}
+            onShowStatus={(msg) => setStatus(msg)}
+          />
+        </LanguageProvider>
+      );
+    }
+
+    render(<DesignerParentHarness />);
+
+    const tablist = screen.getByRole("tablist", { name: "Designer tools" });
+    await user.click(within(tablist).getByRole("tab", { name: /Cover Photo/i }));
+    await user.click(screen.getByRole("button", { name: /Choose a Picture/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Change Picture/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Re-render Parent/i }));
+    expect(screen.getByRole("button", { name: /Change Picture/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Cover" })).toBeInTheDocument();
+  });
+
+  it("shows an error status via onShowStatus when attaching a cover image fails", async () => {
+    const user = userEvent.setup();
+    const onShowStatus = vi.fn();
+    invokeMocks.selectImageDialog.mockResolvedValue("C:\\Images\\broken.jpg");
+    invokeMocks.getIconPreviewDataUrl.mockRejectedValue("Failed to read icon file: invalid header");
+
+    render(
+      <LanguageProvider>
+        <IconDesignerTab onSelectDesignedIcon={vi.fn()} onShowStatus={onShowStatus} />
+      </LanguageProvider>
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Designer tools" });
+    await user.click(within(tablist).getByRole("tab", { name: /Cover Photo/i }));
+    await user.click(screen.getByRole("button", { name: /Choose a Picture/i }));
+
+    await waitFor(() => {
+      expect(onShowStatus).toHaveBeenCalledWith({
+        text: "Failed to read icon file: invalid header",
+        type: "error",
+      });
+    });
+  });
+
+  it("attaches a dropped image as Cover Photo when droppedImagePath is provided", async () => {
+    const onConsumeDroppedImage = vi.fn();
+    invokeMocks.getIconPreviewDataUrl.mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+
+    render(
+      <LanguageProvider>
+        <IconDesignerTab
+          onSelectDesignedIcon={vi.fn()}
+          onShowStatus={vi.fn()}
+          droppedImagePath={{ path: "C:\\Images\\dropped.jpg", nonce: 1 }}
+          onConsumeDroppedImage={onConsumeDroppedImage}
+        />
+      </LanguageProvider>
+    );
+
+    await waitFor(() => {
+      expect(invokeMocks.getIconPreviewDataUrl).toHaveBeenCalledWith("C:\\Images\\dropped.jpg");
+      expect(screen.getByRole("button", { name: /Change Picture/i })).toBeInTheDocument();
+      expect(onConsumeDroppedImage).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe("MyLibraryTab keyboard grid, missing files, and destructive confirmation bypass", () => {

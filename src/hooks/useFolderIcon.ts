@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useLanguage } from "../lib/i18n";
 import {
@@ -612,6 +612,18 @@ export function useFolderIcon() {
     }
   };
 
+  const bumpLibraryRefresh = useCallback(() => {
+    setLibraryRefreshToken((prev) => prev + 1);
+  }, []);
+
+  const showStatus = useCallback((msg: StatusMessage) => {
+    setStatusMessage(msg);
+  }, []);
+
+  const clearStatus = useCallback(() => {
+    setStatusMessage(null);
+  }, []);
+
   return {
     selectedFolder,
     currentFolderIcon,
@@ -625,7 +637,7 @@ export function useFolderIcon() {
     portableMode,
     setPortableMode,
     libraryRefreshToken,
-    bumpLibraryRefresh: () => setLibraryRefreshToken((t) => t + 1),
+    bumpLibraryRefresh,
     isApplying,
     isPreparingIcon,
     progressInfo,
@@ -645,8 +657,8 @@ export function useFolderIcon() {
     undoSpecificEntry,
     resolveConflictPrompt,
     recoverInterrupted,
-    showStatus: (msg: StatusMessage) => setStatusMessage(msg),
-    clearStatus: () => setStatusMessage(null),
+    showStatus,
+    clearStatus,
     refreshUndoState,
   };
 }

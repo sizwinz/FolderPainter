@@ -3,6 +3,7 @@ import { useLanguage } from "../../lib/i18n";
 
 interface CoverLayerControlsProps {
   hasCover: boolean;
+  isDraggingImage?: boolean;
   coverFitMode: "cover" | "contain" | "custom";
   coverScale: number;
   coverOffsetX: number;
@@ -18,6 +19,7 @@ interface CoverLayerControlsProps {
 
 export function CoverLayerControls({
   hasCover,
+  isDraggingImage = false,
   coverFitMode,
   coverScale,
   coverOffsetX,
@@ -60,7 +62,11 @@ export function CoverLayerControls({
         <button
           type="button"
           onClick={onUploadCover}
-          className="w-full py-4 border-2 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-blue-500 dark:hover:border-blue-400 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 flex flex-col items-center justify-center gap-2 transition-colors cursor-pointer group"
+          className={`w-full py-4 border-2 border-dashed rounded-xl flex flex-col items-center justify-center gap-2 transition-colors cursor-pointer group ${
+            isDraggingImage
+              ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 ring-2 ring-blue-500/20"
+              : "border-zinc-300 dark:border-zinc-700 hover:border-blue-500 dark:hover:border-blue-400 bg-zinc-50 dark:bg-zinc-800/40"
+          }`}
         >
           <div className="p-2.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 group-hover:scale-105 transition-transform">
             <Upload className="w-5 h-5" />

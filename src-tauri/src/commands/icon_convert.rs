@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const MAX_IMPORT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_PREVIEW_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_IMPORT_DIMENSION: u32 = 8192;
+const MAX_PREVIEW_DIMENSION: u32 = 512;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvertedIconResult {
@@ -107,7 +109,10 @@ fn supported_raster_format_label(fmt: ImageFormat) -> Option<&'static str> {
     }
 }
 
-pub fn read_validated_import_bytes(image_path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_validated_bytes_with_limit(
+    image_path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
     if !image_path.exists() || !image_path.is_file() {
         return Err(format!(
             "Icon or image file does not exist: {}",
@@ -120,15 +125,19 @@ pub fn read_validated_import_bytes(image_path: &Path) -> Result<Vec<u8>, String>
     if meta.len() == 0 {
         return Err("Selected file is empty".to_string());
     }
-    if meta.len() > MAX_IMPORT_FILE_BYTES {
+    if meta.len() > max_bytes {
         return Err(format!(
             "File size ({:.1} MiB) exceeds maximum allowed {} MiB",
             meta.len() as f64 / (1024.0 * 1024.0),
-            MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+            max_bytes / (1024 * 1024)
         ));
     }
 
     fs::read(image_path).map_err(|e| format!("Failed to read file {}: {e}", image_path.display()))
+}
+
+pub fn read_validated_import_bytes(image_path: &Path) -> Result<Vec<u8>, String> {
+    read_validated_bytes_with_limit(image_path, MAX_IMPORT_FILE_BYTES)
 }
 
 fn sniff_and_decode_image(raw_bytes: &[u8]) -> Result<(String, u32, u32, RgbaImage), String> {
@@ -313,18 +322,38 @@ pub async fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconRe
     .map_err(|e| format!("Icon import task failed: {e}"))?
 }
 
+pub fn decode_image_bytes_sniffed(raw_bytes: &[u8]) -> Result<RgbaImage, String> {
+    if raw_bytes.is_empty() {
+        return Err("Selected file is empty".to_string());
+    }
+    if raw_bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        let (_count, _max_dim, rgba) = validate_ico_container(raw_bytes)?;
+        return Ok(rgba);
+    }
+    let (_label, _orig_w, _orig_h, rgba) = sniff_and_decode_image(raw_bytes)?;
+    Ok(rgba)
+}
+
+pub fn decode_image_path_sniffed(image_path: &Path, max_bytes: u64) -> Result<RgbaImage, String> {
+    let raw_bytes = read_validated_bytes_with_limit(image_path, max_bytes)?;
+    decode_image_bytes_sniffed(&raw_bytes)
+}
+
 pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String> {
-    let path = Path::new(icon_path);
-    if !path.exists() {
-        return Err(format!("Icon file does not exist: {}", icon_path));
+    let rgba = decode_image_path_sniffed(Path::new(icon_path), MAX_PREVIEW_FILE_BYTES)?;
+    let (w, h) = rgba.dimensions();
+    if w <= MAX_PREVIEW_DIMENSION && h <= MAX_PREVIEW_DIMENSION {
+        return encode_png_data_url(&rgba);
     }
-    let meta = fs::metadata(path).map_err(|e| format!("Cannot inspect icon file: {e}"))?;
-    if meta.len() > MAX_IMPORT_FILE_BYTES {
-        return Err("Icon file exceeds preview size limit".to_string());
-    }
-    let img = image::open(path).map_err(|e| format!("Failed to read icon file: {}", e))?;
-    let rgba = img.to_rgba8();
-    encode_png_data_url(&rgba)
+    let (scaled_w, scaled_h) = if w >= h {
+        let nh = ((h as f64 / w as f64) * MAX_PREVIEW_DIMENSION as f64).round() as u32;
+        (MAX_PREVIEW_DIMENSION, nh.max(1))
+    } else {
+        let nw = ((w as f64 / h as f64) * MAX_PREVIEW_DIMENSION as f64).round() as u32;
+        (nw.max(1), MAX_PREVIEW_DIMENSION)
+    };
+    let scaled = image::imageops::resize(&rgba, scaled_w, scaled_h, FilterType::Triangle);
+    encode_png_data_url(&scaled)
 }
 
 #[tauri::command(async)]
@@ -446,5 +475,37 @@ mod tests {
         let empty = src_dir.join("empty.ico");
         fs::write(&empty, b"").unwrap();
         assert!(convert_or_import_icon_to_dir(&empty, &dst_dir).is_err());
+    }
+
+    #[test]
+    fn test_preview_data_url_sniffs_mismatched_extension_and_scales_large_images() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // PNG bytes saved with .jpg extension (common for downloaded web images)
+        let mut png_bytes = Vec::new();
+        let small = RgbaImage::from_pixel(48, 32, Rgba([10, 140, 220, 255]));
+        image::codecs::png::PngEncoder::new(&mut png_bytes)
+            .write_image(small.as_raw(), 48, 32, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let mismatched = tmp.path().join("downloaded.jpg");
+        fs::write(&mismatched, &png_bytes).unwrap();
+
+        let preview_url = get_icon_preview_data_url_sync(mismatched.to_str().unwrap())
+            .expect("content-sniffed preview should decode PNG bytes saved as .jpg");
+        assert!(preview_url.starts_with("data:image/png;base64,"));
+
+        // Large 1200x600 image should scale down to max 512px while preserving 2:1 aspect ratio
+        let large = RgbaImage::from_pixel(1200, 600, Rgba([200, 80, 40, 255]));
+        let large_path = tmp.path().join("large_photo.png");
+        large.save(&large_path).unwrap();
+
+        let large_url = get_icon_preview_data_url_sync(large_path.to_str().unwrap())
+            .expect("large image preview should succeed");
+        let b64 = large_url.split(',').nth(1).unwrap();
+        let decoded =
+            image::load_from_memory(&crate::commands::color_icons::base64_decode(b64).unwrap())
+                .unwrap();
+        assert_eq!(decoded.width(), 512);
+        assert_eq!(decoded.height(), 256);
     }
 }

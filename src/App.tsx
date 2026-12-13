@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -92,7 +92,12 @@ export default function App() {
   } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
+  const [isDesignerDragOver, setIsDesignerDragOver] = useState(false);
   const [droppedImportPaths, setDroppedImportPaths] = useState<string[]>([]);
+  const [droppedDesignerImagePath, setDroppedDesignerImagePath] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
   const [droppedPackPath, setDroppedPackPath] = useState<string | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
@@ -101,7 +106,14 @@ export default function App() {
   const [openImporterToken, setOpenImporterToken] = useState(0);
   const sidebarDropRef = useRef<HTMLElement | null>(null);
   const libraryDropRef = useRef<HTMLDivElement | null>(null);
+  const designerDropRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const currentTabRef = useRef<MainTabType>(currentTab);
+  currentTabRef.current = currentTab;
+  const designLoadNonceRef = useRef(0);
+  const designerDropNonceRef = useRef(0);
+  const consumeLoadedDesign = useCallback(() => setEditingDesign(null), []);
+  const consumeDroppedDesignerImage = useCallback(() => setDroppedDesignerImagePath(null), []);
 
   useEffect(() => {
     let active = true;
@@ -333,23 +345,28 @@ export default function App() {
         if (payload.type === "leave") {
           setIsDragOver(false);
           setIsImportDragOver(false);
+          setIsDesignerDragOver(false);
           return;
         }
         const dpr = window.devicePixelRatio || 1;
         const lx = payload.position.x / dpr;
         const ly = payload.position.y / dpr;
         const overLibrary = isInside(libraryDropRef.current, lx, ly);
+        const overDesigner =
+          currentTabRef.current === "designer" && isInside(designerDropRef.current, lx, ly);
         const overFolder = isInside(sidebarDropRef.current, lx, ly);
 
         if (payload.type === "enter" || payload.type === "over") {
           setIsImportDragOver(overLibrary);
-          setIsDragOver(!overLibrary && overFolder);
+          setIsDesignerDragOver(!overFolder && overDesigner);
+          setIsDragOver(!overLibrary && !overDesigner && overFolder);
           return;
         }
 
         if (payload.type === "drop") {
           setIsDragOver(false);
           setIsImportDragOver(false);
+          setIsDesignerDragOver(false);
           const droppedPaths = payload.paths ?? [];
           if (droppedPaths.length === 0) return;
 
@@ -360,8 +377,17 @@ export default function App() {
             return;
           }
 
+          const isSingleSupportedImage =
+            droppedPaths.length === 1 && /\.(ico|png|jpe?g|bmp|webp)$/i.test(droppedPaths[0]);
+
           if (overLibrary) {
             setDroppedImportPaths(droppedPaths);
+          } else if (overDesigner && !overFolder && isSingleSupportedImage) {
+            designerDropNonceRef.current += 1;
+            setDroppedDesignerImagePath({
+              path: droppedPaths[0],
+              nonce: designerDropNonceRef.current,
+            });
           } else if (overFolder) {
             void selectFolder(droppedPaths[0]);
           } else {
@@ -1159,6 +1185,11 @@ export default function App() {
             <Suspense fallback={<TabFallback />}>
               <IconDesignerTab
                 loadedDesign={editingDesign}
+                onConsumeLoadedDesign={consumeLoadedDesign}
+                dropZoneRef={designerDropRef}
+                isDraggingImage={isDesignerDragOver}
+                droppedImagePath={droppedDesignerImagePath}
+                onConsumeDroppedImage={consumeDroppedDesignerImage}
                 onSelectDesignedIcon={(iconPath, previewUrl) => {
                   selectCustomImagePath(iconPath, previewUrl);
                 }}
@@ -1196,10 +1227,11 @@ export default function App() {
                 confirmBeforeDestructive={appSettings?.confirm_before_destructive ?? true}
                 onEditDesignInStudio={(icon: LibraryIconView) => {
                   if (!icon.design_json) return;
+                  designLoadNonceRef.current += 1;
                   setEditingDesign({
                     name: icon.display_name,
                     designJson: icon.design_json,
-                    nonce: Date.now(),
+                    nonce: designLoadNonceRef.current,
                   });
                   setCurrentTab("designer");
                 }}
