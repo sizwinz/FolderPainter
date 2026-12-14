@@ -152,6 +152,12 @@ impl StorageStore {
         let store = Self { paths };
         let mut conn = store.connect()?;
         Self::migrate_schema(&mut conn)?;
+        if let Some(ref ini_path) = store.paths.portable_ini_path
+            && !ini_path.exists()
+        {
+            let defaults = store.get_library_settings()?;
+            crate::storage::portable::ensure_portable_ini_initialized(ini_path, &defaults)?;
+        }
         Ok(store)
     }
 
@@ -541,6 +547,17 @@ impl StorageStore {
         })
         .optional()
         .map_err(|e| format!("Failed to read metadata key '{key}': {e}"))
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| format!("Failed to write metadata key '{key}': {e}"))?;
+        Ok(())
     }
 
     pub fn migrate_legacy_history(&self) -> Result<MigrationReport, String> {

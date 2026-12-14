@@ -1,12 +1,15 @@
-use crate::commands::icon_library::{DownloadPolicy, download_remote_bytes};
+use crate::commands::icon_library::{
+    DownloadPolicy, OfflinePackCancelState, OfflinePackProgressPayload, download_remote_bytes,
+};
 use crate::commands::undo::UndoManagerState;
 use crate::storage::db::StorageStore;
 use crate::storage::library::sha256_hex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 pub const ICONIFY_API_BASE: &str = "https://api.iconify.design";
 
@@ -36,6 +39,20 @@ pub struct OnlineCatalogIcon {
     pub height: u32,
     pub mode: u8,
     pub shapes: Vec<SafeSvgShape>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineIconifySetBundle {
+    pub prefix: String,
+    pub name: String,
+    pub license: String,
+    pub author: String,
+    pub downloaded_at: i64,
+    pub icon_count: usize,
+    pub categories: Vec<String>,
+    pub items: Vec<OnlineCatalogIcon>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -657,6 +674,7 @@ pub fn search_online_icons_with_store(
             height: h,
             mode,
             shapes,
+            category: None,
         });
     }
 
@@ -675,6 +693,257 @@ pub fn search_online_icons_with_store(
     }
 
     Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+struct IconifyCollectionApiResponse {
+    #[serde(default)]
+    categories: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    uncategorized: Vec<String>,
+}
+
+pub fn download_iconify_set_offline_with_store<P>(
+    store: &StorageStore,
+    base_url: &str,
+    policy: &DownloadPolicy,
+    prefix: &str,
+    cancel: &AtomicBool,
+    mut on_progress: P,
+) -> Result<OfflineIconifySetBundle, String>
+where
+    P: FnMut(usize, usize),
+{
+    let settings = store.get_library_settings()?;
+    if settings.disable_all_online_providers {
+        return Err(
+            "Online icon sets cannot be downloaded while Offline Lock is enabled.".to_string(),
+        );
+    }
+
+    let meta = find_verified_set(prefix)
+        .ok_or_else(|| format!("Unsupported or unverified icon set '{prefix}'"))?;
+
+    let col_url = format!(
+        "{}/collection?prefix={}",
+        base_url.trim_end_matches('/'),
+        url_encode_component(meta.prefix)
+    );
+    let col_bytes = download_remote_bytes(&col_url, policy)?;
+    let parsed_col: IconifyCollectionApiResponse = serde_json::from_slice(&col_bytes)
+        .map_err(|e| format!("Invalid Iconify collection JSON: {e}"))?;
+
+    let mut ordered_names: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut category_names: Vec<String> = parsed_col.categories.keys().cloned().collect();
+    category_names.sort();
+
+    for cat in &category_names {
+        if let Some(list) = parsed_col.categories.get(cat) {
+            for name in list {
+                if name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && seen_names.insert(name.clone())
+                {
+                    ordered_names.push((name.clone(), Some(cat.clone())));
+                }
+            }
+        }
+    }
+    for name in &parsed_col.uncategorized {
+        if name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && seen_names.insert(name.clone())
+        {
+            ordered_names.push((name.clone(), None));
+        }
+    }
+
+    if ordered_names.is_empty() {
+        return Err(format!("Iconify set '{}' returned no icons", meta.name));
+    }
+
+    let total = ordered_names.len();
+    let mut resolved: HashMap<String, (u32, u32, u8, Vec<SafeSvgShape>)> = HashMap::new();
+    let mut processed = 0usize;
+
+    for chunk in ordered_names.chunks(80) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Download cancelled.".to_string());
+        }
+        let joined: String = chunk
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let batch_url = format!(
+            "{}/{}.json?icons={}",
+            base_url.trim_end_matches('/'),
+            meta.prefix,
+            joined
+        );
+        if let Ok(raw_batch) = download_remote_bytes(&batch_url, policy)
+            && let Ok(parsed_set) = serde_json::from_slice::<IconifySetApiResponse>(&raw_batch)
+        {
+            let default_w = parsed_set.width.unwrap_or(24).clamp(8, 512);
+            let default_h = parsed_set.height.unwrap_or(24).clamp(8, 512);
+            for (icon_name, raw_icon) in parsed_set.icons {
+                if let Ok((mode, shapes)) = parse_safe_svg_shapes(&raw_icon.body, meta.default_mode)
+                {
+                    let w = raw_icon.width.unwrap_or(default_w).clamp(8, 512);
+                    let h = raw_icon.height.unwrap_or(default_h).clamp(8, 512);
+                    resolved.insert(icon_name, (w, h, mode, shapes));
+                }
+            }
+        }
+        processed += chunk.len();
+        on_progress(processed.min(total), total);
+    }
+
+    let mut items = Vec::with_capacity(resolved.len());
+    for (name, category) in ordered_names {
+        let Some((w, h, mode, shapes)) = resolved.remove(&name) else {
+            continue;
+        };
+        items.push(OnlineCatalogIcon {
+            id: format!("{}:{name}", meta.prefix),
+            name: humanize_icon_slug(&name),
+            prefix: meta.prefix.to_string(),
+            set_name: meta.name.to_string(),
+            license: meta.license.to_string(),
+            attribution: format!("{} ({}, {})", meta.name, meta.author, meta.license),
+            width: w,
+            height: h,
+            mode,
+            shapes,
+            category,
+        });
+    }
+
+    let bundle = OfflineIconifySetBundle {
+        prefix: meta.prefix.to_string(),
+        name: meta.name.to_string(),
+        license: meta.license.to_string(),
+        author: meta.author.to_string(),
+        downloaded_at: crate::storage::db::now_unix_secs(),
+        icon_count: items.len(),
+        categories: category_names,
+        items,
+    };
+
+    let dir = store.paths.offline_sets_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating offline_sets dir: {e}"))?;
+    let dest = dir.join(format!("{}.json", meta.prefix));
+    let json = serde_json::to_string(&bundle)
+        .map_err(|e| format!("Failed serializing offline set bundle: {e}"))?;
+    fs::write(&dest, json).map_err(|e| format!("Failed writing offline set bundle: {e}"))?;
+
+    Ok(bundle)
+}
+
+pub fn list_offline_iconify_sets_with_store(
+    store: &StorageStore,
+) -> Result<Vec<OfflineIconifySetBundle>, String> {
+    let dir = store.paths.offline_sets_dir();
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut bundles = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed reading offline_sets: {e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(bundle) = serde_json::from_str::<OfflineIconifySetBundle>(&raw)
+        {
+            bundles.push(bundle);
+        }
+    }
+    bundles.sort_by_key(|b| b.name.to_lowercase());
+    Ok(bundles)
+}
+
+pub fn delete_offline_iconify_set_with_store(
+    store: &StorageStore,
+    prefix: &str,
+) -> Result<(), String> {
+    let meta = find_verified_set(prefix)
+        .ok_or_else(|| format!("Unsupported or unverified icon set '{prefix}'"))?;
+    let path = store
+        .paths
+        .offline_sets_dir()
+        .join(format!("{}.json", meta.prefix));
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("Failed deleting offline set: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub async fn download_iconify_set_offline(
+    prefix: String,
+    app: AppHandle,
+    state: State<'_, UndoManagerState>,
+    cancel_state: State<'_, OfflinePackCancelState>,
+) -> Result<OfflineIconifySetBundle, String> {
+    let svc = state.inner().clone();
+    let cancel = cancel_state.reset();
+    tauri::async_runtime::spawn_blocking(move || {
+        let policy = DownloadPolicy {
+            max_bytes: 8 * 1024 * 1024,
+            timeout: Duration::from_secs(12),
+            ..iconify_strict_policy()
+        };
+        let pfx = prefix.clone();
+        download_iconify_set_offline_with_store(
+            &svc.store,
+            ICONIFY_API_BASE,
+            &policy,
+            &prefix,
+            &cancel,
+            |processed, total| {
+                let _ = app.emit(
+                    "offline-pack-progress",
+                    OfflinePackProgressPayload {
+                        collection_id: format!("iconify:{pfx}"),
+                        title: pfx.clone(),
+                        processed,
+                        total,
+                        current_icon: format!("{processed}/{total}"),
+                    },
+                );
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("Offline Iconify set download failed: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn list_offline_iconify_sets(
+    state: State<'_, UndoManagerState>,
+) -> Result<Vec<OfflineIconifySetBundle>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_offline_iconify_sets_with_store(&svc.store))
+        .await
+        .map_err(|e| format!("Failed listing offline Iconify sets: {e}"))?
+}
+
+#[tauri::command(async)]
+pub async fn delete_offline_iconify_set(
+    prefix: String,
+    state: State<'_, UndoManagerState>,
+) -> Result<(), String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_offline_iconify_set_with_store(&svc.store, &prefix)
+    })
+    .await
+    .map_err(|e| format!("Failed removing offline Iconify set: {e}"))?
 }
 
 #[tauri::command]
@@ -960,5 +1229,104 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = std::net::TcpStream::connect(("127.0.0.1", port));
         let _ = server.join();
+    }
+
+    #[test]
+    fn test_download_iconify_set_offline_caches_and_loads_when_offline_locked() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        let store = StorageStore::open(paths).unwrap();
+        let mut settings = store.get_library_settings().unwrap();
+        settings.disable_all_online_providers = false;
+        store.save_library_settings(&settings).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("GET /collection") {
+                    let body = serde_json::json!({
+                        "prefix": "fluent",
+                        "total": 2,
+                        "categories": {
+                            "Media": ["music-note", "camera"]
+                        },
+                        "uncategorized": []
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if req.contains("GET /fluent.json") {
+                    let body = serde_json::json!({
+                        "prefix": "fluent",
+                        "width": 24,
+                        "height": 24,
+                        "icons": {
+                            "music-note": { "body": "<path d=\"M0 0h24v24H0z\"/>" },
+                            "camera": { "body": "<circle cx=\"12\" cy=\"12\" r=\"8\"/>" }
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let policy = DownloadPolicy {
+            require_https: false,
+            block_private_ips: false,
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            max_redirects: 0,
+            max_bytes: 2 * 1024 * 1024,
+            timeout: std::time::Duration::from_secs(5),
+        };
+        let base_url = format!("http://127.0.0.1:{port}");
+
+        let downloaded = download_iconify_set_offline_with_store(
+            &store,
+            &base_url,
+            &policy,
+            "fluent",
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(downloaded.prefix, "fluent");
+        assert_eq!(downloaded.icon_count, 2);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+        let _ = server.join();
+
+        // Turn Offline Lock ON and verify downloaded Iconify set remains loadable offline
+        settings.disable_all_online_providers = true;
+        store.save_library_settings(&settings).unwrap();
+
+        let sets = list_offline_iconify_sets_with_store(&store).unwrap();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].prefix, "fluent");
+        assert_eq!(sets[0].items.len(), 2);
+        assert_eq!(sets[0].items[0].category.as_deref(), Some("Media"));
     }
 }

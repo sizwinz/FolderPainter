@@ -15,6 +15,7 @@ import type {
 const invokeMocks = vi.hoisted(() => ({
   libraryGetSettings: vi.fn(),
   librarySaveSettings: vi.fn(),
+  getPortableStatus: vi.fn(),
   libraryGetCacheStats: vi.fn(),
   libraryClearDisposableCache: vi.fn(),
   libraryListCollections: vi.fn(),
@@ -68,6 +69,16 @@ const invokeMocks = vi.hoisted(() => ({
   fetchIcons: vi.fn(),
   clearIconCache: vi.fn(),
   librarySaveGalleryIcon: vi.fn(),
+  librarySaveColorIcon: vi.fn(),
+  generateColorIcon: vi.fn(),
+  downloadGalleryCollectionOffline: vi.fn(),
+  cancelOfflinePackDownload: vi.fn(),
+  listOfflineDownloadedCollections: vi.fn(),
+  deleteOfflineDownloadedCollection: vi.fn(),
+  downloadIconifySetOffline: vi.fn(),
+  listOfflineIconifySets: vi.fn(),
+  deleteOfflineIconifySet: vi.fn(),
+  selectOfflinePackRootDialog: vi.fn(),
   generateIcon: vi.fn(),
   getContextMenuStatus: vi.fn(),
   getContextMenuCustomization: vi.fn(),
@@ -117,6 +128,7 @@ import { MyLibraryTab } from "../MyLibraryTab";
 import { IconLibraryTab } from "../IconLibraryTab";
 import { ContextMenuModal } from "../ContextMenuModal";
 import { PackImportModal } from "../PackModals";
+import { ColorWheel } from "../ColorWheel";
 
 function makeSettings(overrides: Partial<LibrarySettings> = {}): LibrarySettings {
   return {
@@ -214,6 +226,11 @@ function makeContextCustomization(): ContextMenuCustomizationState {
 beforeEach(() => {
   invokeMocks.libraryGetSettings.mockResolvedValue(makeSettings());
   invokeMocks.librarySaveSettings.mockResolvedValue(makeSettings());
+  invokeMocks.getPortableStatus.mockResolvedValue({
+    is_portable: false,
+    ini_path: null,
+    data_root: "C:\\Users\\Demo\\AppData\\Local\\com.folderpainter.app",
+  });
   invokeMocks.libraryGetCacheStats.mockResolvedValue({
     removed_bytes: 4096,
     removed_files: 3,
@@ -253,6 +270,11 @@ beforeEach(() => {
     notice: null,
   });
   invokeMocks.onlineListIconSets.mockResolvedValue([]);
+  invokeMocks.listOfflineDownloadedCollections.mockResolvedValue([]);
+  invokeMocks.listOfflineIconifySets.mockResolvedValue([]);
+  invokeMocks.deleteOfflineDownloadedCollection.mockResolvedValue(undefined);
+  invokeMocks.deleteOfflineIconifySet.mockResolvedValue(undefined);
+  invokeMocks.selectOfflinePackRootDialog.mockResolvedValue(null);
   invokeMocks.fetchCollections.mockResolvedValue({
     total: 1,
     collections: [{ id: "dev", title: "Developer" }],
@@ -329,6 +351,20 @@ describe("Modal accessibility and focus management", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
   });
+
+  it("portals dialog into document.body to escape ancestor stacking contexts", () => {
+    render(
+      <div className="relative z-0 @container" data-testid="nested-stack">
+        <Modal isOpen={true} onClose={vi.fn()} labelledBy="portal-modal-title">
+          <h2 id="portal-modal-title">Portaled Dialog</h2>
+        </Modal>
+      </div>
+    );
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.parentElement).toBe(document.body);
+    expect(screen.getByTestId("nested-stack").contains(dialog)).toBe(false);
+  });
 });
 
 describe("SettingsModal behavior", () => {
@@ -359,9 +395,7 @@ describe("SettingsModal behavior", () => {
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => {
       expect(
-        within(dialog).getByText(
-          "Disable optional Iconify & community online providers (5,000+ Gallery stays accessible)"
-        )
+        within(dialog).getByText("Disable online galleries and community icon providers")
       ).toBeInTheDocument();
     });
 
@@ -385,6 +419,35 @@ describe("SettingsModal behavior", () => {
     expect(onChangeThemePreference).toHaveBeenLastCalledWith("light");
     expect(invokeMocks.librarySaveSettings).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays Portable Mode indicator and ini path when running in portable mode", async () => {
+    invokeMocks.getPortableStatus.mockResolvedValue({
+      is_portable: true,
+      ini_path: "E:\\FolderPainter\\portable.ini",
+      data_root: "E:\\FolderPainter\\data",
+    });
+
+    render(
+      <LanguageProvider>
+        <SettingsModal
+          isOpen={true}
+          onClose={vi.fn()}
+          themePreference="light"
+          onChangeThemePreference={vi.fn()}
+          onSettingsChanged={vi.fn()}
+          onOpenContextMenuModal={vi.fn()}
+          contextMenuActive={false}
+          updateStatus={{ state: "idle" }}
+          onCheckUpdatesNow={vi.fn()}
+          onShowStatus={vi.fn()}
+        />
+      </LanguageProvider>
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Portable Mode")).toBeInTheDocument();
+    expect(within(dialog).getByText("E:\\FolderPainter\\portable.ini")).toBeInTheDocument();
   });
 });
 
@@ -599,7 +662,7 @@ describe("MyLibraryTab keyboard grid, missing files, and destructive confirmatio
 });
 
 describe("IconLibraryTab offline gallery access and zh-CN modal rendering", () => {
-  it("keeps 5,000+ Gallery accessible when disable_all_online_providers is true", async () => {
+  it("gates Community Gallery behind disable_all_online_providers until opted in", async () => {
     invokeMocks.libraryGetSettings.mockResolvedValue(
       makeSettings({ disable_all_online_providers: true })
     );
@@ -613,11 +676,99 @@ describe("IconLibraryTab offline gallery access and zh-CN modal rendering", () =
       </LanguageProvider>
     );
 
-    const galleryBtn = await screen.findByRole("button", { name: "5,000+ Gallery" });
+    const galleryBtn = await screen.findByRole("button", { name: "Community Gallery" });
     expect(galleryBtn).toBeEnabled();
-    expect(screen.getByText("Code Folder")).toBeInTheDocument();
-    // Online Iconify toggle is disabled under strict online provider lock
+    expect(await screen.findByText("Online Galleries Are Off")).toBeInTheDocument();
+    expect(invokeMocks.fetchCollections).not.toHaveBeenCalled();
+    expect(invokeMocks.fetchIcons).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Turn On Online Galleries" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Online Sets/i })).not.toBeInTheDocument();
+  });
+
+  it("renders creator credits, expandable contributors, source repo, and license underneath each collection", async () => {
+    const user = userEvent.setup();
+    const contributors = [
+      { name: "JangOetama", url: "https://github.com/JangOetama" },
+      { name: "iop666", url: "https://github.com/iop666" },
+      { name: "DedZet", url: "https://github.com/DedZet" },
+      { name: "SodaCodeSave", url: "https://github.com/SodaCodeSave" },
+      { name: "729dhs", url: "https://github.com/icon11-community" },
+      { name: "nouvist", url: "https://github.com/nouvist" },
+    ];
+    invokeMocks.fetchCollections.mockResolvedValue({
+      total: 1,
+      collections: [
+        {
+          id: "folder11-design",
+          title: "Design",
+          author: contributors[0],
+          contributors,
+          source_name: "icon11-community/Folder11",
+          source_url: "https://github.com/icon11-community/Folder11",
+          license_note: "Personal use only (permission pending)",
+          icon_count: 1,
+        },
+      ],
+    });
+    invokeMocks.fetchIcons.mockResolvedValue({
+      offset: 0,
+      limit: 100,
+      total: 1,
+      items: [
+        {
+          id: "f11-1",
+          name: "Blender Alt",
+          collectionId: "folder11-design",
+          library: "Design",
+          assets: [{ size: 256, url: "https://raw.githubusercontent.com/icon11-community/Folder-Ico/main/ico/blender_alt.ico" }],
+          preview_url: "https://raw.githubusercontent.com/icon11-community/Folder-Ico/main/ico/blender_alt.ico",
+          author: { name: "iop666", url: "https://github.com/iop666" },
+          source_name: "icon11-community/Folder11",
+          license_note: "Personal use only (permission pending)",
+        },
+      ],
+    });
+    invokeMocks.librarySaveGalleryIcon.mockResolvedValue({
+      icon: {
+        id: "saved-1",
+        file_path: "C:\\cache\\blender.ico",
+        display_name: "Blender Alt",
+        preview_data_url: "data:image/png;base64,AAAA",
+      },
+      deduplicated_asset: false,
+      already_in_collection: false,
+    });
+
+    render(
+      <LanguageProvider>
+        <IconLibraryTab
+          onSavedToLibrary={vi.fn()}
+          onShowStatus={vi.fn()}
+        />
+      </LanguageProvider>
+    );
+
+    const footer = await screen.findByTestId("collection-credits-folder11-design");
+    const section = footer.closest("section");
+    expect(section).not.toBeNull();
+    expect(section?.lastElementChild).toBe(footer);
+    expect(within(footer).getByText("JangOetama")).toBeInTheDocument();
+    expect(within(footer).getByText("icon11-community/Folder11")).toBeInTheDocument();
+    expect(within(footer).getByText("Personal use only (permission pending)")).toBeInTheDocument();
+    expect(within(footer).queryByText("nouvist")).not.toBeInTheDocument();
+
+    await user.click(within(footer).getByRole("button", { name: "+1 more" }));
+    expect(within(footer).getByText("nouvist")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save to My Icons: Blender Alt" }));
+    await waitFor(() => {
+      expect(invokeMocks.librarySaveGalleryIcon).toHaveBeenCalledWith(
+        "https://raw.githubusercontent.com/icon11-community/Folder-Ico/main/ico/blender_alt.ico",
+        "Blender Alt",
+        "By iop666 (icon11-community/Folder11)",
+        null
+      );
+    });
   });
 
   it("renders ContextMenuModal and PackImportModal in zh-CN when language is zh-CN", async () => {
@@ -652,6 +803,317 @@ describe("IconLibraryTab offline gallery access and zh-CN modal rendering", () =
     await waitFor(() => {
       expect(screen.getByText(zh["Explorer Context Menu"])).toBeInTheDocument();
       expect(screen.getByRole("button", { name: zh["Install Pack"] })).toBeInTheDocument();
+    });
+  });
+
+  it("downloads Community Gallery collections locally and browses downloaded collections while Offline Lock is enabled", async () => {
+    const user = userEvent.setup();
+    invokeMocks.libraryGetSettings.mockResolvedValue(
+      makeSettings({ disable_all_online_providers: true })
+    );
+    invokeMocks.listOfflineDownloadedCollections.mockResolvedValue([
+      {
+        collection_id: "folder11-design",
+        title: "Design",
+        folder_path: "D:\\Icons\\offline_packs\\Design",
+        source_name: "icon11-community/Folder11",
+        source_url: "https://github.com/icon11-community/Folder11",
+        license_note: "Personal use only (permission pending)",
+        contributors: [{ name: "JangOetama", url: "https://github.com/JangOetama" }],
+        downloaded_at: 1700000000,
+        icon_count: 1,
+        icons: [
+          {
+            id: "f11-1",
+            name: "Blender Alt",
+            file_name: "Blender Alt.ico",
+            file_path: "D:\\Icons\\offline_packs\\Design\\Blender Alt.ico",
+            preview_data_url: "data:image/png;base64,iVBORw0KGgo=",
+          },
+        ],
+      },
+    ]);
+
+    const onSelectIcon = vi.fn();
+    render(
+      <LanguageProvider>
+        <IconLibraryTab
+          onSelectIcon={onSelectIcon}
+          onSavedToLibrary={vi.fn()}
+          onShowStatus={vi.fn()}
+        />
+      </LanguageProvider>
+    );
+
+    expect(await screen.findByText("Downloaded Offline Collections")).toBeInTheDocument();
+    expect(screen.getByText("Blender Alt")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Blender Alt/i }));
+    expect(onSelectIcon).toHaveBeenCalledWith(
+      "D:\\Icons\\offline_packs\\Design\\Blender Alt.ico",
+      "data:image/png;base64,iVBORw0KGgo="
+    );
+  });
+});
+
+describe("ColorWheel HEX/RGB input and saved color collection", () => {
+  it("syncs HEX and RGB inputs bidirectionally and saves colors into a Saved Colors collection", async () => {
+    const user = userEvent.setup();
+    const savedCol: LibraryCollection = {
+      id: "col-saved-colors",
+      name: "Saved Colors",
+      description: "Custom HEX and RGB folder colors",
+      sort_order: 0,
+      icon_count: 1,
+      created_at: 1,
+      updated_at: 1,
+    };
+    const savedIcon = makeIcon({
+      id: "color-1",
+      display_name: "Emerald",
+      source_type: "generated_color",
+      file_path: "C:\\Icons\\emerald.ico",
+      collection_ids: ["col-saved-colors"],
+      design_json: JSON.stringify({ version: 1, hue: 160, saturation: 0.84, lightness: 0.39 }),
+    });
+    invokeMocks.libraryListCollections.mockResolvedValueOnce([]).mockResolvedValue([savedCol]);
+    invokeMocks.libraryQueryIcons.mockResolvedValueOnce([]).mockResolvedValue([savedIcon]);
+    invokeMocks.libraryCreateCollection.mockResolvedValue(savedCol);
+    invokeMocks.librarySaveColorIcon.mockResolvedValue({
+      icon: savedIcon,
+      deduplicated_asset: false,
+      already_in_collection: false,
+    });
+
+    render(
+      <LanguageProvider>
+        <ColorWheel onSelectIcon={vi.fn()} onSavedToLibrary={vi.fn()} onShowStatus={vi.fn()} />
+      </LanguageProvider>
+    );
+
+    const hexInput = await screen.findByLabelText("HEX color");
+    await user.clear(hexInput);
+    await user.type(hexInput, "#2563EB");
+
+    expect(screen.getByLabelText("Red")).toHaveValue(37);
+    expect(screen.getByLabelText("Green")).toHaveValue(99);
+    expect(screen.getByLabelText("Blue")).toHaveValue(235);
+
+    const redInput = screen.getByLabelText("Red");
+    const greenInput = screen.getByLabelText("Green");
+    const blueInput = screen.getByLabelText("Blue");
+    await user.clear(redInput);
+    await user.type(redInput, "16");
+    await user.clear(greenInput);
+    await user.type(greenInput, "185");
+    await user.clear(blueInput);
+    await user.type(blueInput, "129");
+
+    expect(hexInput).toHaveValue("#10B981");
+
+    const nameInput = screen.getByPlaceholderText("Optional color name");
+    await user.type(nameInput, "Emerald");
+    await user.click(screen.getByRole("button", { name: "Save Color" }));
+
+    await waitFor(() => {
+      expect(invokeMocks.libraryCreateCollection).toHaveBeenCalledWith(
+        "Saved Colors",
+        expect.any(String)
+      );
+      expect(invokeMocks.librarySaveColorIcon).toHaveBeenCalledWith(
+        "Emerald",
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(Number),
+        "generated_color",
+        "col-saved-colors"
+      );
+      expect(screen.getByText("Emerald")).toBeInTheDocument();
+    });
+  });
+});
+
+describe("MyLibraryTab standard multi-select", () => {
+  it("supports Ctrl+Click, Shift+Click range, Ctrl+A, and Escape multi-selection in the icon grid", async () => {
+    const user = userEvent.setup();
+    const icons: LibraryIconView[] = [
+      makeIcon({ id: "ms-1", display_name: "Alpha", file_path: "C:\\Icons\\alpha.ico" }),
+      makeIcon({ id: "ms-2", display_name: "Beta", file_path: "C:\\Icons\\beta.ico" }),
+      makeIcon({ id: "ms-3", display_name: "Gamma", file_path: "C:\\Icons\\gamma.ico" }),
+      makeIcon({ id: "ms-4", display_name: "Delta", file_path: "C:\\Icons\\delta.ico" }),
+    ];
+    invokeMocks.libraryListCollections.mockResolvedValue([]);
+    invokeMocks.libraryQueryIcons.mockResolvedValue(icons);
+
+    const onSelectIcon = vi.fn();
+    render(
+      <LanguageProvider>
+        <MyLibraryTab
+          selectedIconPath={null}
+          onSelectIcon={onSelectIcon}
+          onShowStatus={vi.fn()}
+          droppedImportPaths={[]}
+          onConsumeDroppedPaths={vi.fn()}
+          refreshToken={0}
+          confirmBeforeDestructive={false}
+        />
+      </LanguageProvider>
+    );
+
+    const cards = await waitFor(() => {
+      const found = document.querySelectorAll<HTMLElement>("[data-icon-card]");
+      expect(found.length).toBe(4);
+      return found;
+    });
+
+    await user.keyboard("{Control>}");
+    await user.click(cards[0]);
+    await user.click(cards[2]);
+    await user.keyboard("{/Control}");
+
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    expect(cards[0]).toHaveAttribute("aria-selected", "true");
+    expect(cards[2]).toHaveAttribute("aria-selected", "true");
+    expect(cards[1]).toHaveAttribute("aria-selected", "false");
+
+    await user.click(cards[1]);
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
+    expect(onSelectIcon).toHaveBeenCalledWith("C:\\Icons\\beta.ico", expect.any(String));
+
+    await user.keyboard("{Shift>}");
+    await user.click(cards[3]);
+    await user.keyboard("{/Shift}");
+
+    expect(screen.getByText("3 selected")).toBeInTheDocument();
+    expect(cards[0]).toHaveAttribute("aria-selected", "false");
+    expect(cards[1]).toHaveAttribute("aria-selected", "true");
+    expect(cards[2]).toHaveAttribute("aria-selected", "true");
+    expect(cards[3]).toHaveAttribute("aria-selected", "true");
+
+    cards[0].focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
+
+    cards[0].focus();
+    await user.keyboard("{Control>}a{/Control}");
+    expect(screen.getByText("4 selected")).toBeInTheDocument();
+  });
+});
+
+describe("MyLibraryTab direct collection import", () => {
+  it("defaults destination collection to active collection, creates inline collection, and imports directly into it", async () => {
+    const user = userEvent.setup();
+    const initialCols: LibraryCollection[] = [
+      {
+        id: "col-proj",
+        name: "Projects",
+        description: "Work folders",
+        sort_order: 0,
+        icon_count: 1,
+        created_at: 1,
+        updated_at: 1,
+      },
+    ];
+    const createdCol: LibraryCollection = {
+      id: "col-client",
+      name: "Client Branding",
+      description: "",
+      sort_order: 1,
+      icon_count: 0,
+      created_at: 2,
+      updated_at: 2,
+    };
+    const icons: LibraryIconView[] = [
+      makeIcon({
+        id: "proj-1",
+        display_name: "Repo",
+        file_path: "C:\\Icons\\repo.ico",
+        collection_ids: ["col-proj"],
+      }),
+    ];
+    invokeMocks.libraryListCollections
+      .mockResolvedValueOnce(initialCols)
+      .mockResolvedValue([initialCols[0], createdCol]);
+    invokeMocks.libraryQueryIcons.mockResolvedValue(icons);
+    invokeMocks.libraryCreateCollection.mockResolvedValue(createdCol);
+    invokeMocks.selectImportFilesDialog.mockResolvedValue(["C:\\temp\\brand.ico"]);
+    invokeMocks.libraryPreviewImport.mockResolvedValue({
+      items: [
+        {
+          source_path: "C:\\temp\\brand.ico",
+          file_name: "brand.ico",
+          detected_format: "ico",
+          width: 256,
+          height: 256,
+          byte_size: 2048,
+          valid: true,
+          preserved_original_ico: true,
+          is_duplicate: false,
+          target_collection_hint: null,
+          error: null,
+        },
+      ],
+      warnings: [],
+    });
+    invokeMocks.libraryBulkImport.mockResolvedValue({
+      total_discovered: 1,
+      imported_count: 1,
+      duplicate_count: 0,
+      failed_count: 0,
+      skipped_count: 0,
+      cancelled: false,
+      created_collections: [],
+      items: [
+        {
+          source_path: "C:\\temp\\brand.ico",
+          file_name: "brand.ico",
+          status: "imported",
+          icon_id: "new-brand-1",
+          message: "Imported",
+        },
+      ],
+      warnings: [],
+    });
+
+    render(
+      <LanguageProvider>
+        <MyLibraryTab
+          selectedIconPath={null}
+          onSelectIcon={vi.fn()}
+          onShowStatus={vi.fn()}
+          droppedImportPaths={[]}
+          onConsumeDroppedPaths={vi.fn()}
+          refreshToken={0}
+        />
+      </LanguageProvider>
+    );
+
+    const projButtons = await screen.findAllByRole("button", { name: /^Projects/i });
+    await user.click(projButtons[0]);
+
+    await user.click(await screen.findByRole("button", { name: "Import Here" }));
+
+    const targetSelect = await screen.findByLabelText("Destination Collection");
+    expect(targetSelect).toHaveValue("col-proj");
+
+    await user.click(screen.getByRole("button", { name: "+ New Collection" }));
+    await user.type(screen.getByPlaceholderText("Collection name"), "Client Branding");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(invokeMocks.libraryCreateCollection).toHaveBeenCalledWith("Client Branding", null);
+      expect(targetSelect).toHaveValue("col-client");
+    });
+
+    await user.click(screen.getByRole("button", { name: /Select Files/i }));
+    await user.click(await screen.findByRole("button", { name: /Import 1 Valid Item/i }));
+
+    await waitFor(() => {
+      expect(invokeMocks.libraryBulkImport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          paths: ["C:\\temp\\brand.ico"],
+          target_collection_id: "col-client",
+        })
+      );
     });
   });
 });

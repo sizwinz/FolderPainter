@@ -29,26 +29,51 @@ import {
   Paintbrush,
   ImagePlus,
   Pencil,
+  Plus,
+  FolderPlus,
+  Upload,
+  PanelRightOpen,
 } from "lucide-react";
 import logoUrl from "./assets/logo-128.png";
 import { IconGrid, WindowsFolderIcon } from "./components/IconGrid";
 import { CachedIconImage } from "./components/CachedIconImage";
 import { ColorWheel } from "./components/ColorWheel";
 import { Modal } from "./components/Modal";
-import { useTheme, normalizeThemePreference } from "./hooks/useTheme";
+import { CollectionsPanel } from "./components/CollectionsPanel";
+import {
+  GRID_SIZE_DEFAULT,
+  IconSizeControl,
+  PREVIEW_SIZE_DEFAULT,
+  SIDEBAR_WIDTH_DEFAULT,
+  persistStoredSize,
+  readStoredSize,
+} from "./components/IconSizeControl";
+import type { SmartFilter } from "./components/library/libraryUtils";
+import {
+  useTheme,
+  normalizeThemePreference,
+  readStoredThemePreference,
+  type ThemePreference,
+} from "./hooks/useTheme";
 import { useFolderIcon } from "./hooks/useFolderIcon";
 import { useUpdater } from "./hooks/useUpdater";
 import { normalizeLanguage, useLanguage } from "./lib/i18n";
 import {
   repairIconCache,
-  selectFolderDialog,
+  selectFoldersDialog,
+  selectImportFilesDialog,
+  selectImportFolderDialog,
   getContextMenuStatus,
   getFolderCurrentDesign,
+  getPortableStatus,
   libraryGetSettings,
+  libraryListCollections,
+  librarySaveSettings,
   takeLaunchImportFolder,
 } from "./lib/invoke";
 import { buildFlattenedFallbackDesignJson } from "./lib/designerPresets";
 import type {
+  LibraryCollection,
   LibraryIconView,
   LibrarySettings,
   LoadedDesignerContext,
@@ -80,11 +105,24 @@ function TabFallback() {
 }
 
 export default function App() {
-  const { theme, themePreference, setThemePreference, toggleTheme } = useTheme();
+  const {
+    theme,
+    themePreference,
+    setThemePreference,
+    previewThemePreference,
+    clearThemePreview,
+    toggleTheme,
+  } = useTheme();
   const { setLanguage, t } = useLanguage();
   const updater = useUpdater();
   const [currentTab, setCurrentTab] = useState<MainTabType>("presets");
   const [appSettings, setAppSettings] = useState<LibrarySettings | null>(null);
+  const appSettingsRef = useRef<LibrarySettings | null>(null);
+  appSettingsRef.current = appSettings;
+  const userChangedThemeRef = useRef(false);
+  const themePersistSeqRef = useRef(0);
+  const committedThemeRef = useRef<ThemePreference>(themePreference);
+  committedThemeRef.current = themePreference;
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSidebarOptions, setShowSidebarOptions] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -107,6 +145,19 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [droppedPackPath, setDroppedPackPath] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    readStoredSize("folderpainter_sidebar_width", 220, 440, SIDEBAR_WIDTH_DEFAULT)
+  );
+  const [previewSize, setPreviewSize] = useState<number>(() =>
+    readStoredSize("folderpainter_preview_size", 56, 160, PREVIEW_SIZE_DEFAULT)
+  );
+  const [iconGridSize, setIconGridSize] = useState<number>(() =>
+    readStoredSize("folderpainter_icon_grid_size", 80, 176, GRID_SIZE_DEFAULT)
+  );
+  const [showCollectionsPanel, setShowCollectionsPanel] = useState<boolean>(true);
+  const [workspaceCollections, setWorkspaceCollections] = useState<LibraryCollection[]>([]);
+  const [librarySmartFilter, setLibrarySmartFilter] = useState<SmartFilter>("all");
+  const [libraryActiveCollectionId, setLibraryActiveCollectionId] = useState<string | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showContextMenuModal, setShowContextMenuModal] = useState(false);
@@ -158,15 +209,34 @@ export default function App() {
       .catch(() => {});
 
     let updateTimer: number | undefined;
-    libraryGetSettings()
-      .then((settings) => {
+    Promise.all([libraryGetSettings(), getPortableStatus()])
+      .then(([settings, portableStatus]) => {
         if (!active) return;
-        setAppSettings(settings);
+        const storedTheme = readStoredThemePreference();
+        let effectiveSettings = settings;
+        if (userChangedThemeRef.current) {
+          effectiveSettings = { ...settings, theme: committedThemeRef.current };
+        } else if (portableStatus.is_portable && settings.theme) {
+          const normalizedIni = normalizeThemePreference(settings.theme);
+          effectiveSettings = { ...settings, theme: normalizedIni };
+          setThemePreference(normalizedIni);
+        } else if (storedTheme !== null) {
+          const normalizedDb = settings.theme ? normalizeThemePreference(settings.theme) : null;
+          if (normalizedDb !== storedTheme) {
+            effectiveSettings = { ...settings, theme: storedTheme };
+            void librarySaveSettings(effectiveSettings).catch((err) => {
+              console.warn("Failed to reconcile theme setting:", err);
+            });
+          }
+        } else if (settings.theme) {
+          const normalizedDb = normalizeThemePreference(settings.theme);
+          effectiveSettings = { ...settings, theme: normalizedDb };
+          setThemePreference(normalizedDb);
+        }
+        appSettingsRef.current = effectiveSettings;
+        setAppSettings(effectiveSettings);
         if (settings.language) {
           setLanguage(normalizeLanguage(settings.language));
-        }
-        if (settings.theme) {
-          setThemePreference(normalizeThemePreference(settings.theme));
         }
         if (
           !importLaunched &&
@@ -208,6 +278,27 @@ export default function App() {
     };
   }, []);
 
+  const persistThemeSetting = useCallback(async (nextTheme: ThemePreference) => {
+    userChangedThemeRef.current = true;
+    const seq = ++themePersistSeqRef.current;
+    const base = appSettingsRef.current ?? (await libraryGetSettings().catch(() => null));
+    if (!base || seq !== themePersistSeqRef.current) return;
+    const updated: LibrarySettings = { ...base, theme: nextTheme };
+    appSettingsRef.current = updated;
+    setAppSettings(updated);
+    try {
+      await librarySaveSettings(updated);
+    } catch (err) {
+      console.warn("Failed to persist theme setting:", err);
+    }
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    userChangedThemeRef.current = true;
+    const nextTheme = toggleTheme();
+    void persistThemeSetting(nextTheme);
+  }, [persistThemeSetting, toggleTheme]);
+
   // Close header More popover on outside click
   useEffect(() => {
     if (!showMoreMenu) return;
@@ -237,6 +328,7 @@ export default function App() {
   }, []);
 
   const {
+    selectedFolders,
     selectedFolder,
     currentFolderIcon,
     folderCurrentPreviewUrl,
@@ -256,7 +348,11 @@ export default function App() {
     pendingConflict,
     undoInfo,
     statusMessage,
-    selectFolder,
+    selectFolders,
+    addFolders,
+    removeFolder,
+    clearFolders,
+    previewFolder,
     selectColorPreset,
     selectRemoteIcon,
     selectCustomImagePath,
@@ -444,14 +540,17 @@ export default function App() {
               nonce: designerDropNonceRef.current,
             });
           } else if (overFolder) {
-            void selectFolder(droppedPaths[0]);
+            void addFolders(droppedPaths);
           } else {
-            const firstLower = droppedPaths[0].toLowerCase();
-            if (/\.(ico|png|jpe?g|bmp|webp)$/.test(firstLower) || droppedPaths.length > 1) {
+            const hasNonFolderDrop = droppedPaths.some((p) => {
+              const base = (p.split(/[\\/]/).pop() || "").trim().toLowerCase();
+              return /\.(ico|png|jpe?g|bmp|webp|folderpack)$/i.test(base);
+            });
+            if (hasNonFolderDrop) {
               setCurrentTab("my_library");
               setDroppedImportPaths(droppedPaths);
             } else {
-              void selectFolder(droppedPaths[0]);
+              void addFolders(droppedPaths);
             }
           }
         }
@@ -488,23 +587,81 @@ export default function App() {
   };
 
   const handleBrowseFolder = async () => {
-    const path = await selectFolderDialog();
-    if (path) {
-      selectFolder(path);
+    const paths = await selectFoldersDialog();
+    if (paths.length > 0) {
+      await selectFolders(paths, false);
     }
   };
 
+  const handleAddFolders = async () => {
+    const paths = await selectFoldersDialog();
+    if (paths.length > 0) {
+      await addFolders(paths);
+    }
+  };
+
+  const refreshWorkspaceCollections = useCallback(() => {
+    libraryListCollections()
+      .then((cols) => {
+        if (Array.isArray(cols)) {
+          setWorkspaceCollections(cols);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshWorkspaceCollections();
+  }, [refreshWorkspaceCollections, libraryRefreshToken]);
+
+  const handleQuickImportFiles = async () => {
+    const picked = await selectImportFilesDialog();
+    if (picked.length > 0) {
+      setDroppedImportPaths(picked);
+      setCurrentTab("my_library");
+      setOpenImporterToken((v) => v + 1);
+    }
+  };
+
+  const handleQuickImportFolder = async () => {
+    const picked = await selectImportFolderDialog();
+    if (picked.length > 0) {
+      setDroppedImportPaths(picked);
+      setCurrentTab("my_library");
+      setOpenImporterToken((v) => v + 1);
+    }
+  };
+
+  const handleStartSidebarResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+    const onMove = (ev: PointerEvent) => {
+      latestWidth = Math.min(440, Math.max(220, Math.round(startWidth + (ev.clientX - startX))));
+      setSidebarWidth(latestWidth);
+    };
+    const onUp = () => {
+      persistStoredSize("folderpainter_sidebar_width", latestWidth);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const hasTargets = selectedFolders.length > 0 || Boolean(selectedFolder);
   const hasStagedSelection = Boolean(
     selectedIconPath || isPreparingIcon || (!showingFolderCurrentIcon && previewColorHex)
   );
   const canApply = Boolean(
-    selectedFolder &&
+    hasTargets &&
       selectedIconPath &&
       !isApplying &&
       !isPreparingIcon &&
       !showingFolderCurrentIcon
   );
-  const canRestore = Boolean(selectedFolder && !isApplying);
+  const canRestore = Boolean(hasTargets && !isApplying);
 
   const formatTimestamp = (timestamp?: number) => {
     if (!timestamp) return t("Recent");
@@ -512,7 +669,7 @@ export default function App() {
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
-  const nextStepHint = !selectedFolder
+  const nextStepHint = !hasTargets
     ? t("Step 1: Pick or drop a folder above")
     : !canApply && !isApplying
       ? t("Step 2: Pick an icon or color on the right")
@@ -526,7 +683,8 @@ export default function App() {
       {/* Left Workspace Panel: Clean 1-2-3 Painting Controls */}
       <aside
         ref={sidebarDropRef}
-        className="w-56 lg:w-64 xl:w-72 shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200/80 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-3.5 transition-all overflow-y-auto no-scrollbar"
+        style={{ width: `${sidebarWidth}px`, minWidth: 210, maxWidth: "45vw" }}
+        className="shrink-0 h-screen flex flex-col justify-between border-r border-zinc-200/80 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/50 p-3 lg:p-3.5 transition-[background-color] overflow-y-auto no-scrollbar"
       >
         <div className="space-y-2.5 lg:space-y-3">
           {/* Clean Brand Title */}
@@ -548,13 +706,82 @@ export default function App() {
             className={`p-3 rounded-2xl border transition-all ${
               isDragOver
                 ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 ring-2 ring-blue-500/20"
-                : selectedFolder
+                : hasTargets
                   ? "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xs"
                   : "border-dashed border-zinc-300 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/70"
             }`}
           >
-            {selectedFolder ? (
-              <div className="flex items-center gap-2">
+            {selectedFolders.length > 1 ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                    {t("{count} folders selected", { count: selectedFolders.length })}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleAddFolders()}
+                      title={t("Add folders")}
+                      aria-label={t("Add folders")}
+                      className="px-1.5 py-0.5 text-[10px] font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{t("Add")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void clearFolders()}
+                      title={t("Clear all")}
+                      className="px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md cursor-pointer"
+                    >
+                      {t("Clear")}
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                  {selectedFolders.map((folder) => {
+                    const baseName = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
+                    const isActive =
+                      selectedFolder !== null &&
+                      selectedFolder.toLowerCase() === folder.toLowerCase();
+                    return (
+                      <div
+                        key={folder}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-left transition-colors ${
+                          isActive
+                            ? "border-blue-300 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30"
+                            : "border-zinc-200/70 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/40"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void previewFolder(folder)}
+                          title={folder}
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 truncate">
+                            {baseName}
+                          </div>
+                          <div className="text-[9px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {folder}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeFolder(folder)}
+                          title={t("Remove {name}", { name: folder })}
+                          aria-label={t("Remove {name}", { name: folder })}
+                          className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-700 rounded cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : selectedFolder ? (
+              <div className="flex items-center gap-1.5">
                 <div className="w-8 h-8 shrink-0 rounded-lg bg-zinc-100 dark:bg-zinc-800 p-1 border border-zinc-200/70 dark:border-zinc-700/60 flex items-center justify-center overflow-hidden">
                   {folderCurrentPreviewUrl ? (
                     <img
@@ -584,19 +811,28 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={handleBrowseFolder}
+                  onClick={() => void handleAddFolders()}
+                  title={t("Add folders")}
+                  aria-label={t("Add folders")}
+                  className="p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseFolder()}
                   title={t("Change Folder")}
                   aria-label={t("Change Folder")}
-                  className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer shrink-0"
+                  className="p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => selectFolder("")}
+                  onClick={() => void clearFolders()}
                   title={t("Deselect folder")}
                   aria-label={t("Deselect folder")}
-                  className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer shrink-0"
+                  className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -604,11 +840,11 @@ export default function App() {
             ) : (
               <div className="flex flex-col items-center text-center gap-2 py-1">
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                  {t("Drop a folder here")}
+                  {t("Drop folders here")}
                 </p>
                 <button
                   type="button"
-                  onClick={handleBrowseFolder}
+                  onClick={() => void handleBrowseFolder()}
                   className="w-full py-2 px-3 text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 rounded-xl transition-opacity flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -705,15 +941,20 @@ export default function App() {
               <CachedIconImage
                 src={previewImageUrl}
                 alt={t("Selected folder preview")}
-                className="w-16 h-16 lg:w-22 lg:h-22 object-contain drop-shadow-md transition-transform hover:scale-105"
+                style={{ width: previewSize, height: previewSize }}
+                className="object-contain drop-shadow-md transition-transform hover:scale-105"
               />
             ) : previewColorHex ? (
               <WindowsFolderIcon
                 color={previewColorHex}
-                className="w-16 h-16 lg:w-22 lg:h-22 drop-shadow-md transition-transform hover:scale-105"
+                style={{ width: previewSize, height: previewSize }}
+                className="drop-shadow-md transition-transform hover:scale-105"
               />
             ) : (
-              <WindowsFolderIcon className="w-16 h-16 lg:w-22 lg:h-22 drop-shadow-md transition-transform hover:scale-105" />
+              <WindowsFolderIcon
+                style={{ width: previewSize, height: previewSize }}
+                className="drop-shadow-md transition-transform hover:scale-105"
+              />
             )}
 
             <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
@@ -750,6 +991,15 @@ export default function App() {
                 </span>
               )}
             </div>
+
+            <IconSizeControl
+              mode="preview"
+              value={previewSize}
+              onChange={(next) => {
+                setPreviewSize(next);
+                persistStoredSize("folderpainter_preview_size", next);
+              }}
+            />
           </div>
 
           {/* Step 3: Action Controls */}
@@ -771,7 +1021,11 @@ export default function App() {
               ) : (
                 <Paintbrush className="w-4 h-4" />
               )}
-              <span>{t("Paint Folder")}</span>
+              <span>
+                {selectedFolders.length > 1
+                  ? t("Paint {count} Folders", { count: selectedFolders.length })
+                  : t("Paint Folder")}
+              </span>
             </button>
 
             <button
@@ -781,7 +1035,11 @@ export default function App() {
               className="w-full py-2 px-3 text-xs font-medium border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <WindowsFolderIcon className="w-4 h-4 shrink-0" />
-              <span>{t("Reset to Default")}</span>
+              <span>
+                {selectedFolders.length > 1
+                  ? t("Reset {count} Folders", { count: selectedFolders.length })
+                  : t("Reset to Default")}
+              </span>
             </button>
 
             {isApplying && (
@@ -885,10 +1143,20 @@ export default function App() {
         )}
       </aside>
 
+      {/* Sidebar Resize Divider */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("Resize sidebar")}
+        title={t("Drag to resize sidebar")}
+        onPointerDown={handleStartSidebarResize}
+        className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-blue-500/40 active:bg-blue-500 transition-colors"
+      />
+
       {/* Right Content Area */}
       <main className="flex-1 flex flex-col h-screen min-w-0 bg-white dark:bg-zinc-950">
         {/* Clean Top Navigation Header */}
-        <header className="h-14 border-b border-zinc-200/80 dark:border-zinc-800 px-3 sm:px-5 flex items-center justify-between shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-xs gap-2 sm:gap-3 min-w-0">
+        <header className="relative z-30 h-14 border-b border-zinc-200/80 dark:border-zinc-800 px-3 sm:px-5 flex items-center justify-between shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-xs gap-2 sm:gap-3 min-w-0">
           {/* 4 Simple Tabs */}
           <div className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl border border-zinc-200/70 dark:border-zinc-800 overflow-x-auto no-scrollbar shrink min-w-0">
             <button
@@ -1023,7 +1291,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={toggleTheme}
+              onClick={handleToggleTheme}
               className="p-2 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-xl transition-colors border border-zinc-200 dark:border-zinc-800 cursor-pointer"
               title={theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme")}
               aria-label={theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme")}
@@ -1189,12 +1457,67 @@ export default function App() {
             </div>
           ))}
 
+        {/* Prominent Workspace Quick Controls Bar */}
+        <div className="shrink-0 border-b border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/35 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void (hasTargets ? handleAddFolders() : handleBrowseFolder())}
+              className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-blue-500" />
+              <span>{hasTargets ? t("Add Folders") : t("Target Folders")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickImportFiles()}
+              className="px-2.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{t("Import Files")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleQuickImportFolder()}
+              className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            >
+              <FolderPlus className="w-3.5 h-3.5 text-indigo-500" />
+              <span>{t("Import Folder")}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <IconSizeControl
+              mode="grid"
+              value={iconGridSize}
+              onChange={(next) => {
+                setIconGridSize(next);
+                persistStoredSize("folderpainter_icon_grid_size", next);
+              }}
+            />
+            {!showCollectionsPanel && (
+              <button
+                type="button"
+                onClick={() => setShowCollectionsPanel(true)}
+                aria-label={t("Show collections panel")}
+                className="px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <PanelRightOpen className="w-3.5 h-3.5 text-indigo-500" />
+                <span>{t("Collections")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Workspace Split Body: Active Tab Section + Right-Hand Collections Panel */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Tab Content Body */}
-        <section className="flex-1 overflow-hidden p-3.5 sm:p-5 @container">
+        <section className="relative z-0 flex-1 min-w-0 overflow-hidden p-3.5 sm:p-5 @container">
           {currentTab === "presets" && (
             <div className="overflow-y-auto h-full pr-1 space-y-6">
               <IconGrid
                 selectedIconPath={selectedIconPath}
+                gridSizePx={iconGridSize}
                 onSelectIcon={selectColorPreset}
                 onSyncHsl={setSyncedHsl}
                 onSavedToLibrary={(iconPath, previewUrl, hex, designMeta) => {
@@ -1208,6 +1531,7 @@ export default function App() {
                 <ColorWheel
                   onSelectIcon={selectColorPreset}
                   syncedHsl={syncedHsl}
+                  refreshToken={libraryRefreshToken}
                   onSavedToLibrary={(iconPath, previewUrl, hex, designMeta) => {
                     selectColorPreset(iconPath, previewUrl, hex, designMeta);
                     bumpLibraryRefresh();
@@ -1290,6 +1614,15 @@ export default function App() {
                 defaultImportRecursive={appSettings?.default_import_recursive ?? false}
                 defaultSkipDuplicates={appSettings?.default_skip_duplicates ?? true}
                 confirmBeforeDestructive={appSettings?.confirm_before_destructive ?? true}
+                gridSizePx={iconGridSize}
+                externalSmartFilter={librarySmartFilter}
+                externalActiveCollectionId={libraryActiveCollectionId}
+                onExternalFilterChange={(filter, colId) => {
+                  setLibrarySmartFilter(filter);
+                  setLibraryActiveCollectionId(colId);
+                }}
+                onSyncCollections={setWorkspaceCollections}
+                hideCollectionRail={showCollectionsPanel}
                 onEditDesignInStudio={(icon: LibraryIconView) => {
                   if (!icon.design_json) return;
                   openDesignInStudio({
@@ -1309,6 +1642,7 @@ export default function App() {
               <IconLibraryTab
                 selectedIconPath={selectedIconPath}
                 selectedRemoteUrl={previewImageUrl}
+                gridSizePx={iconGridSize}
                 onSelectIcon={selectCustomImagePath}
                 onSelectRemoteIcon={(assetUrl) => {
                   void selectRemoteIcon(assetUrl);
@@ -1329,6 +1663,35 @@ export default function App() {
             </Suspense>
           )}
         </section>
+
+        {showCollectionsPanel && (
+          <CollectionsPanel
+            collections={workspaceCollections}
+            smartFilter={librarySmartFilter}
+            activeCollectionId={libraryActiveCollectionId}
+            currentTab={currentTab}
+            onSelectSmartFilter={(filter) => {
+              setLibrarySmartFilter(filter);
+              setLibraryActiveCollectionId(null);
+              setCurrentTab("my_library");
+            }}
+            onSelectCollection={(colId) => {
+              setLibrarySmartFilter("collection");
+              setLibraryActiveCollectionId(colId);
+              setCurrentTab("my_library");
+            }}
+            onImportToCollection={(colId) => {
+              setLibrarySmartFilter("collection");
+              setLibraryActiveCollectionId(colId);
+              setCurrentTab("my_library");
+              setOpenImporterToken((v) => v + 1);
+            }}
+            onRefreshCollections={bumpLibraryRefresh}
+            onShowStatus={showStatus}
+            onClosePanel={() => setShowCollectionsPanel(false)}
+          />
+        )}
+        </div>
       </main>
 
       {/* History Modal */}
@@ -1480,8 +1843,17 @@ export default function App() {
             isOpen={showSettingsModal}
             onClose={() => setShowSettingsModal(false)}
             themePreference={themePreference}
-            onChangeThemePreference={setThemePreference}
+            onChangeThemePreference={previewThemePreference}
+            onCommitThemePreference={(nextTheme) => {
+              userChangedThemeRef.current = true;
+              themePersistSeqRef.current += 1;
+              setThemePreference(nextTheme);
+            }}
+            onClearThemePreview={clearThemePreview}
             onSettingsChanged={(next) => {
+              userChangedThemeRef.current = true;
+              themePersistSeqRef.current += 1;
+              appSettingsRef.current = next;
               setAppSettings(next);
               bumpLibraryRefresh();
             }}

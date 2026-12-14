@@ -45,8 +45,13 @@ pub fn should_auto_enable_classic(
     classic_enabled: bool,
     win11_enabled: bool,
 ) -> bool {
+    let is_portable_dir = exe_path
+        .parent()
+        .and_then(|dir| crate::storage::portable::detect_portable_ini(dir, false))
+        .is_some();
     !is_dev_build
         && !is_dev_executable(exe_path)
+        && !is_portable_dir
         && !settings.classic_opt_out
         && settings.preferred_mode != "win11_modern"
         && !classic_enabled

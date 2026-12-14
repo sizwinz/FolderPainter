@@ -5,6 +5,7 @@ interface CachedIconImageProps {
   src: string;
   alt: string;
   className?: string;
+  style?: React.CSSProperties;
 }
 
 export const ICON_CACHE_NAME = "folderpainter-icons-v1";
@@ -134,6 +135,7 @@ export const CachedIconImage: React.FC<CachedIconImageProps> = ({
   src,
   alt,
   className = "",
+  style,
 }) => {
   const initialDirect = isDirectLocalUrl(src) ? src : getCachedEntry(src) || "";
   const [imageSrc, setImageSrc] = useState<string>(initialDirect);
@@ -223,6 +225,7 @@ export const CachedIconImage: React.FC<CachedIconImageProps> = ({
           decoding="async"
           onLoad={() => setIsLoaded(true)}
           onError={() => setHasError(true)}
+          style={style}
           className={`${className} transition-opacity duration-150 ${
             isLoaded ? "opacity-100" : "opacity-0"
           }`}

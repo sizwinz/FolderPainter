@@ -26,6 +26,7 @@ interface IconGridProps {
     designMeta?: StagedDesignMeta | null
   ) => void;
   onShowStatus?: (msg: StatusMessage) => void;
+  gridSizePx?: number;
 }
 
 import defaultFolderPng from "../assets/windows_default_folder.png";
@@ -130,20 +131,29 @@ function hexToFilter(hex?: string): string | undefined {
 export function WindowsFolderIcon({
   color,
   className = "w-7 h-7",
+  style,
 }: {
   color?: string;
   className?: string;
+  style?: React.CSSProperties;
 }) {
   const key = color?.toLowerCase().trim() || "default";
   const hasPreset = key in FOLDER_COLOR_MAP;
   const iconSrc = hasPreset ? FOLDER_COLOR_MAP[key] : defaultFolderPng;
   const filterStyle = !hasPreset && color?.startsWith("#") ? hexToFilter(color) : undefined;
+  const mergedStyle =
+    filterStyle || style
+      ? {
+          ...(style ?? {}),
+          ...(filterStyle ? { filter: filterStyle } : {}),
+        }
+      : undefined;
 
   return (
     <img
       src={iconSrc}
       alt="Folder"
-      style={filterStyle ? { filter: filterStyle } : undefined}
+      style={mergedStyle}
       className={`${className} object-contain select-none`}
       draggable={false}
     />
@@ -156,7 +166,10 @@ export const IconGrid: React.FC<IconGridProps> = ({
   onSyncHsl,
   onSavedToLibrary,
   onShowStatus,
+  gridSizePx = 98,
 }) => {
+  const boxPx = Math.max(40, Math.round(gridSizePx * 0.56));
+  const folderPx = Math.max(32, Math.round(gridSizePx * 0.44));
   const { t } = useLanguage();
   const [presets, setPresets] = useState<PresetColor[]>([]);
   const [presetLoadError, setPresetLoadError] = useState<string | null>(null);
@@ -267,7 +280,11 @@ export const IconGrid: React.FC<IconGridProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5 sm:gap-3">
+      <div
+        data-icon-grid
+        className="grid gap-2.5 sm:gap-3"
+        style={{ gridTemplateColumns: `repeat(auto-fill,minmax(${gridSizePx}px,1fr))` }}
+      >
         {presets.map((preset) => {
           const isLoading = loadingPreset === preset.hex;
           const isSelected =
@@ -300,13 +317,17 @@ export const IconGrid: React.FC<IconGridProps> = ({
               }`}
             >
               <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
-                style={{ backgroundColor: `${preset.hex}18` }}
+                className="rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
+                style={{ width: boxPx, height: boxPx, backgroundColor: `${preset.hex}18` }}
               >
                 {isLoading ? (
                   <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
                 ) : (
-                  <WindowsFolderIcon color={preset.hex} className="w-11 h-11 drop-shadow-xs" />
+                  <WindowsFolderIcon
+                    color={preset.hex}
+                    style={{ width: folderPx, height: folderPx }}
+                    className="drop-shadow-xs"
+                  />
                 )}
               </div>
 

@@ -134,15 +134,18 @@ export async function loadOfflineCatalog(): Promise<LoadedOfflineCatalog> {
   return cachedCatalogPromise;
 }
 
-export function normalizeOnlineIcon(item: OnlineCatalogIcon): NormalizedVectorIcon {
+export function normalizeOnlineIcon(
+  item: OnlineCatalogIcon,
+  isOfflineSaved = false
+): NormalizedVectorIcon {
   return {
     id: item.id,
     name: item.name,
-    category: item.set_name,
+    category: item.category || item.set_name,
     sourceName: item.set_name,
     license: item.license,
     attribution: item.attribution,
-    isOnline: true,
+    isOnline: !isOfflineSaved,
     width: item.width || 24,
     height: item.height || 24,
     mode: item.mode ?? 1,

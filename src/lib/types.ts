@@ -1,3 +1,5 @@
+import type { AppLanguage } from "./i18n";
+
 export interface PresetColor {
   name: string;
   hex: string;
@@ -129,6 +131,11 @@ export interface CollectionItem {
   id: string;
   title: string;
   author?: CollectionAuthor;
+  contributors?: CollectionAuthor[];
+  source_name?: string;
+  source_url?: string;
+  license_note?: string;
+  icon_count?: number;
 }
 
 export interface IconAsset {
@@ -143,6 +150,10 @@ export interface IconItem {
   library?: string;
   tags?: string[];
   assets: IconAsset[];
+  preview_url?: string;
+  author?: CollectionAuthor;
+  source_name?: string;
+  license_note?: string;
 }
 
 export interface CatalogResponse {
@@ -314,7 +325,7 @@ export interface LibrarySettings {
   hide_builtin_collections: boolean;
   hide_online_collections: boolean;
   community_catalog_url?: string | null;
-  language?: "en" | "zh-CN";
+  language?: AppLanguage;
   theme?: "light" | "dark" | "system";
   auto_check_updates?: boolean;
   confirm_before_destructive?: boolean;
@@ -748,6 +759,7 @@ export interface OnlineCatalogIcon {
   height: number;
   mode: number;
   shapes: SafeSvgShape[];
+  category?: string | null;
 }
 
 export interface OnlineIconSearchResponse {
@@ -756,4 +768,65 @@ export interface OnlineIconSearchResponse {
   from_cache: boolean;
   sets: OnlineIconSetSpec[];
   items: OnlineCatalogIcon[];
+}
+
+export interface OfflineDownloadedIcon {
+  id: string;
+  name: string;
+  file_name: string;
+  file_path: string;
+  preview_data_url?: string | null;
+  author?: CollectionAuthor | null;
+  source_name?: string | null;
+  license_note?: string | null;
+}
+
+export interface OfflineDownloadedCollection {
+  collection_id: string;
+  title: string;
+  folder_path: string;
+  source_name?: string | null;
+  source_url?: string | null;
+  license_note?: string | null;
+  contributors: CollectionAuthor[];
+  downloaded_at: number;
+  icon_count: number;
+  icons: OfflineDownloadedIcon[];
+}
+
+export interface OfflinePackProgressPayload {
+  collection_id: string;
+  title: string;
+  processed: number;
+  total: number;
+  current_icon: string;
+}
+
+export interface OfflinePackDownloadReport {
+  collection_id: string;
+  title: string;
+  folder_path: string;
+  library_collection_id?: string | null;
+  downloaded_count: number;
+  skipped_existing_count: number;
+  failed_count: number;
+  cancelled: boolean;
+  warnings: string[];
+}
+
+export interface OfflineIconifySetBundle {
+  prefix: string;
+  name: string;
+  license: string;
+  author: string;
+  downloaded_at: number;
+  icon_count: number;
+  categories: string[];
+  items: OnlineCatalogIcon[];
+}
+
+export interface PortableStatusInfo {
+  is_portable: boolean;
+  ini_path: string | null;
+  data_root: string;
 }

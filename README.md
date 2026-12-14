@@ -27,10 +27,10 @@ FolderPainter is a free, open-source Windows app for customizing folder icons. G
 
 - **Pick any color.** Start with a preset or mix your own shade.
 - **Create something personal.** Add stickers, photos, and text in the icon designer.
-- **Find more icons.** Explore the 5,000+ Gallery, browse over 8,000 built-in offline icons, or import your own images and icons.
+- **Find more icons.** Explore the Community Gallery, browse over 8,000 built-in offline icons, or import your own images and icons.
 - **Keep your favorites close.** Save icons to My Icons, organize them into collections, and pin favorites to the Explorer menu.
 - **Work your way.** Paint folders from the app or the Explorer right-click menu, and use undo and redo when you change your mind.
-- **Make it comfortable.** Choose a light or dark theme and use FolderPainter in English or Simplified Chinese.
+- **Make it comfortable.** Choose a light, dark, or system theme in 10 languages: English, Simplified and Traditional Chinese, Japanese, Korean, Spanish, French, German, Portuguese (Brazil), and Russian.
 
 ## Download
 
@@ -47,12 +47,12 @@ Windows may show a SmartScreen warning because the installer is not digitally si
 | Create custom icons | Organize your icons |
 | --- | --- |
 | [![FolderPainter icon designer with a cat sticker](docs/screenshots/designer.png)](docs/screenshots/designer.png) | [![My Icons library with collections and saved icons](docs/screenshots/my-icons.png)](docs/screenshots/my-icons.png) |
-| **Explore the 5,000+ Gallery** | **Browse offline icons** |
-| [![FolderPainter gallery showing folder icon collections](docs/screenshots/gallery.png)](docs/screenshots/gallery.png) | [![Offline folder icon catalog with color and category filters](docs/screenshots/offline-icons.png)](docs/screenshots/offline-icons.png) |
+| **Explore the Community Gallery** | **Browse offline icons** |
+| [![FolderPainter community gallery showing folder icon collections](docs/screenshots/gallery.png)](docs/screenshots/gallery.png) | [![Offline folder icon catalog with color and category filters](docs/screenshots/offline-icons.png)](docs/screenshots/offline-icons.png) |
 
 ## Your icons, your choice
 
-Your saved icons and collections stay on your computer. The built-in colors, designer, and offline icon catalog work without an internet connection. The 5,000+ Gallery, optional online icon sets, and update checks use the internet. You can manage online options and update checks in Settings.
+Your saved icons and collections stay on your computer. The built-in colors, designer, and offline icon catalog work without an internet connection. The Community Gallery, optional online icon sets, and update checks use the internet. You can manage online options and update checks in Settings.
 
 Read more in the [privacy and network guide](docs/privacy-and-network.md).
 

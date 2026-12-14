@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useLanguage } from "../lib/i18n";
 import {
   applyIcon,
+  applyIconBatch,
   cancelCurrentOperation,
   dismissHistoryEntry,
   downloadAndConvertIcon,
@@ -14,6 +15,7 @@ import {
   recoverInterruptedOperation,
   redoLast,
   restoreIcon,
+  restoreIconBatch,
   takeLaunchFolder,
   undoLast,
   undoSpecific,
@@ -38,8 +40,23 @@ export interface ConflictPromptState {
   outcome: UndoActionOutcome;
 }
 
+function dedupeFolderPaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of paths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 export function useFolderIcon() {
   const { t } = useLanguage();
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [currentFolderIcon, setCurrentFolderIcon] = useState<string | null>(null);
   const [folderCurrentPreviewUrl, setFolderCurrentPreviewUrl] = useState<string | null>(null);
@@ -70,6 +87,7 @@ export function useFolderIcon() {
   });
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
   const selectedFolderRef = useRef<string | null>(selectedFolder);
+  const selectedFoldersRef = useRef<string[]>(selectedFolders);
   const selectedIconPathRef = useRef<string | null>(selectedIconPath);
   const folderLoadSeqRef = useRef<number>(0);
   const remoteSelectSeqRef = useRef<number>(0);
@@ -77,6 +95,10 @@ export function useFolderIcon() {
   useEffect(() => {
     selectedFolderRef.current = selectedFolder;
   }, [selectedFolder]);
+
+  useEffect(() => {
+    selectedFoldersRef.current = selectedFolders;
+  }, [selectedFolders]);
 
   useEffect(() => {
     selectedIconPathRef.current = selectedIconPath;
@@ -228,27 +250,85 @@ export function useFolderIcon() {
     };
   }, []);
 
-  const selectFolder = async (folder: string) => {
+  const clearFolders = async () => {
+    folderLoadSeqRef.current += 1;
+    selectedFoldersRef.current = [];
+    setSelectedFolders([]);
+    selectedFolderRef.current = null;
+    setSelectedFolder(null);
+    setCurrentFolderIcon(null);
+    setFolderCurrentPreviewUrl(null);
+    setFolderDesignInfo(null);
+    setSelectedIconPath(null);
+    setStagedDesign(null);
+    setPreviewColorHex(null);
+    setShowingFolderCurrentIcon(false);
+    const defaultPreview = await getDefaultFolderPreview().catch(() => null);
+    if (defaultPreview) {
+      setPreviewImageUrl(defaultPreview);
+    }
+  };
+
+  const selectFolders = async (folders: string[], append = false) => {
     setStatusMessage(null);
-    if (!folder) {
-      folderLoadSeqRef.current += 1;
-      setSelectedFolder(null);
-      setCurrentFolderIcon(null);
-      setFolderCurrentPreviewUrl(null);
-      setFolderDesignInfo(null);
-      setSelectedIconPath(null);
-      setStagedDesign(null);
-      setPreviewColorHex(null);
-      setShowingFolderCurrentIcon(false);
-      const defaultPreview = await getDefaultFolderPreview().catch(() => null);
-      if (defaultPreview) {
-        setPreviewImageUrl(defaultPreview);
+    const cleaned = dedupeFolderPaths(folders);
+    if (!append) {
+      if (cleaned.length === 0) {
+        await clearFolders();
+        return;
       }
+      selectedFoldersRef.current = cleaned;
+      setSelectedFolders(cleaned);
+      selectedFolderRef.current = cleaned[0];
+      setSelectedFolder(cleaned[0]);
+      await loadFolderIcon(cleaned[0], !selectedIconPathRef.current);
       return;
     }
 
+    if (cleaned.length === 0) return;
+    const merged = dedupeFolderPaths([...selectedFoldersRef.current, ...cleaned]);
+    selectedFoldersRef.current = merged;
+    setSelectedFolders(merged);
+    if (!selectedFolderRef.current) {
+      selectedFolderRef.current = merged[0];
+      setSelectedFolder(merged[0]);
+      await loadFolderIcon(merged[0], !selectedIconPathRef.current);
+    }
+  };
+
+  const addFolders = async (folders: string[]) => {
+    await selectFolders(folders, true);
+  };
+
+  const removeFolder = async (folder: string) => {
+    setStatusMessage(null);
+    const key = folder.trim().toLowerCase();
+    const next = selectedFoldersRef.current.filter((item) => item.toLowerCase() !== key);
+    if (next.length === 0) {
+      await clearFolders();
+      return;
+    }
+    selectedFoldersRef.current = next;
+    setSelectedFolders(next);
+    if (selectedFolderRef.current?.toLowerCase() === key) {
+      selectedFolderRef.current = next[0];
+      setSelectedFolder(next[0]);
+      await loadFolderIcon(next[0], !selectedIconPathRef.current);
+    }
+  };
+
+  const previewFolder = async (folder: string) => {
+    selectedFolderRef.current = folder;
     setSelectedFolder(folder);
-    await loadFolderIcon(folder, true);
+    await loadFolderIcon(folder, !selectedIconPathRef.current);
+  };
+
+  const selectFolder = async (folder: string) => {
+    if (!folder) {
+      await clearFolders();
+      return;
+    }
+    await selectFolders([folder], false);
   };
 
   const selectColorPreset = (
@@ -434,7 +514,13 @@ export function useFolderIcon() {
   };
 
   const apply = async () => {
-    if (!selectedFolder) {
+    const targets =
+      selectedFoldersRef.current.length > 0
+        ? selectedFoldersRef.current
+        : selectedFolder
+          ? [selectedFolder]
+          : [];
+    if (targets.length === 0) {
       setStatusMessage({ text: t("Select a target folder first."), type: "error" });
       return;
     }
@@ -448,15 +534,25 @@ export function useFolderIcon() {
     setStatusMessage(null);
 
     try {
-      const res = await applyIcon(
-        selectedFolder,
-        selectedIconPath,
-        applyToSubfolders,
-        portableMode,
-        stagedDesign?.designJson ?? null,
-        stagedDesign?.sourceIconId ?? null
-      );
-      await loadFolderIcon(selectedFolder, true);
+      const res =
+        targets.length === 1
+          ? await applyIcon(
+              targets[0],
+              selectedIconPath,
+              applyToSubfolders,
+              portableMode,
+              stagedDesign?.designJson ?? null,
+              stagedDesign?.sourceIconId ?? null
+            )
+          : await applyIconBatch(
+              targets,
+              selectedIconPath,
+              applyToSubfolders,
+              portableMode,
+              stagedDesign?.designJson ?? null,
+              stagedDesign?.sourceIconId ?? null
+            );
+      await loadFolderIcon(selectedFolderRef.current || targets[0], true);
       await refreshUndoState();
       if (res.status === "completed") {
         setLibraryRefreshToken((prev) => prev + 1);
@@ -474,7 +570,13 @@ export function useFolderIcon() {
   };
 
   const restore = async () => {
-    if (!selectedFolder) {
+    const targets =
+      selectedFoldersRef.current.length > 0
+        ? selectedFoldersRef.current
+        : selectedFolder
+          ? [selectedFolder]
+          : [];
+    if (targets.length === 0) {
       setStatusMessage({ text: t("Select a target folder first."), type: "error" });
       return;
     }
@@ -484,13 +586,16 @@ export function useFolderIcon() {
     setStatusMessage(null);
 
     try {
-      const res = await restoreIcon(selectedFolder, applyToSubfolders);
+      const res =
+        targets.length === 1
+          ? await restoreIcon(targets[0], applyToSubfolders)
+          : await restoreIconBatch(targets, applyToSubfolders);
       if (res.status === "completed") {
         setSelectedIconPath(null);
         setStagedDesign(null);
         setPreviewColorHex(null);
       }
-      await loadFolderIcon(selectedFolder, true);
+      await loadFolderIcon(selectedFolderRef.current || targets[0], true);
       await refreshUndoState();
       setStatusMessage(formatBatchOutcome(res, "restored"));
     } catch (err: unknown) {
@@ -673,6 +778,7 @@ export function useFolderIcon() {
   }, []);
 
   return {
+    selectedFolders,
     selectedFolder,
     currentFolderIcon,
     folderCurrentPreviewUrl,
@@ -694,6 +800,11 @@ export function useFolderIcon() {
     undoInfo,
     statusMessage,
     selectFolder,
+    selectFolders,
+    addFolders,
+    removeFolder,
+    clearFolders,
+    previewFolder,
     selectColorPreset,
     selectRemoteIcon,
     selectCustomImagePath,

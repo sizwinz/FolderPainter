@@ -1,4 +1,4 @@
-import type { KeyboardEvent, RefObject } from "react";
+import type { KeyboardEvent, MouseEvent, RefObject } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -38,15 +38,17 @@ interface LibraryGridProps {
   onStartEditCollection: (col: LibraryCollection) => void;
   onOpenDetails: () => void;
   onOpenImportPanel: () => void;
+  onImportToCollection?: () => void;
   onGoToStudio?: () => void;
   onGridKeyDown: (e: KeyboardEvent, idx: number) => void;
-  onActivateIcon: (icon: LibraryIconView) => void;
+  onCardClick: (icon: LibraryIconView, idx: number, e: MouseEvent) => void;
   onToggleSelectId: (id: string) => void;
   onInspectIcon: (iconId: string) => void;
   onTogglePinned: (icon: LibraryIconView) => void;
   onToggleFavorite: (ids: string[], nextFav: boolean) => void;
   onMarkPreviewBroken: (iconId: string) => void;
   onShowMore: () => void;
+  gridSizePx?: number;
 }
 
 export function LibraryGrid({
@@ -72,17 +74,20 @@ export function LibraryGrid({
   onStartEditCollection,
   onOpenDetails,
   onOpenImportPanel,
+  onImportToCollection,
   onGoToStudio,
   onGridKeyDown,
-  onActivateIcon,
+  onCardClick,
   onToggleSelectId,
   onInspectIcon,
   onTogglePinned,
   onToggleFavorite,
   onMarkPreviewBroken,
   onShowMore,
+  gridSizePx = 112,
 }: LibraryGridProps) {
   const { t } = useLanguage();
+  const iconPx = Math.max(36, Math.round(gridSizePx * 0.44));
 
   return (
     <div className="flex-1 min-w-0 flex flex-col gap-2 min-h-0">
@@ -130,6 +135,13 @@ export function LibraryGrid({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => (onImportToCollection ? onImportToCollection() : onOpenImportPanel())}
+              className="px-2.5 py-1 rounded bg-indigo-500 hover:bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              {t("Import Here")}
+            </button>
             <button
               type="button"
               onClick={() => onStartEditCollection(activeCollection)}
@@ -212,7 +224,9 @@ export function LibraryGrid({
       ) : (
         <div
           ref={gridRef}
-          className="flex-1 min-h-0 overflow-y-auto grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2.5 content-start pr-1"
+          data-icon-grid
+          className="flex-1 min-h-0 overflow-y-auto grid gap-2.5 content-start pr-1"
+          style={{ gridTemplateColumns: `repeat(auto-fill,minmax(${gridSizePx}px,1fr))` }}
         >
           {visibleIcons.map((icon, idx) => {
             const isSelected = selectedIds.has(icon.id);
@@ -225,12 +239,15 @@ export function LibraryGrid({
                 key={icon.id}
                 data-icon-card
                 tabIndex={0}
+                aria-selected={isSelected}
                 onKeyDown={(e) => onGridKeyDown(e, idx)}
-                onClick={() => onActivateIcon(icon)}
+                onClick={(e) => onCardClick(icon, idx, e)}
                 className={`group relative rounded-xl p-2.5 border text-left transition-all cursor-pointer flex flex-col items-center gap-1.5 outline-none focus:ring-2 focus:ring-indigo-500 ${
-                  isFocused
-                    ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15 shadow-sm"
-                    : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 hover:border-zinc-300 dark:hover:border-zinc-700"
+                  isSelected
+                    ? "border-indigo-500 ring-2 ring-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/20 shadow-sm"
+                    : isFocused
+                      ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15 shadow-sm"
+                      : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 hover:border-zinc-300 dark:hover:border-zinc-700"
                 }`}
               >
                 {/* Selection checkbox + Favorite / Pin top bar */}
@@ -315,12 +332,16 @@ export function LibraryGrid({
                     loading="lazy"
                     decoding="async"
                     onError={() => onMarkPreviewBroken(icon.id)}
-                    className={`w-12 h-12 object-contain ${
+                    style={{ width: iconPx, height: iconPx }}
+                    className={`object-contain ${
                       icon.file_exists === false ? "opacity-55 grayscale" : ""
                     }`}
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[10px] font-bold text-zinc-400">
+                  <div
+                    style={{ width: iconPx, height: iconPx }}
+                    className="rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-[10px] font-bold text-zinc-400"
+                  >
                     ICO
                   </div>
                 )}

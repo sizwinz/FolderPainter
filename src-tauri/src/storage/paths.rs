@@ -1,25 +1,49 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub data_root: PathBuf,
     pub legacy_root: PathBuf,
+    pub portable_ini_path: Option<PathBuf>,
 }
 
 impl AppPaths {
     pub fn default_local() -> Result<Self, String> {
+        let force_portable = std::env::args_os().any(|a| a == "--portable")
+            || std::env::var("FOLDERPAINTER_PORTABLE")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            && let Some(ini_path) =
+                crate::storage::portable::detect_portable_ini(&exe_dir, force_portable)
+        {
+            return Ok(Self::portable(&exe_dir, ini_path));
+        }
         let local = dirs::data_local_dir()
             .ok_or_else(|| "Could not locate LocalAppData directory".to_string())?;
         Ok(Self {
             data_root: local.join("com.folderpainter.app"),
             legacy_root: local.join("FolderPainter"),
+            portable_ini_path: None,
         })
+    }
+
+    pub fn portable(exe_dir: &Path, ini_path: PathBuf) -> Self {
+        let data_root = exe_dir.join("data");
+        Self {
+            legacy_root: data_root.join("legacy"),
+            data_root,
+            portable_ini_path: Some(ini_path),
+        }
     }
 
     pub fn with_roots(data_root: PathBuf, legacy_root: PathBuf) -> Self {
         Self {
             data_root,
             legacy_root,
+            portable_ini_path: None,
         }
     }
 
@@ -67,6 +91,14 @@ impl AppPaths {
         self.data_root.join("backups")
     }
 
+    pub fn offline_packs_dir(&self) -> PathBuf {
+        self.data_root.join("offline_packs")
+    }
+
+    pub fn offline_sets_dir(&self) -> PathBuf {
+        self.data_root.join("offline_sets")
+    }
+
     pub fn legacy_history_file(&self) -> PathBuf {
         self.legacy_root.join("history.json")
     }
@@ -98,6 +130,8 @@ impl AppPaths {
             &self.cache_dir(),
             &self.context_menu_dir(),
             &self.backups_dir(),
+            &self.offline_packs_dir(),
+            &self.offline_sets_dir(),
         ] {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("Failed to create directory {}: {}", dir.display(), e))?;

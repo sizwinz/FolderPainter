@@ -3,7 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
   --scrollbar-thumb-active: rgba(0, 0, 0, 0.48);
@@ -24,6 +24,7 @@ html.dark, .dark {
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
+  html,
   body {
     margin: 0;
     padding: 0;
@@ -35,8 +36,21 @@ html.dark, .dark {
     color: #09090b;
   }
 
+  html.dark,
   .dark body {
     background-color: #09090b;
+    color: #fafafa;
+  }
+
+  select option,
+  select optgroup {
+    background-color: #ffffff;
+    color: #09090b;
+  }
+
+  .dark select option,
+  .dark select optgroup {
+    background-color: #18181b;
     color: #fafafa;
   }
 }

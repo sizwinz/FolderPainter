@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
@@ -25,8 +26,20 @@ test("README showcases the current application screens", () => {
   }
 });
 
-function parseZhDictionary() {
-  const raw = fs.readFileSync(path.join(repoRoot, "src/lib/zh.ts"), "utf8");
+const LOCALE_FILES = [
+  ["zh-CN", "src/lib/zh.ts"],
+  ["zh-TW", "src/lib/locales/zh-TW.ts"],
+  ["ja", "src/lib/locales/ja.ts"],
+  ["ko", "src/lib/locales/ko.ts"],
+  ["es", "src/lib/locales/es.ts"],
+  ["fr", "src/lib/locales/fr.ts"],
+  ["de", "src/lib/locales/de.ts"],
+  ["pt-BR", "src/lib/locales/pt-BR.ts"],
+  ["ru", "src/lib/locales/ru.ts"],
+];
+
+function parseLocaleDictionary(relPath) {
+  const raw = fs.readFileSync(path.join(repoRoot, relPath), "utf8");
   const entries = [];
   const lineRegex = /^\s*"((?:[^"\\]|\\.)+)":\s*"((?:[^"\\]|\\.)*)",?\s*$/gm;
   let match;
@@ -36,6 +49,10 @@ function parseZhDictionary() {
     entries.push([key, val]);
   }
   return entries;
+}
+
+function parseZhDictionary() {
+  return parseLocaleDictionary("src/lib/zh.ts");
 }
 
 test("zh-CN translations preserve interpolation placeholders and exclude empty strings", () => {
@@ -52,6 +69,50 @@ test("zh-CN translations preserve interpolation placeholders and exclude empty s
       );
     }
     assert.ok(!val.includes("SF Symbol"), `Unverified SF Symbol string in translation: ${val}`);
+  }
+});
+
+test("all supported non-English locales maintain full key parity, placeholders, and formatting rules", () => {
+  const baseEntries = parseZhDictionary();
+  const baseKeys = new Set(baseEntries.map(([k]) => k));
+
+  for (const [code, relPath] of LOCALE_FILES) {
+    if (code === "zh-CN") continue;
+    const fullPath = path.join(repoRoot, relPath);
+    assert.ok(fs.existsSync(fullPath), `Missing locale file for ${code}: ${relPath}`);
+    const entries = parseLocaleDictionary(relPath);
+    const seen = new Set();
+    const duplicates = [];
+    for (const [key, val] of entries) {
+      if (seen.has(key)) duplicates.push(key);
+      seen.add(key);
+      assert.ok(val.trim().length > 0, `[${code}] Empty translation for "${key}"`);
+      const keyVars = [...key.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]);
+      for (const v of keyVars) {
+        assert.ok(
+          val.includes(`{${v}}`),
+          `[${code}] Translation for "${key}" is missing placeholder {${v}} in "${val}"`
+        );
+      }
+      assert.ok(!val.includes("SF Symbol"), `[${code}] Unverified SF Symbol string in "${val}"`);
+      assert.ok(
+        !val.includes("\u2014") && !val.includes("&mdash;"),
+        `[${code}] Em dash not allowed in "${val}"`
+      );
+    }
+    assert.equal(duplicates.length, 0, `[${code}] Duplicate keys: ${duplicates.slice(0, 5).join(", ")}`);
+    const missing = [...baseKeys].filter((k) => !seen.has(k));
+    const extra = [...seen].filter((k) => !baseKeys.has(k));
+    assert.equal(
+      missing.length,
+      0,
+      `[${code}] Missing ${missing.length} keys (first: ${missing.slice(0, 5).join(" | ")})`
+    );
+    assert.equal(
+      extra.length,
+      0,
+      `[${code}] Unexpected ${extra.length} extra keys (first: ${extra.slice(0, 5).join(" | ")})`
+    );
   }
 });
 
@@ -196,7 +257,7 @@ test("main workspace uses container queries and auto-fill grids so narrow panes 
   assert.ok(!librarySrc.includes("md:w-60"), "My Icons inspector must not force a permanent md:w-60 column alongside collections rail");
   assert.match(librarySrc, /setFocusedIconId\(\(prev\) =>\s*prev && groupFiltered\.some\(\(i\) => i\.id === prev\) \? prev : null/s);
   assert.match(designerSrc, /@xl:flex-row/, "Designer studio must switch layout by container width rather than full viewport lg:");
-  assert.match(gridSrc, /grid-cols-\[repeat\(auto-fill,minmax\(98px,1fr\)\)\]/);
+  assert.match(gridSrc, /repeat\(auto-fill,\s*minmax\(/);
   assert.match(packsSrc, /grid-cols-\[repeat\(auto-fill,minmax\(210px,1fr\)\)\]/);
 });
 
@@ -227,4 +288,148 @@ test("legacy icon discovery supports persistent Never show ignore and thumbnail 
   assert.match(librarySrc, /Never show/);
   assert.match(librarySrc, /item\.preview_data_url/);
   assert.match(settingsSrc, /hide_legacy_discovery_banner/);
+});
+
+test("pre-paint theme bootstrap stays CSP-safe and normalizes stored themes", () => {
+  const indexHtml = fs.readFileSync(path.join(repoRoot, "index.html"), "utf8");
+  const scriptSrc = fs.readFileSync(path.join(repoRoot, "public/theme-init.js"), "utf8");
+  assert.match(indexHtml, /<meta\s+name="color-scheme"\s+content="light"\s*\/>/);
+  assert.match(indexHtml, /<script\s+src="\/theme-init\.js"><\/script>/);
+  assert.ok(fs.existsSync(path.join(repoRoot, "dist/theme-init.js")), "Expected dist/theme-init.js after build");
+
+  const runBootstrap = (storedValue, osDark) => {
+    const classSet = new Set();
+    let metaContent = "light";
+    const root = {
+      classList: {
+        toggle(name, force) {
+          if (force) classSet.add(name);
+          else classSet.delete(name);
+        },
+      },
+      dataset: {},
+      style: {},
+    };
+    const sandbox = {
+      window: {
+        localStorage: {
+          getItem: () => storedValue,
+        },
+        matchMedia: () => ({ matches: osDark }),
+      },
+      document: {
+        documentElement: root,
+        querySelector: (selector) =>
+          selector === 'meta[name="color-scheme"]'
+            ? { setAttribute: (_name, val) => { metaContent = val; } }
+            : null,
+      },
+    };
+    vm.runInNewContext(scriptSrc, sandbox);
+    return {
+      isDark: classSet.has("dark"),
+      dataTheme: root.dataset.theme,
+      colorScheme: root.style.colorScheme,
+      metaContent,
+    };
+  };
+
+  assert.deepEqual(runBootstrap("  DARK ", false), {
+    isDark: true,
+    dataTheme: "dark",
+    colorScheme: "dark",
+    metaContent: "dark",
+  });
+  assert.deepEqual(runBootstrap("system", false), {
+    isDark: false,
+    dataTheme: "light",
+    colorScheme: "light",
+    metaContent: "light",
+  });
+  assert.deepEqual(runBootstrap("system", true), {
+    isDark: true,
+    dataTheme: "dark",
+    colorScheme: "dark",
+    metaContent: "dark",
+  });
+  assert.deepEqual(runBootstrap("invalid", true), {
+    isDark: false,
+    dataTheme: "light",
+    colorScheme: "light",
+    metaContent: "light",
+  });
+});
+
+test("dropdown menus sit inside elevated stacking contexts above tab content", () => {
+  const appSrc = fs.readFileSync(path.join(repoRoot, "src/App.tsx"), "utf8");
+  const librarySrc = fs.readFileSync(path.join(repoRoot, "src/components/MyLibraryTab.tsx"), "utf8");
+
+  const headerTag = appSrc.match(/<header\s+className="([^"]+)"/);
+  assert.ok(headerTag, "Expected <header> element in src/App.tsx");
+  assert.match(
+    headerTag[1],
+    /\brelative\b.*\bz-30\b|\bz-30\b.*\brelative\b/,
+    "Header must establish relative z-30 stacking context above @container tab content"
+  );
+
+  const sectionTag = appSrc.match(/<section\s+className="([^"]*@container[^"]*)"/);
+  assert.ok(sectionTag, "Expected @container <section> element in src/App.tsx");
+  assert.match(
+    sectionTag[1],
+    /\brelative\b.*\bz-0\b|\bz-0\b.*\brelative\b/,
+    "Main tab <section> must establish relative z-0 stacking context below header"
+  );
+
+  const toolbarMatch = librarySrc.match(
+    /\{\/\* Streamlined Top Toolbar \*\/\}\s*<div\s+className="([^"]+)"/
+  );
+  assert.ok(toolbarMatch, "Expected MyLibraryTab top toolbar element");
+  assert.match(
+    toolbarMatch[1],
+    /\brelative\b.*\bz-20\b|\bz-20\b.*\brelative\b/,
+    "MyLibraryTab toolbar must establish relative z-20 stacking context above sibling bars"
+  );
+});
+
+test("live app and CSP exclude FolderIco APIs and allow upstream GitHub raw imagery", () => {
+  const conf = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "src-tauri/tauri.conf.json"), "utf8")
+  );
+  const csp = conf?.app?.security?.csp ?? "";
+  assert.doesNotMatch(csp, /folderico\.com/i, "CSP must not allow folderico.com domains");
+  assert.match(csp, /img-src[^;]*https:\/\/raw\.githubusercontent\.com/);
+  assert.match(csp, /connect-src[^;]*https:\/\/raw\.githubusercontent\.com/);
+
+  const gallerySrc = fs.readFileSync(path.join(repoRoot, "src/components/FolderGalleryView.tsx"), "utf8");
+  assert.doesNotMatch(gallerySrc, /\bfolderico\b|folderico\.com/i, "FolderGalleryView must not reference FolderIco");
+  assert.match(gallerySrc, /collection-credits-/);
+
+  const iconLibraryRs = fs.readFileSync(
+    path.join(repoRoot, "src-tauri/src/commands/icon_library.rs"),
+    "utf8"
+  );
+  const prodPart = iconLibraryRs.split("#[cfg(test)]")[0];
+  assert.doesNotMatch(prodPart, /api\.folderico\.com|static\.folderico\.com/i);
+  assert.match(prodPart, /raw\.githubusercontent\.com/);
+  assert.match(prodPart, /api\.github\.com/);
+});
+
+test("portable packaging script, npm script, and WebView2 window config are configured", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  assert.ok(pkg.scripts?.["build:portable"], "package.json must expose build:portable script");
+
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "src-tauri/tauri.conf.json"), "utf8")
+  );
+  assert.equal(
+    tauriConf?.app?.windows?.[0]?.create,
+    false,
+    "Main window must set create: false so portable WebView2 data_directory can be attached in setup()"
+  );
+
+  const scriptPath = path.join(repoRoot, "scripts/build-portable.ps1");
+  assert.ok(fs.existsSync(scriptPath), "Expected scripts/build-portable.ps1");
+  const scriptText = fs.readFileSync(scriptPath, "utf8");
+  assert.match(scriptText, /portable\.ini/);
+  assert.match(scriptText, /FolderPainter_.*portable\.zip/i);
 });

@@ -25,6 +25,9 @@ import { useLanguage } from "../lib/i18n";
 import { clearMemoryIconCache } from "./CachedIconImage";
 import { Modal } from "./Modal";
 import {
+  cancelOfflinePackDownload,
+  deleteOfflineIconifySet,
+  downloadIconifySetOffline,
   generateDesignedIcon,
   libraryBrowseCatalog,
   libraryClearDisposableCache,
@@ -34,6 +37,8 @@ import {
   librarySaveDesignedIcon,
   librarySaveSettings,
   librarySetProviderPreferences,
+  listOfflineDownloadedCollections,
+  listOfflineIconifySets,
   onlineListIconSets,
   onlineSearchIcons,
   packBrowseCommunity,
@@ -58,6 +63,7 @@ import {
 import { WindowsFolderIcon } from "./IconGrid";
 import { VectorGlyph } from "./VectorGlyph";
 import { FolderGalleryView } from "./FolderGalleryView";
+import { OfflineDownloadedGallery } from "./OfflineDownloadedGallery";
 import type {
   BuiltinPackSummary,
   CatalogBrowseResponse,
@@ -67,6 +73,8 @@ import type {
   InstalledPackSummary,
   LibraryCollection,
   LibrarySettings,
+  OfflineDownloadedCollection,
+  OfflineIconifySetBundle,
   OnlineIconSetSpec,
   ProviderRecord,
   StagedDesignMeta,
@@ -92,6 +100,7 @@ interface IconLibraryTabProps {
   onPacksChanged?: () => void;
   confirmBeforeDestructive?: boolean;
   refreshToken?: number;
+  gridSizePx?: number;
 }
 
 const INITIAL_BATCH = 60;
@@ -107,7 +116,10 @@ export function IconLibraryTab({
   onPacksChanged,
   confirmBeforeDestructive = true,
   refreshToken = 0,
+  gridSizePx = 108,
 }: IconLibraryTabProps) {
+  const iconBoxPx = Math.max(40, Math.round(gridSizePx * 0.52));
+  const glyphPx = Math.max(18, Math.round(gridSizePx * 0.24));
   const { t } = useLanguage();
   const [sectionView, setSectionView] = useState<"gallery" | "browse" | "packs">("gallery");
 
@@ -130,6 +142,9 @@ export function IconLibraryTab({
   const [activeVectorId, setActiveVectorId] = useState<string | null>(null);
   const [preparingVectorId, setPreparingVectorId] = useState<string | null>(null);
   const [savingVectorId, setSavingVectorId] = useState<string | null>(null);
+  const [offlineCollections, setOfflineCollections] = useState<OfflineDownloadedCollection[]>([]);
+  const [offlineIconifySets, setOfflineIconifySets] = useState<OfflineIconifySetBundle[]>([]);
+  const [downloadingSetPrefix, setDownloadingSetPrefix] = useState<string | null>(null);
 
   // Backend Packs & Settings state
   const [catalog, setCatalog] = useState<CatalogBrowseResponse | null>(null);
@@ -186,11 +201,21 @@ export function IconLibraryTab({
     };
   }, []);
 
+  const loadOfflinePacks = useCallback(async () => {
+    const [cols, iconifyBundles] = await Promise.all([
+      listOfflineDownloadedCollections().catch(() => [] as OfflineDownloadedCollection[]),
+      listOfflineIconifySets().catch(() => [] as OfflineIconifySetBundle[]),
+    ]);
+    setOfflineCollections(cols);
+    setOfflineIconifySets(iconifyBundles);
+  }, []);
+
   useEffect(() => {
     onlineListIconSets()
       .then(setOnlineSets)
       .catch(() => {});
-  }, []);
+    void loadOfflinePacks();
+  }, [loadOfflinePacks]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -286,7 +311,7 @@ export function IconLibraryTab({
     )
       .then((res) => {
         if (seq !== onlineSearchSeqRef.current) return;
-        setOnlineIcons(res.items.map(normalizeOnlineIcon));
+        setOnlineIcons(res.items.map((item) => normalizeOnlineIcon(item)));
       })
       .catch((err: unknown) => {
         if (seq !== onlineSearchSeqRef.current) return;
@@ -304,11 +329,28 @@ export function IconLibraryTab({
       });
   }, [onlineEnabled, debouncedQuery, selectedOnlinePrefix]);
 
+  const allOfflineCategories = useMemo(() => {
+    const set = new Set<string>(offlineCatalog?.categories ?? []);
+    for (const bundle of offlineIconifySets) {
+      for (const cat of bundle.categories) {
+        set.add(cat);
+      }
+      if (bundle.categories.length === 0) {
+        set.add(bundle.name);
+      }
+    }
+    return Array.from(set);
+  }, [offlineCatalog, offlineIconifySets]);
+
   const filteredIcons = useMemo(() => {
     const q = debouncedQuery.toLowerCase();
     const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const downloadedSetIcons = offlineIconifySets.flatMap((bundle) =>
+      bundle.items.map((item) => normalizeOnlineIcon(item, true))
+    );
+    const combinedOffline = [...(offlineCatalog?.icons ?? []), ...downloadedSetIcons];
 
-    const offlineMatches = (offlineCatalog?.icons ?? []).filter((icon) => {
+    const offlineMatches = combinedOffline.filter((icon) => {
       if (selectedCategory !== "all" && icon.category !== selectedCategory) {
         return false;
       }
@@ -343,6 +385,7 @@ export function IconLibraryTab({
     return offlineMatches;
   }, [
     offlineCatalog,
+    offlineIconifySets,
     selectedCategory,
     debouncedQuery,
     onlineEnabled,
@@ -674,11 +717,56 @@ export function IconLibraryTab({
   };
 
   const coreProviders = (catalog?.providers ?? []).filter((p) => p.kind !== "pack");
-  const totalOfflineCount = offlineCatalog?.icons.length ?? 0;
+  const totalOfflineCount =
+    (offlineCatalog?.icons.length ?? 0) +
+    offlineIconifySets.reduce((sum, b) => sum + b.items.length, 0);
+
+  const offlineIconifyPrefixes = useMemo(
+    () => new Set(offlineIconifySets.map((s) => s.prefix)),
+    [offlineIconifySets]
+  );
+
+  const handleSaveIconifySetOffline = async (prefix: string) => {
+    setDownloadingSetPrefix(prefix);
+    try {
+      const bundle = await downloadIconifySetOffline(prefix);
+      await loadOfflinePacks();
+      onShowStatus({
+        text: t('Saved "{name}" ({count} icons) for offline use.', {
+          name: bundle.name,
+          count: bundle.icon_count,
+        }),
+        type: "success",
+      });
+    } catch (err: unknown) {
+      onShowStatus({
+        text: typeof err === "string" ? err : t("Failed saving icon set offline."),
+        type: "error",
+      });
+    } finally {
+      setDownloadingSetPrefix(null);
+    }
+  };
+
+  const handleRemoveOfflineIconifySet = async (prefix: string, name: string) => {
+    try {
+      await deleteOfflineIconifySet(prefix);
+      await loadOfflinePacks();
+      onShowStatus({
+        text: t('Removed offline pack "{name}".', { name }),
+        type: "info",
+      });
+    } catch (err: unknown) {
+      onShowStatus({
+        text: typeof err === "string" ? err : t("Failed removing offline pack."),
+        type: "error",
+      });
+    }
+  };
 
   return (
     <div className="h-full flex flex-col gap-3 min-h-0 @container">
-      {/* Unified Sub-Header: Switch between 5,000+ Original Gallery, 8,000+ Offline Icons, and Starter Packs */}
+      {/* Unified Sub-Header: Switch between Community Gallery, 8,000+ Offline Icons, and Starter Packs */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800">
           <button
@@ -691,7 +779,7 @@ export function IconLibraryTab({
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>{t("5,000+ Gallery")}</span>
+            <span>{t("Community Gallery")}</span>
           </button>
 
           <button
@@ -749,21 +837,103 @@ export function IconLibraryTab({
         )}
       </div>
 
-      {/* VIEW 0: ORIGINAL 114-CATEGORY 5,000+ ILLUSTRATED FOLDER GALLERY */}
-      {sectionView === "gallery" && (
-        <FolderGalleryView
-          selectedRemoteUrl={selectedRemoteUrl}
-          onSelectRemoteIcon={(url, name) => {
-            if (onSelectRemoteIcon) {
-              onSelectRemoteIcon(url, name);
-            }
-          }}
-          onSavedToLibrary={onSavedToLibrary}
-          onShowStatus={onShowStatus}
-          onSwitchToOffline={() => setSectionView("browse")}
-          confirmBeforeDestructive={confirmBeforeDestructive}
-        />
-      )}
+      {/* VIEW 0: DIRECT UPSTREAM COMMUNITY FOLDER GALLERY */}
+      {sectionView === "gallery" &&
+        (onlineEnabled ? (
+          <FolderGalleryView
+            selectedRemoteUrl={selectedRemoteUrl}
+            tileSizePx={gridSizePx}
+            onSelectRemoteIcon={(url, name) => {
+              if (onSelectRemoteIcon) {
+                onSelectRemoteIcon(url, name);
+              }
+            }}
+            onSavedToLibrary={onSavedToLibrary}
+            onOfflineCollectionsChanged={() => {
+              void loadOfflinePacks();
+              onPacksChanged?.();
+            }}
+            onShowStatus={onShowStatus}
+            onSwitchToOffline={() => setSectionView("browse")}
+            confirmBeforeDestructive={confirmBeforeDestructive}
+          />
+        ) : offlineCollections.length > 0 ? (
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <h3 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                  {t("Online Galleries Are Off")}
+                </h3>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("Showing your locally saved offline collections below. Turn on online galleries to download more.")}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={!settings}
+                  onClick={handleToggleOnlineSets}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {t("Turn On Online Galleries")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionView("browse")}
+                  className="px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                >
+                  {t("Offline Icons")}
+                </button>
+              </div>
+            </div>
+
+            <OfflineDownloadedGallery
+              collections={offlineCollections}
+              selectedIconPath={selectedIconPath}
+              tileSizePx={gridSizePx}
+              onSelectLocalIcon={(iconPath, previewUrl) => {
+                onSelectIcon?.(iconPath, previewUrl);
+              }}
+              onShowStatus={onShowStatus}
+              onChanged={() => {
+                void loadOfflinePacks();
+              }}
+            />
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 flex items-center justify-center p-6">
+            <div className="max-w-md w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-6 text-center space-y-3">
+              <div className="w-10 h-10 mx-auto rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <Globe className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                {t("Online Galleries Are Off")}
+              </h3>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                {t(
+                  "Community Gallery fetches icons on demand from third-party GitHub repositories (some still pending redistribution permission). Turn on online galleries to browse them, or use the 8,000+ Offline Icons."
+                )}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!settings}
+                  onClick={handleToggleOnlineSets}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {t("Turn On Online Galleries")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionView("browse")}
+                  className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                >
+                  {t("Offline Icons")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
 
       {/* VIEW 1: 8,000+ OFFLINE + 25,000+ ONLINE ICON BROWSER */}
       {sectionView === "browse" && (
@@ -838,7 +1008,7 @@ export function IconLibraryTab({
               >
                 {t("All")}
               </button>
-              {(offlineCatalog?.categories ?? []).map((cat) => (
+              {allOfflineCategories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -872,21 +1042,60 @@ export function IconLibraryTab({
                 >
                   {t("All")}
                 </button>
-                {onlineSets.map((s) => (
-                  <button
-                    key={s.prefix}
-                    type="button"
-                    onClick={() => setSelectedOnlinePrefix(s.prefix)}
-                    title={`${s.name} (${s.license})`}
-                    className={`px-2 py-0.5 rounded-md border cursor-pointer ${
-                      selectedOnlinePrefix === s.prefix
-                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
-                        : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400"
-                    }`}
-                  >
-                    {s.name}
-                  </button>
-                ))}
+                {onlineSets.map((s) => {
+                  const isCachedOffline = offlineIconifyPrefixes.has(s.prefix);
+                  return (
+                    <div key={s.prefix} className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOnlinePrefix(s.prefix)}
+                        title={`${s.name} (${s.license})`}
+                        className={`px-2 py-0.5 rounded-md border cursor-pointer ${
+                          selectedOnlinePrefix === s.prefix
+                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
+                            : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400"
+                        }`}
+                      >
+                        {s.name}
+                        {isCachedOffline ? " ✓" : ""}
+                      </button>
+                      {s.prefix !== "tabler" && s.prefix !== "lucide" && (
+                        isCachedOffline ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveOfflineIconifySet(s.prefix, s.name)}
+                            title={t("Remove offline copy")}
+                            aria-label={`${t("Remove offline copy")}: ${s.name}`}
+                            className="p-0.5 rounded text-zinc-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        ) : downloadingSetPrefix === s.prefix ? (
+                          <button
+                            type="button"
+                            onClick={() => void cancelOfflinePackDownload()}
+                            title={t("Cancel")}
+                            aria-label={t("Cancel")}
+                            className="p-0.5 rounded text-rose-500 cursor-pointer"
+                          >
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(downloadingSetPrefix)}
+                            onClick={() => void handleSaveIconifySetOffline(s.prefix)}
+                            title={t("Save Offline")}
+                            aria-label={`${t("Save Offline")}: ${s.name}`}
+                            className="p-0.5 rounded text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer disabled:opacity-40"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
                 {isSearchingOnline && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />}
               </div>
             )}
@@ -921,7 +1130,9 @@ export function IconLibraryTab({
           ) : (
             <div
               ref={gridScrollRef}
-              className="flex-1 min-h-0 overflow-y-auto grid grid-cols-[repeat(auto-fill,minmax(108px,1fr))] gap-2.5 content-start pr-1"
+              data-icon-grid
+              className="flex-1 min-h-0 overflow-y-auto grid gap-2.5 content-start pr-1"
+              style={{ gridTemplateColumns: `repeat(auto-fill,minmax(${gridSizePx}px,1fr))` }}
             >
               {visibleIcons.map((icon) => {
                 const isPreparing = preparingVectorId === icon.id;
@@ -949,20 +1160,25 @@ export function IconLibraryTab({
                     }`}
                   >
                     {/* Live Composite 3D Folder Preview */}
-                    <div className="relative w-14 h-14 flex items-center justify-center">
+                    <div
+                      className="relative flex items-center justify-center"
+                      style={{ width: iconBoxPx, height: iconBoxPx }}
+                    >
                       {isPreparing ? (
                         <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
                       ) : (
                         <>
                           <WindowsFolderIcon
                             color={selectedSwatch.hex}
-                            className="w-14 h-14 drop-shadow-xs"
+                            style={{ width: iconBoxPx, height: iconBoxPx }}
+                            className="drop-shadow-xs"
                           />
                           <div className="absolute inset-0 flex items-center justify-center pt-2.5 pointer-events-none">
                             <VectorGlyph
                               icon={icon}
                               color={inkHex}
-                              className="w-6 h-6 opacity-95"
+                              style={{ width: glyphPx, height: glyphPx }}
+                              className="opacity-95"
                             />
                           </div>
                         </>
@@ -1254,7 +1470,7 @@ export function IconLibraryTab({
                         <label className="flex items-center justify-between gap-2 cursor-pointer">
                           <span className="flex items-center gap-1.5">
                             <Globe className="w-3.5 h-3.5 text-zinc-400" />
-                            {t("Disable optional Iconify & community online providers (5,000+ Gallery stays accessible)")}
+                            {t("Disable online galleries and community icon providers")}
                           </span>
                           <input
                             type="checkbox"

@@ -749,7 +749,7 @@ where
         }
         Some(_) => unreachable!(),
         None => {
-            if json || recursive || portable {
+            if json || recursive {
                 return CliAction::Invalid {
                     message: "Modifier flags require a command. Run --help for usage.".to_string(),
                     json,
@@ -1757,6 +1757,19 @@ mod tests {
         let action = parse_cli_args(["fp.exe", &dir_str]);
         assert_eq!(action, CliAction::OpenFolder(expected));
         assert!(Path::new(&dir_str).is_dir());
+    }
+
+    #[test]
+    fn test_parse_cli_args_portable_launches_gui() {
+        assert_eq!(parse_cli_args(["fp.exe", "--portable"]), CliAction::None);
+
+        let dir = std::env::temp_dir();
+        let dir_str = dir.to_string_lossy().to_string();
+        let expected = normalize_cli_folder_arg(&dir_str);
+        assert_eq!(
+            parse_cli_args(["fp.exe", "--portable", &dir_str]),
+            CliAction::OpenFolder(expected)
+        );
     }
 
     #[test]

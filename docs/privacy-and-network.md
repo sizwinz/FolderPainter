@@ -18,7 +18,7 @@ Target folders customized with **Portable (`.folderpainter.ico`)** also store `.
 
 ## 2. Network Requests & Offline Lock Scoping
 
-By default (`disable_all_online_providers = true`), FolderPainter blocks optional **Iconify Online Sets** and **Community Catalog Index** fetches during startup, designing, importing, and Explorer context menu enumeration (`Colors`, `Create`, `My Icons`, `8,088 Offline Icons`, and `Starter Packs` run 100% offline).
+By default (`disable_all_online_providers = true`), FolderPainter blocks optional **Community Gallery**, **Iconify Online Sets**, and **Community Catalog Index** fetches during startup, designing, importing, and Explorer context menu enumeration (`Colors`, `Create`, `My Icons`, `8,088 Offline Icons`, and `Starter Packs` run 100% offline).
 
 Four HTTPS capabilities exist:
 
@@ -37,10 +37,11 @@ Four HTTPS capabilities exist:
    - Enforces strict `DownloadPolicy` security controls in Rust: HTTPS-only for remote indexes and remote pack downloads (blocking local or UNC file paths inside remote JSON indexes), private/loopback/link-local IP rejection (SSRF defense), no unvalidated cross-origin redirects, download size caps, image dimension caps, timeouts, and mandatory SHA-256 verification before installing packs.
    - Automatic background pack downloads or silent auto-updates are never performed.
 
-4. **5,000+ Folder Gallery (`https://api.folderico.com`, `https://static.folderico.com`):**
-   - Explicitly kept accessible when viewing `Icons & Packs -> 5,000+ Gallery` (`src-tauri/src/commands/icon_library.rs`) independently of Offline Lock.
-   - Fetches catalog categories, paginated items, and remote PNG icon assets over HTTPS when browsing `5,000+ Gallery` (with 24-hour local cache and offline fallback), enforcing SSRF private-IP blocking, `*.folderico.com` host allowlisting, open-redirect re-validation, `4 MB` payload limits, and `2048px` image decode caps. Converted gallery `.ico` assets live inside cleanable cache (`cache\gallery_icons\`) while preserving any asset referenced in active undo/redo history.
-   - Note: third-party FolderIco API assets carry their own third-party attribution and are fetched dynamically on demand rather than bundled into this MIT repository.
+4. **Community Gallery (`https://raw.githubusercontent.com`, `https://api.github.com`):**
+   - Disabled out of the box (`Offline Lock`: `disable_all_online_providers = true`) and enforced on both frontend and Rust backend commands.
+   - Only fetches when the user explicitly opts in (via **Turn On Online Galleries** or **Settings -> Online & Providers**).
+   - Fetches metadata and assets directly on demand from upstream public GitHub repositories (`icon11-community/Folder-Ico`, `sameerasw/folder-icons`, `dalps/minecraft11`) with 24-hour local cache, HTTPS-only `DownloadPolicy`, SSRF private-IP blocking, host/redirect allowlisting, `4 MB` payload limits, `2048px` decode caps, and `raw.githubusercontent.com`-only WebView CSP.
+   - Saved icons from this source are registered with `is_verified = false` and flagged during pack export until explicit redistribution permissions are granted (see [third-party-artists.md](third-party-artists.md)). Legacy FolderIco APIs (`api.folderico.com`, `static.folderico.com`) have been removed completely.
 
 ## 3. Explorer Shell Extension (`folderpainter_shell_ext.dll`)
 

@@ -218,6 +218,20 @@ fn test_should_auto_enable_classic_guards() {
 }
 
 #[test]
+fn test_should_auto_enable_classic_skips_portable_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("portable.ini"), "[Settings]\n").unwrap();
+    let portable_exe = dir.path().join("FolderPainter.exe");
+    assert!(!should_auto_enable_classic(
+        false,
+        &portable_exe,
+        &ContextMenuSettings::default(),
+        false,
+        false
+    ));
+}
+
+#[test]
 fn test_should_refresh_active_menu_blocks_dev_builds_even_when_manifest_exists() {
     let prod = Path::new(r"C:\Program Files\FolderPainter\FolderPainter.exe");
     let dev = Path::new(r"D:\Repo\src-tauri\target\debug\folderpainter.exe");

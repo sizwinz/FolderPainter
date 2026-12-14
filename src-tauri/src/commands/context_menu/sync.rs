@@ -177,13 +177,19 @@ pub fn apply_startup_context_menu_sync(
     let classic_enabled = check_classic_registry_under(CLASSES_BASE);
     let win11_enabled = is_win11_modern_registered();
 
-    if should_auto_enable_classic(
-        is_dev_build,
-        &exe_path,
-        &settings,
-        classic_enabled,
-        win11_enabled,
-    ) {
+    let is_portable_runtime = AppPaths::default_local()
+        .map(|p| p.portable_ini_path.is_some())
+        .unwrap_or(false);
+
+    if !is_portable_runtime
+        && should_auto_enable_classic(
+            is_dev_build,
+            &exe_path,
+            &settings,
+            classic_enabled,
+            win11_enabled,
+        )
+    {
         if let Ok(manifest) = provision_default_or_pinned_manifest(
             &ctx_dir,
             &exe_path,

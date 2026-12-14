@@ -5,12 +5,14 @@ interface VectorGlyphProps {
   icon: Pick<NormalizedVectorIcon, "width" | "height" | "mode" | "shapes">;
   color?: string;
   className?: string;
+  style?: React.CSSProperties;
 }
 
 export const VectorGlyph: React.FC<VectorGlyphProps> = ({
   icon,
   color = "#FFFFFF",
   className = "w-5 h-5",
+  style,
 }) => {
   const isOutline = icon.mode === 0;
 
@@ -18,6 +20,7 @@ export const VectorGlyph: React.FC<VectorGlyphProps> = ({
     <svg
       viewBox={`0 0 ${icon.width} ${icon.height}`}
       className={className}
+      style={style}
       fill={isOutline ? "none" : color}
       stroke={isOutline ? color : "none"}
       strokeWidth={isOutline ? 2 : undefined}

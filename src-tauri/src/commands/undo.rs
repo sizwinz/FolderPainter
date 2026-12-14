@@ -429,7 +429,7 @@ where
     execute_batch_internal_with_design(
         store,
         action_type,
-        folder,
+        &[folder.to_path_buf()],
         icon_path,
         recursive,
         portable,
@@ -445,7 +445,7 @@ where
 fn execute_batch_internal_with_design<F, P>(
     store: &StorageStore,
     action_type: &str,
-    folder: &Path,
+    folders: &[PathBuf],
     icon_path: Option<&str>,
     recursive: bool,
     portable: bool,
@@ -459,6 +459,9 @@ where
     F: FnMut(&Path) -> Result<(), String>,
     P: FnMut(usize, usize, &Path),
 {
+    if folders.is_empty() {
+        return Err("At least one target folder is required".to_string());
+    }
     if action_type == "apply" {
         let target = icon_path.ok_or_else(|| "Missing icon path".to_string())?;
         let icon_p = Path::new(target);
@@ -467,13 +470,29 @@ where
         }
     }
 
-    let tree = folder_icon::collect_directories_safe(folder, recursive)?;
-    let skipped_reparse_count = tree.skipped_reparse.len() as u32;
+    let mut all_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut skipped_reparse_count = 0u32;
+    for root in folders {
+        let tree = folder_icon::collect_directories_safe(root, recursive)?;
+        skipped_reparse_count += tree.skipped_reparse.len() as u32;
+        for dir in tree.dirs {
+            let key = crate::storage::db::canonical_folder_key(&dir.to_string_lossy());
+            if seen_keys.insert(key) {
+                all_dirs.push(dir);
+            }
+        }
+    }
+    let primary_folder = &folders[0];
+    let root_set: std::collections::HashSet<String> = folders
+        .iter()
+        .map(|f| crate::storage::db::canonical_folder_key(&f.to_string_lossy()))
+        .collect();
 
-    let mut snapshots = Vec::with_capacity(tree.dirs.len());
-    let mut new_items = Vec::with_capacity(tree.dirs.len());
-    let mut prev_design_ids: Vec<Option<String>> = Vec::with_capacity(tree.dirs.len());
-    for dir in &tree.dirs {
+    let mut snapshots = Vec::with_capacity(all_dirs.len());
+    let mut new_items = Vec::with_capacity(all_dirs.len());
+    let mut prev_design_ids: Vec<Option<String>> = Vec::with_capacity(all_dirs.len());
+    for dir in &all_dirs {
         let prev_design_id = folder_icon::resolve_dir_ico_sha256(dir).and_then(|sha| {
             store
                 .lookup_folder_design_id(&dir.to_string_lossy(), &sha)
@@ -490,12 +509,17 @@ where
         Some(p) => crate::commands::icon_convert::get_icon_preview_data_url_sync(p).ok(),
         None => crate::commands::color_icons::get_default_folder_preview().ok(),
     };
-    let folder_str = folder.to_string_lossy().into_owned();
-    let folder_name = folder
+    let folder_str = primary_folder.to_string_lossy().into_owned();
+    let first_name = primary_folder
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&folder_str)
         .to_string();
+    let folder_name = if folders.len() > 1 {
+        format!("{first_name} (+{})", folders.len() - 1)
+    } else {
+        first_name
+    };
 
     let op_handle = store.begin_operation(
         action_type,
@@ -517,13 +541,13 @@ where
         None
     };
 
-    let total = tree.dirs.len();
+    let total = all_dirs.len();
     let mut applied_records: Vec<(i64, PathBuf, DirFullSnapshot)> = Vec::new();
     let mut pending_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
     let mut failure_at: Option<(usize, String)> = None;
     let mut was_cancelled = false;
 
-    for (idx, (dir, snap)) in tree.dirs.iter().zip(snapshots.iter()).enumerate() {
+    for (idx, (dir, snap)) in all_dirs.iter().zip(snapshots.iter()).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             was_cancelled = true;
             break;
@@ -620,7 +644,9 @@ where
             rolled_back,
             summary.as_deref(),
         )?;
-        notify::refresh_folder(folder);
+        for root in folders {
+            notify::refresh_folder(root);
+        }
         if total == 1 {
             notify::broadcast_icon_repair();
         } else {
@@ -657,7 +683,7 @@ where
     {
         let _ = store.record_successful_icon_application(
             applied_path,
-            &folder.to_string_lossy(),
+            &primary_folder.to_string_lossy(),
             Some(&op_handle.operation_id),
         );
 
@@ -686,8 +712,7 @@ where
                 None,
             )
         {
-            let applied_folder_paths: Vec<String> = tree
-                .dirs
+            let applied_folder_paths: Vec<String> = all_dirs
                 .iter()
                 .map(|d| d.to_string_lossy().into_owned())
                 .collect();
@@ -709,13 +734,16 @@ where
     }
 
     if recursive {
-        for dir in &tree.dirs {
-            if dir != folder {
+        for dir in &all_dirs {
+            let key = crate::storage::db::canonical_folder_key(&dir.to_string_lossy());
+            if !root_set.contains(&key) {
                 notify::refresh_folder_lightweight(dir);
             }
         }
     }
-    notify::refresh_folder(folder);
+    for root in folders {
+        notify::refresh_folder(root);
+    }
     if total == 1 {
         notify::broadcast_icon_repair();
     } else {
@@ -784,12 +812,71 @@ where
     execute_batch_internal_with_design(
         store,
         "apply",
-        folder,
+        &[folder.to_path_buf()],
         Some(icon_path),
         recursive,
         portable,
         design_json,
         source_icon_id,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_tracked_apply_batch_with_store<F, P>(
+    store: &StorageStore,
+    folders: &[PathBuf],
+    icon_path: &str,
+    recursive: bool,
+    portable: bool,
+    design_json: Option<&str>,
+    source_icon_id: Option<&str>,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal_with_design(
+        store,
+        "apply",
+        folders,
+        Some(icon_path),
+        recursive,
+        portable,
+        design_json,
+        source_icon_id,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+pub fn execute_tracked_restore_batch_with_store<F, P>(
+    store: &StorageStore,
+    folders: &[PathBuf],
+    recursive: bool,
+    cancel: &AtomicBool,
+    before_dir_hook: F,
+    on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    execute_batch_internal_with_design(
+        store,
+        "restore",
+        folders,
+        None,
+        recursive,
+        false,
+        None,
+        None,
         cancel,
         before_dir_hook,
         on_progress,
@@ -1293,6 +1380,28 @@ pub fn recover_interrupted_with_store(
     }
 }
 
+fn emit_progress_throttled(
+    app: &AppHandle,
+    last_emit: &mut std::time::Instant,
+    phase: &str,
+    processed: usize,
+    total: usize,
+    current: &Path,
+) {
+    if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 50 {
+        *last_emit = std::time::Instant::now();
+        let _ = app.emit(
+            "operation-progress",
+            OperationProgressPayload {
+                processed,
+                total,
+                current_folder: current.to_string_lossy().into_owned(),
+                phase: phase.to_string(),
+            },
+        );
+    }
+}
+
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_icon_tracked(
@@ -1306,16 +1415,49 @@ pub async fn apply_icon_tracked(
     state: State<'_, UndoManagerState>,
     cancel_state: State<'_, OperationCancelState>,
 ) -> Result<BatchOperationResult, String> {
+    apply_icon_batch_tracked(
+        vec![folder_path],
+        icon_path,
+        recursive,
+        portable,
+        design_json,
+        source_icon_id,
+        app,
+        state,
+        cancel_state,
+    )
+    .await
+}
+
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_icon_batch_tracked(
+    folder_paths: Vec<String>,
+    icon_path: String,
+    recursive: Option<bool>,
+    portable: Option<bool>,
+    design_json: Option<String>,
+    source_icon_id: Option<String>,
+    app: AppHandle,
+    state: State<'_, UndoManagerState>,
+    cancel_state: State<'_, OperationCancelState>,
+) -> Result<BatchOperationResult, String> {
     let service = state.inner().clone();
     let cancel = cancel_state.reset();
     let is_rec = recursive.unwrap_or(false);
     let is_portable = portable.unwrap_or(false);
+    let roots: Vec<PathBuf> = folder_paths
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        execute_tracked_apply_with_design_and_store(
+        execute_tracked_apply_batch_with_store(
             &service.store,
-            Path::new(&folder_path),
+            &roots,
             &icon_path,
             is_rec,
             is_portable,
@@ -1324,18 +1466,7 @@ pub async fn apply_icon_tracked(
             &cancel,
             |_| Ok(()),
             |processed, total, current| {
-                if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 50 {
-                    last_emit = std::time::Instant::now();
-                    let _ = app.emit(
-                        "operation-progress",
-                        OperationProgressPayload {
-                            processed,
-                            total,
-                            current_folder: current.to_string_lossy().into_owned(),
-                            phase: "apply".to_string(),
-                        },
-                    );
-                }
+                emit_progress_throttled(&app, &mut last_emit, "apply", processed, total, current);
             },
         )
     })
@@ -1351,31 +1482,37 @@ pub async fn restore_icon_tracked(
     state: State<'_, UndoManagerState>,
     cancel_state: State<'_, OperationCancelState>,
 ) -> Result<BatchOperationResult, String> {
+    restore_icon_batch_tracked(vec![folder_path], recursive, app, state, cancel_state).await
+}
+
+#[tauri::command(async)]
+pub async fn restore_icon_batch_tracked(
+    folder_paths: Vec<String>,
+    recursive: Option<bool>,
+    app: AppHandle,
+    state: State<'_, UndoManagerState>,
+    cancel_state: State<'_, OperationCancelState>,
+) -> Result<BatchOperationResult, String> {
     let service = state.inner().clone();
     let cancel = cancel_state.reset();
     let is_rec = recursive.unwrap_or(false);
+    let roots: Vec<PathBuf> = folder_paths
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        execute_tracked_restore_with_store(
+        execute_tracked_restore_batch_with_store(
             &service.store,
-            Path::new(&folder_path),
+            &roots,
             is_rec,
             &cancel,
             |_| Ok(()),
             |processed, total, current| {
-                if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 50 {
-                    last_emit = std::time::Instant::now();
-                    let _ = app.emit(
-                        "operation-progress",
-                        OperationProgressPayload {
-                            processed,
-                            total,
-                            current_folder: current.to_string_lossy().into_owned(),
-                            phase: "restore".to_string(),
-                        },
-                    );
-                }
+                emit_progress_throttled(&app, &mut last_emit, "restore", processed, total, current);
             },
         )
     })
@@ -2215,5 +2352,73 @@ mod tests {
                 .unwrap()
                 .contains("ALPHA")
         );
+    }
+
+    #[test]
+    fn test_batch_multi_folder_apply_undo_and_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let legacy = tmp.path().join("legacy");
+        let svc = StorageService::open_with_paths(AppPaths::with_roots(data, legacy));
+        let cancel = AtomicBool::new(false);
+
+        let dir1 = tmp.path().join("One");
+        let dir2 = tmp.path().join("Two");
+        let dir3 = tmp.path().join("Three");
+        for d in [&dir1, &dir2, &dir3] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let ico = tmp.path().join("sample.ico");
+        let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([20, 120, 220, 255]));
+        let bytes = crate::commands::color_icons::encode_multi_res_ico(&img).unwrap();
+        fs::write(&ico, bytes).unwrap();
+
+        let folders = vec![dir1.clone(), dir2.clone(), dir3.clone()];
+        let apply_res = execute_tracked_apply_batch_with_store(
+            &svc.store,
+            &folders,
+            ico.to_str().unwrap(),
+            false,
+            false,
+            None,
+            None,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(apply_res.status, "completed");
+        assert_eq!(apply_res.succeeded, 3);
+        for d in &folders {
+            assert!(desktop_ini::read_icon_resource(d).unwrap().is_some());
+        }
+
+        // Single undo reverts all 3 folders at once
+        let undo_res =
+            execute_undo_op_with_store(&svc.store, Some(&apply_res.operation_id), false).unwrap();
+        assert_eq!(undo_res.status, "completed");
+        for d in &folders {
+            assert_eq!(desktop_ini::read_icon_resource(d).unwrap(), None);
+        }
+
+        // Re-apply and test batch restore
+        let _ = execute_redo_with_store(&svc.store, false).unwrap();
+        for d in &folders {
+            assert!(desktop_ini::read_icon_resource(d).unwrap().is_some());
+        }
+        let restore_res = execute_tracked_restore_batch_with_store(
+            &svc.store,
+            &folders,
+            false,
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(restore_res.status, "completed");
+        assert_eq!(restore_res.succeeded, 3);
+        for d in &folders {
+            assert_eq!(desktop_ini::read_icon_resource(d).unwrap(), None);
+        }
     }
 }

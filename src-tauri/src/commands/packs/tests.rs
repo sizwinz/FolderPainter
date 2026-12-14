@@ -693,3 +693,54 @@ fn test_community_install_respects_cancel_flag_without_overwriting() {
     let _ = std::net::TcpStream::connect(("127.0.0.1", port));
     let _ = srv_handle.join();
 }
+
+#[test]
+fn test_export_inspection_flags_upstream_github_gallery_as_unverified() {
+    let dir = tempdir().unwrap();
+    let paths = AppPaths::with_roots(dir.path().to_path_buf(), dir.path().join("legacy"));
+    let store = StorageStore::open(paths).unwrap();
+    store
+        .ensure_provider_registered(
+            "upstream-github-gallery",
+            "Upstream GitHub Icon Gallery",
+            "online",
+            true,
+            false,
+            "Mixed (CC0-1.0 / Upstream Terms; Permission Pending)",
+            Some("https://github.com/icon11-community/Folder11"),
+        )
+        .unwrap();
+    let saved = store
+        .save_icon_to_library(SaveIconInput {
+            display_name: "Upstream Icon".to_string(),
+            ico_bytes: make_valid_ico(10, 120, 220),
+            legacy_preserved_path: None,
+            source_type: "online".to_string(),
+            provider_id: "upstream-github-gallery".to_string(),
+            source_sha256: None,
+            original_filename: Some("upstream.ico".to_string()),
+            attribution: Some("By Tester (repo)".to_string()),
+            preview_data_url: None,
+            variant_count: 4,
+            max_dimension: 256,
+            preserved_original_ico: true,
+            source_format: "ico".to_string(),
+            collection_id: None,
+            skip_if_duplicate: false,
+            design_json: None,
+        })
+        .unwrap();
+
+    let inspection = inspect_export_with_store(&store, None, &[saved.icon.id], false).unwrap();
+    assert_eq!(inspection.unverified_legacy_count, 1);
+    assert_eq!(inspection.user_imported_count, 0);
+    assert!(inspection.requires_license_acknowledgment);
+    assert!(
+        inspection
+            .warnings
+            .iter()
+            .any(|w| w.contains("pending or unknown")),
+        "unexpected warnings: {:?}",
+        inspection.warnings
+    );
+}

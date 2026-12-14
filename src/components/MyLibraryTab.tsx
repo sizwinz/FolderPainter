@@ -83,6 +83,12 @@ interface MyLibraryTabProps {
   defaultSkipDuplicates?: boolean;
   confirmBeforeDestructive?: boolean;
   onEditDesignInStudio?: (icon: LibraryIconView) => void;
+  gridSizePx?: number;
+  externalSmartFilter?: SmartFilter;
+  externalActiveCollectionId?: string | null;
+  onExternalFilterChange?: (filter: SmartFilter, colId: string | null) => void;
+  onSyncCollections?: (collections: LibraryCollection[]) => void;
+  hideCollectionRail?: boolean;
 }
 
 export function MyLibraryTab({
@@ -103,6 +109,12 @@ export function MyLibraryTab({
   defaultSkipDuplicates = true,
   confirmBeforeDestructive = true,
   onEditDesignInStudio,
+  gridSizePx = 112,
+  externalSmartFilter,
+  externalActiveCollectionId,
+  onExternalFilterChange,
+  onSyncCollections,
+  hideCollectionRail = false,
 }: MyLibraryTabProps) {
   const { t } = useLanguage();
   const [icons, setIcons] = useState<LibraryIconView[]>([]);
@@ -111,8 +123,10 @@ export function MyLibraryTab({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Navigation & filtering
-  const [smartFilter, setSmartFilter] = useState<SmartFilter>("all");
-  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [smartFilter, setSmartFilter] = useState<SmartFilter>(externalSmartFilter ?? "all");
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(
+    externalActiveCollectionId ?? null
+  );
   const [searchText, setSearchText] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
@@ -121,6 +135,7 @@ export function MyLibraryTab({
 
   // Selection & inspector
   const [focusedIconId, setFocusedIconId] = useState<string | null>(null);
+  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [renameValue, setRenameValue] = useState("");
@@ -146,7 +161,37 @@ export function MyLibraryTab({
   const [importRecursive, setImportRecursive] = useState(defaultImportRecursive);
   const [preserveFoldersAsCollections, setPreserveFoldersAsCollections] = useState(false);
   const [skipDuplicates, setSkipDuplicates] = useState(defaultSkipDuplicates);
-  const [importTargetCollectionId, setImportTargetCollectionId] = useState<string>("");
+  const [importTargetCollectionId, setImportTargetCollectionId] = useState<string>(
+    externalSmartFilter === "collection" && externalActiveCollectionId
+      ? externalActiveCollectionId
+      : ""
+  );
+
+  useEffect(() => {
+    if (externalSmartFilter !== undefined) {
+      setSmartFilter(externalSmartFilter);
+    }
+    if (externalActiveCollectionId !== undefined) {
+      setActiveCollectionId(externalActiveCollectionId);
+    }
+  }, [externalSmartFilter, externalActiveCollectionId]);
+
+  const applyFilterNavigation = useCallback(
+    (filter: SmartFilter, colId: string | null) => {
+      setSmartFilter(filter);
+      setActiveCollectionId(colId);
+      onExternalFilterChange?.(filter, colId);
+    },
+    [onExternalFilterChange]
+  );
+
+  useEffect(() => {
+    if (!showImportPanel) {
+      setImportTargetCollectionId(
+        smartFilter === "collection" && activeCollectionId ? activeCollectionId : ""
+      );
+    }
+  }, [smartFilter, activeCollectionId, showImportPanel]);
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -268,7 +313,9 @@ export function MyLibraryTab({
         return true;
       });
 
-      setCollections(cols);
+      const safeCols = Array.isArray(cols) ? cols : [];
+      setCollections(safeCols);
+      onSyncCollections?.(safeCols);
       setIcons(groupFiltered);
 
       setFocusedIconId((prev) =>
@@ -374,17 +421,23 @@ export function MyLibraryTab({
   useEffect(() => {
     if (droppedImportPaths.length === 0) return;
     setCandidatePaths((prev) => Array.from(new Set([...prev, ...droppedImportPaths])));
+    setImportTargetCollectionId(
+      smartFilter === "collection" && activeCollectionId ? activeCollectionId : ""
+    );
     setImportReport(null);
     setShowImportPanel(true);
     onConsumeDroppedPaths();
-  }, [droppedImportPaths, onConsumeDroppedPaths]);
+  }, [droppedImportPaths, onConsumeDroppedPaths, smartFilter, activeCollectionId]);
 
-  // Open import panel when launched via --import-folder without explicit path
+  // Open import panel when launched via --import-folder or prominent import actions
   useEffect(() => {
     if (!openImporterToken) return;
+    setImportTargetCollectionId(
+      smartFilter === "collection" && activeCollectionId ? activeCollectionId : ""
+    );
     setImportReport(null);
     setShowImportPanel(true);
-  }, [openImporterToken]);
+  }, [openImporterToken, smartFilter, activeCollectionId]);
 
   // Open .folderpack import wizard when dropped onto app window
   useEffect(() => {
@@ -484,12 +537,50 @@ export function MyLibraryTab({
   };
 
   const toggleSelectId = (id: string) => {
+    setSelectionAnchorId(id);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
+
+  const handleCardClick = (icon: LibraryIconView, idx: number, e: React.MouseEvent) => {
+    const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) {
+      e.preventDefault();
+      const anchorKey = selectionAnchorId || focusedIconId;
+      const foundAnchorIdx = anchorKey ? icons.findIndex((i) => i.id === anchorKey) : -1;
+      const anchorIdx = foundAnchorIdx >= 0 ? foundAnchorIdx : 0;
+      const start = Math.min(anchorIdx, idx);
+      const end = Math.max(anchorIdx, idx);
+      const rangeIds = icons.slice(start, end + 1).map((i) => i.id);
+      setSelectedIds((prev) => {
+        if (!isCtrlOrMeta) return new Set(rangeIds);
+        const next = new Set(prev);
+        for (const id of rangeIds) next.add(id);
+        return next;
+      });
+      setFocusedIconId(icon.id);
+      if (!selectionAnchorId && icons[anchorIdx]) {
+        setSelectionAnchorId(icons[anchorIdx].id);
+      }
+      return;
+    }
+
+    if (isCtrlOrMeta) {
+      e.preventDefault();
+      toggleSelectId(icon.id);
+      setFocusedIconId(icon.id);
+      return;
+    }
+
+    if (selectedIds.size > 0) {
+      setSelectedIds(new Set());
+    }
+    setSelectionAnchorId(icon.id);
+    handleActivateIcon(icon);
   };
 
   const handleSelectAllVisible = () => {
@@ -562,8 +653,7 @@ export function MyLibraryTab({
       setNewColName("");
       setNewColDesc("");
       setShowNewCollection(false);
-      setSmartFilter("collection");
-      setActiveCollectionId(created.id);
+      applyFilterNavigation("collection", created.id);
       await refreshLibrary();
       onShowStatus({ text: t('Created collection "{name}".', { name: created.name }), type: "success" });
     } catch (err: unknown) {
@@ -572,6 +662,36 @@ export function MyLibraryTab({
         type: "error",
       });
     }
+  };
+
+  const handleCreateInlineImportCollection = async (
+    name: string
+  ): Promise<LibraryCollection | null> => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    try {
+      const created = await libraryCreateCollection(trimmed, null);
+      setImportTargetCollectionId(created.id);
+      await refreshLibrary();
+      onShowStatus({
+        text: t('Created collection "{name}".', { name: created.name }),
+        type: "success",
+      });
+      return created;
+    } catch (err: unknown) {
+      onShowStatus({
+        text: typeof err === "string" ? err : t("Failed creating collection."),
+        type: "error",
+      });
+      return null;
+    }
+  };
+
+  const handleOpenImportForActiveCollection = () => {
+    if (smartFilter === "collection" && activeCollectionId) {
+      setImportTargetCollectionId(activeCollectionId);
+    }
+    setShowImportPanel(true);
   };
 
   const handleSaveEditCollection = async () => {
@@ -598,6 +718,7 @@ export function MyLibraryTab({
     const [moved] = reordered.splice(idx, 1);
     reordered.splice(targetIdx, 0, moved);
     setCollections(reordered);
+    onSyncCollections?.(reordered);
     try {
       await libraryReorderCollections(reordered.map((c) => c.id));
     } catch (err: unknown) {
@@ -613,8 +734,7 @@ export function MyLibraryTab({
     try {
       await libraryDeleteCollection(col.id);
       if (activeCollectionId === col.id) {
-        setSmartFilter("all");
-        setActiveCollectionId(null);
+        applyFilterNavigation("all", null);
       }
       onShowStatus({
         text: t('Deleted collection "{name}". Your saved icons and files remain in All Icons.', {
@@ -918,6 +1038,7 @@ export function MyLibraryTab({
     if (nextIdx >= visibleCount) {
       setVisibleCount((prev) => Math.min(icons.length, Math.max(prev + 80, nextIdx + 1)));
     }
+    setSelectionAnchorId(icons[nextIdx].id);
     handleActivateIcon(icons[nextIdx]);
     requestAnimationFrame(() => {
       gridRef.current?.querySelectorAll<HTMLElement>("[data-icon-card]")[nextIdx]?.focus();
@@ -949,6 +1070,18 @@ export function MyLibraryTab({
 
   const handleGridKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.target !== e.currentTarget || icons.length === 0) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      setSelectedIds(new Set(icons.map((i) => i.id)));
+      return;
+    }
+    if (e.key === "Escape") {
+      if (selectedIds.size > 0) {
+        e.preventDefault();
+        setSelectedIds(new Set());
+      }
+      return;
+    }
     if (e.key === "ArrowRight") {
       e.preventDefault();
       focusCardAt(Math.min(icons.length - 1, idx + 1));
@@ -1038,7 +1171,7 @@ export function MyLibraryTab({
       )}
 
       {/* Streamlined Top Toolbar */}
-      <div className="shrink-0 flex flex-wrap items-center gap-2">
+      <div className="relative z-20 shrink-0 flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[180px]">
           <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -1307,6 +1440,7 @@ export function MyLibraryTab({
           onChangePreserveFolders={setPreserveFoldersAsCollections}
           onChangeSkipDuplicates={setSkipDuplicates}
           onChangeTargetCollectionId={setImportTargetCollectionId}
+          onCreateCollection={handleCreateInlineImportCollection}
           onRunBulkImport={handleRunBulkImport}
           onCancelImport={() => {
             void libraryCancelImport();
@@ -1316,29 +1450,29 @@ export function MyLibraryTab({
 
       {/* Main Split Body: Responsive Collections + Grid + Slide-over/Docked Inspector */}
       <div className="relative flex-1 min-h-0 flex flex-col @xl:flex-row gap-3">
-        <CollectionRail
-          smartFilter={smartFilter}
-          activeCollectionId={activeCollectionId}
-          collections={collections}
-          showNewCollection={showNewCollection}
-          newColName={newColName}
-          newColDesc={newColDesc}
-          onSelectSmartFilter={(filter) => {
-            setSmartFilter(filter);
-            setActiveCollectionId(null);
-          }}
-          onSelectCollection={(collectionId) => {
-            setSmartFilter("collection");
-            setActiveCollectionId(collectionId);
-          }}
-          onToggleShowNewCollection={() => setShowNewCollection((v) => !v)}
-          onCancelNewCollection={() => setShowNewCollection(false)}
-          onChangeNewColName={setNewColName}
-          onChangeNewColDesc={setNewColDesc}
-          onCreateCollection={handleCreateCollection}
-          onMoveCollectionOrder={handleMoveCollectionOrder}
-          onRequestDeleteCollection={handleRequestDeleteCollection}
-        />
+        {!hideCollectionRail && (
+          <CollectionRail
+            smartFilter={smartFilter}
+            activeCollectionId={activeCollectionId}
+            collections={collections}
+            showNewCollection={showNewCollection}
+            newColName={newColName}
+            newColDesc={newColDesc}
+            onSelectSmartFilter={(filter) => {
+              applyFilterNavigation(filter, null);
+            }}
+            onSelectCollection={(collectionId) => {
+              applyFilterNavigation("collection", collectionId);
+            }}
+            onToggleShowNewCollection={() => setShowNewCollection((v) => !v)}
+            onCancelNewCollection={() => setShowNewCollection(false)}
+            onChangeNewColName={setNewColName}
+            onChangeNewColDesc={setNewColDesc}
+            onCreateCollection={handleCreateCollection}
+            onMoveCollectionOrder={handleMoveCollectionOrder}
+            onRequestDeleteCollection={handleRequestDeleteCollection}
+          />
+        )}
 
         <LibraryGrid
           smartFilter={smartFilter}
@@ -1367,9 +1501,10 @@ export function MyLibraryTab({
           }}
           onOpenDetails={() => setShowDetailsDrawer(true)}
           onOpenImportPanel={() => setShowImportPanel(true)}
+          onImportToCollection={handleOpenImportForActiveCollection}
           onGoToStudio={onGoToStudio}
           onGridKeyDown={handleGridKeyDown}
-          onActivateIcon={handleActivateIcon}
+          onCardClick={handleCardClick}
           onToggleSelectId={toggleSelectId}
           onInspectIcon={(iconId) => {
             setFocusedIconId(iconId);
@@ -1379,6 +1514,7 @@ export function MyLibraryTab({
           onToggleFavorite={handleToggleFavorite}
           onMarkPreviewBroken={markPreviewBroken}
           onShowMore={() => setVisibleCount((prev) => Math.min(icons.length, prev + 80))}
+          gridSizePx={gridSizePx}
         />
 
         {focusedIcon && showDetailsDrawer && (

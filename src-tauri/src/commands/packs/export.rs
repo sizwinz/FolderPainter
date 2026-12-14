@@ -29,7 +29,10 @@ pub fn inspect_export_with_store(
         if unique_shas.insert(icon.sha256.clone()) {
             estimated_asset_bytes += icon.byte_size;
         }
-        if icon.provider_id == "folderico-catalog" || icon.source_type == "legacy_cached" {
+        if icon.provider_id == "folderico-catalog"
+            || icon.provider_id == "upstream-github-gallery"
+            || icon.source_type == "legacy_cached"
+        {
             unverified_legacy_count += 1;
         } else if icon.provider_id == "builtin-presets"
             || icon.source_type == "generated_preset"
@@ -46,7 +49,7 @@ pub fn inspect_export_with_store(
     let mut warnings = Vec::new();
     if unverified_legacy_count > 0 {
         warnings.push(format!(
-            "{unverified_legacy_count} icon(s) come from unverified legacy remote caches whose redistribution license is unknown. Do not redistribute unless you hold explicit rights."
+            "{unverified_legacy_count} icon(s) come from unverified remote or legacy sources whose redistribution permission is pending or unknown. Do not redistribute unless you hold explicit rights."
         ));
     }
     if user_imported_count > 0 {

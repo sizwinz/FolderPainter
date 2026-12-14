@@ -17,16 +17,21 @@ use commands::icon_convert::{convert_image_to_icon, get_icon_preview_data_url};
 use commands::icon_designer::generate_designed_icon;
 use commands::icon_import::ImportCancelState;
 use commands::icon_library::{
-    clear_icon_cache, download_and_convert_icon, fetch_collections, fetch_icons,
-    fetch_sticker_collections, fetch_stickers,
+    OfflinePackCancelState, cancel_offline_pack_download, clear_icon_cache,
+    delete_offline_downloaded_collection, download_and_convert_icon,
+    download_gallery_collection_offline, fetch_collections, fetch_icons,
+    list_offline_downloaded_collections, open_offline_pack_folder,
 };
 use commands::icon_repair::repair_icon_cache;
-use commands::iconify::{online_list_icon_sets, online_search_icons};
+use commands::iconify::{
+    delete_offline_iconify_set, download_iconify_set_offline, list_offline_iconify_sets,
+    online_list_icon_sets, online_search_icons,
+};
 use commands::library::{
-    library_add_to_collection, library_browse_catalog, library_bulk_import, library_cancel_import,
-    library_clear_disposable_cache, library_create_collection, library_delete_collection,
-    library_delete_icons, library_discover_legacy_icons, library_get_cache_stats,
-    library_get_deletion_impact, library_get_icon, library_get_settings,
+    get_portable_status, library_add_to_collection, library_browse_catalog, library_bulk_import,
+    library_cancel_import, library_clear_disposable_cache, library_create_collection,
+    library_delete_collection, library_delete_icons, library_discover_legacy_icons,
+    library_get_cache_stats, library_get_deletion_impact, library_get_icon, library_get_settings,
     library_import_legacy_icons, library_list_collections, library_list_providers,
     library_move_between_collections, library_preview_import, library_query_icons,
     library_remove_from_collection, library_rename_icon, library_reorder_collections,
@@ -43,11 +48,14 @@ use commands::packs::{
 };
 use commands::system_fonts::list_system_fonts;
 use commands::undo::{
-    OperationCancelState, StorageService, UndoManagerState, apply_icon_tracked,
-    cancel_current_operation, dismiss_history_entry, get_undo_state, recover_interrupted_operation,
-    redo_last, restore_icon_tracked, undo_last, undo_specific,
+    OperationCancelState, StorageService, UndoManagerState, apply_icon_batch_tracked,
+    apply_icon_tracked, cancel_current_operation, dismiss_history_entry, get_undo_state,
+    recover_interrupted_operation, redo_last, restore_icon_batch_tracked, restore_icon_tracked,
+    undo_last, undo_specific,
 };
-use commands::window_theme::set_window_theme;
+use commands::window_theme::{
+    ThemeMode, apply_window_theme, parse_theme, set_window_theme, sync_native_window_frame,
+};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
@@ -61,22 +69,28 @@ impl<R: tauri::Runtime> AppStateRegistrar for tauri::Builder<R> {
     }
 }
 
+pub struct InitialLaunchPaths {
+    pub folder: Option<String>,
+    pub import_folder: Option<String>,
+}
+
 pub fn manage_app_states<S: AppStateRegistrar>(
     registrar: S,
     storage_service: UndoManagerState,
     cancel_state: OperationCancelState,
     import_cancel_state: ImportCancelState,
     pack_cancel_state: PackInstallCancelState,
-    initial_folder: Option<String>,
-    initial_import_folder: Option<String>,
+    offline_pack_cancel_state: OfflinePackCancelState,
+    launch_paths: InitialLaunchPaths,
 ) -> S {
     registrar
         .register_state(storage_service)
         .register_state(cancel_state)
         .register_state(import_cancel_state)
         .register_state(pack_cancel_state)
-        .register_state(LaunchFolderState(Mutex::new(initial_folder)))
-        .register_state(LaunchImportState(Mutex::new(initial_import_folder)))
+        .register_state(offline_pack_cancel_state)
+        .register_state(LaunchFolderState(Mutex::new(launch_paths.folder)))
+        .register_state(LaunchImportState(Mutex::new(launch_paths.import_folder)))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -102,6 +116,7 @@ pub fn run() {
     let cancel_state = OperationCancelState::default();
     let import_cancel_state = ImportCancelState::default();
     let pack_cancel_state = PackInstallCancelState::default();
+    let offline_pack_cancel_state = OfflinePackCancelState::default();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -140,10 +155,39 @@ pub fn run() {
         cancel_state,
         import_cancel_state,
         pack_cancel_state,
-        initial_folder,
-        initial_import_folder,
+        offline_pack_cancel_state,
+        InitialLaunchPaths {
+            folder: initial_folder,
+            import_folder: initial_import_folder,
+        },
     )
     .setup(|app| {
+        let storage_state = app.state::<UndoManagerState>();
+        let portable_webview_dir =
+            crate::storage::portable::portable_webview_data_dir(&storage_state.store.paths);
+        if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+            let mut win_builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?;
+            if let Some(dir) = portable_webview_dir {
+                std::fs::create_dir_all(&dir)?;
+                win_builder = win_builder.data_directory(dir);
+            }
+            let window = win_builder.build()?;
+            let mode = storage_state
+                .store
+                .get_library_settings()
+                .ok()
+                .and_then(|s| parse_theme(&s.theme).ok())
+                .unwrap_or(ThemeMode::Light);
+            apply_window_theme(&window.as_ref().window(), mode);
+        } else if let Some(window) = app.get_webview_window("main") {
+            let mode = storage_state
+                .store
+                .get_library_settings()
+                .ok()
+                .and_then(|s| parse_theme(&s.theme).ok())
+                .unwrap_or(ThemeMode::Light);
+            apply_window_theme(&window.as_ref().window(), mode);
+        }
         let res_dir = app.path().resource_dir().ok();
         std::thread::spawn(move || {
             apply_startup_context_menu_sync(
@@ -154,10 +198,14 @@ pub fn run() {
         });
         Ok(())
     })
-    .on_window_event(|window, event| {
-        if let tauri::WindowEvent::Focused(true) = event {
+    .on_window_event(|window, event| match event {
+        tauri::WindowEvent::Focused(true) => {
             let _ = window.emit("history-updated", ());
         }
+        tauri::WindowEvent::ThemeChanged(new_theme) => {
+            sync_native_window_frame(window, matches!(new_theme, tauri::Theme::Dark));
+        }
+        _ => {}
     })
     .invoke_handler(tauri::generate_handler![
         get_current_icon,
@@ -169,7 +217,9 @@ pub fn run() {
         convert_image_to_icon,
         get_icon_preview_data_url,
         apply_icon_tracked,
+        apply_icon_batch_tracked,
         restore_icon_tracked,
+        restore_icon_batch_tracked,
         cancel_current_operation,
         undo_last,
         redo_last,
@@ -179,9 +229,12 @@ pub fn run() {
         get_undo_state,
         fetch_collections,
         fetch_icons,
-        fetch_sticker_collections,
-        fetch_stickers,
         download_and_convert_icon,
+        download_gallery_collection_offline,
+        cancel_offline_pack_download,
+        list_offline_downloaded_collections,
+        delete_offline_downloaded_collection,
+        open_offline_pack_folder,
         clear_icon_cache,
         repair_icon_cache,
         generate_designed_icon,
@@ -195,6 +248,7 @@ pub fn run() {
         reorder_pinned_menu_icons,
         unpin_missing_menu_icons,
         refresh_explorer_shell,
+        get_portable_status,
         library_query_icons,
         library_get_icon,
         library_rename_icon,
@@ -243,6 +297,9 @@ pub fn run() {
         pack_install_community,
         online_list_icon_sets,
         online_search_icons,
+        download_iconify_set_offline,
+        list_offline_iconify_sets,
+        delete_offline_iconify_set,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
@@ -294,9 +351,12 @@ mod tests {
             OperationCancelState::default(),
             ImportCancelState::default(),
             PackInstallCancelState::default(),
-            None,
-            None,
+            OfflinePackCancelState::default(),
+            InitialLaunchPaths {
+                folder: None,
+                import_folder: None,
+            },
         );
-        assert_eq!(tracker.0.len(), 6);
+        assert_eq!(tracker.0.len(), 7);
     }
 }

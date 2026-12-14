@@ -1696,11 +1696,17 @@ impl StorageStore {
     }
 
     pub fn get_library_settings(&self) -> Result<LibrarySettings, String> {
-        let Some(raw) = self.get_meta("library_settings")? else {
-            return Ok(LibrarySettings::default());
+        let base = match self.get_meta("library_settings")? {
+            Some(raw) => serde_json::from_str::<LibrarySettings>(&raw)
+                .map_err(|e| format!("Corrupt library_settings metadata: {e}"))?,
+            None => LibrarySettings::default(),
         };
-        serde_json::from_str::<LibrarySettings>(&raw)
-            .map_err(|e| format!("Corrupt library_settings metadata: {e}"))
+        if let Some(ref ini_path) = self.paths.portable_ini_path {
+            return Ok(crate::storage::portable::read_portable_settings(
+                ini_path, base,
+            ));
+        }
+        Ok(base)
     }
 
     pub fn save_library_settings(&self, settings: &LibrarySettings) -> Result<(), String> {
@@ -1715,7 +1721,11 @@ impl StorageStore {
             [json],
         )
         .map_err(|e| format!("Failed persisting library_settings: {e}"))?;
-        tx.commit().map_err(|e| format!("Commit failed: {e}"))
+        tx.commit().map_err(|e| format!("Commit failed: {e}"))?;
+        if let Some(ref ini_path) = self.paths.portable_ini_path {
+            crate::storage::portable::write_portable_settings(ini_path, settings)?;
+        }
+        Ok(())
     }
 
     pub fn get_context_menu_config(&self) -> Result<ContextMenuConfig, String> {

@@ -7,9 +7,7 @@ use crate::commands::icon_import::{
     BulkImportOptions, BulkImportReport, ImportCancelState, ImportPreviewItem,
     execute_bulk_import_with_store, preview_import_candidates_with_store,
 };
-use crate::commands::icon_library::{
-    DownloadPolicy, convert_downloaded_rgba_to_ico_bytes, download_remote_image_checked,
-};
+use crate::commands::icon_library::{DownloadPolicy, download_remote_ico_bytes};
 use crate::commands::providers::{
     CacheClearReport, CatalogBrowseResponse, LegacyDiscoveryReport, LegacyImportResult,
     browse_catalog_with_store, clear_disposable_cache_with_store, discover_legacy_icons_with_store,
@@ -29,6 +27,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct ImportPreviewResponse {
     pub items: Vec<ImportPreviewItem>,
     pub warnings: Vec<String>,
+}
+
+#[tauri::command]
+pub fn get_portable_status(
+    state: State<'_, UndoManagerState>,
+) -> crate::storage::portable::PortableStatusInfo {
+    crate::storage::portable::portable_status_from_paths(&state.store.paths)
 }
 
 #[tauri::command(async)]
@@ -567,9 +572,10 @@ pub async fn library_save_gallery_icon(
 ) -> Result<SavedIconOutcome, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let policy = DownloadPolicy::folderico_catalog();
-        let rgba = download_remote_image_checked(&url, &policy)?;
-        let ico_bytes = convert_downloaded_rgba_to_ico_bytes(rgba.clone())?;
+        crate::commands::icon_library::ensure_online_providers_enabled(&svc.store)?;
+        let policy = DownloadPolicy::upstream_github_catalog();
+        let (ico_bytes, rgba, variant_count, max_dimension, preserved_original_ico) =
+            download_remote_ico_bytes(&url, &policy)?;
         let preview_data_url = encode_png_data_url(&rgba)?;
         let clean_name = name.trim();
         let final_name = if clean_name.is_empty() {
@@ -578,20 +584,30 @@ pub async fn library_save_gallery_icon(
             clean_name.to_string()
         };
 
+        let _ = svc.store.ensure_provider_registered(
+            "upstream-github-gallery",
+            "Upstream GitHub Icon Gallery",
+            "online",
+            true,
+            false,
+            "Mixed (CC0-1.0 / Upstream Terms; Permission Pending)",
+            Some("https://github.com/icon11-community/Folder11"),
+        );
+
         svc.store.save_icon_to_library(SaveIconInput {
             display_name: final_name.clone(),
             ico_bytes,
             legacy_preserved_path: None,
             source_type: "online".to_string(),
-            provider_id: "folderico-catalog".to_string(),
+            provider_id: "upstream-github-gallery".to_string(),
             source_sha256: None,
             original_filename: Some(format!("{final_name}.ico")),
             attribution: attribution.filter(|a| !a.trim().is_empty()),
             preview_data_url: Some(preview_data_url),
-            variant_count: 4,
-            max_dimension: 256,
-            preserved_original_ico: false,
-            source_format: "png".to_string(),
+            variant_count,
+            max_dimension,
+            preserved_original_ico,
+            source_format: if preserved_original_ico { "ico" } else { "png" }.to_string(),
             collection_id: collection_id.filter(|c| !c.trim().is_empty()),
             skip_if_duplicate: false,
             design_json: None,

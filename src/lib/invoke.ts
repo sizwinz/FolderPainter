@@ -30,6 +30,9 @@ import type {
   LibraryIconView,
   LibraryQuery,
   LibrarySettings,
+  OfflineDownloadedCollection,
+  OfflineIconifySetBundle,
+  OfflinePackDownloadReport,
   OnlineIconSearchResponse,
   OnlineIconSetSpec,
   PackExportInspection,
@@ -38,6 +41,7 @@ import type {
   PackInstallOptions,
   PackInstallReport,
   PackPreviewResult,
+  PortableStatusInfo,
   PresetColor,
   SavedIconOutcome,
   UndoActionOutcome,
@@ -54,6 +58,18 @@ export async function selectFolderDialog(): Promise<string | null> {
     return selected;
   }
   return null;
+}
+
+export async function selectFoldersDialog(): Promise<string[]> {
+  const selected = await open({
+    directory: true,
+    multiple: true,
+    title: "Select Folders to Customize",
+  });
+  if (Array.isArray(selected)) {
+    return selected.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+  }
+  return [];
 }
 
 export async function selectImageDialog(): Promise<string | null> {
@@ -151,12 +167,14 @@ export async function fetchCollections(): Promise<CollectionsResponse> {
 export async function fetchIcons(
   offset: number,
   limit: number,
-  query?: string
+  query?: string,
+  collectionId?: string
 ): Promise<CatalogResponse> {
   return await invoke<CatalogResponse>("fetch_icons", {
     offset,
     limit,
     query: query || null,
+    collectionId: collectionId && collectionId !== "all" ? collectionId : null,
   });
 }
 
@@ -206,12 +224,40 @@ export async function applyIcon(
   });
 }
 
+export async function applyIconBatch(
+  folderPaths: string[],
+  iconPath: string,
+  recursive?: boolean,
+  portable?: boolean,
+  designJson?: string | null,
+  sourceIconId?: string | null
+): Promise<BatchOperationResult> {
+  return await invoke<BatchOperationResult>("apply_icon_batch_tracked", {
+    folderPaths,
+    iconPath,
+    recursive: recursive ?? false,
+    portable: portable ?? false,
+    designJson: designJson ?? null,
+    sourceIconId: sourceIconId ?? null,
+  });
+}
+
 export async function restoreIcon(
   folderPath: string,
   recursive?: boolean
 ): Promise<BatchOperationResult> {
   return await invoke<BatchOperationResult>("restore_icon_tracked", {
     folderPath,
+    recursive: recursive ?? false,
+  });
+}
+
+export async function restoreIconBatch(
+  folderPaths: string[],
+  recursive?: boolean
+): Promise<BatchOperationResult> {
+  return await invoke<BatchOperationResult>("restore_icon_batch_tracked", {
+    folderPaths,
     recursive: recursive ?? false,
   });
 }
@@ -274,7 +320,7 @@ export async function getUndoState(): Promise<UndoStateInfo> {
   return await invoke<UndoStateInfo>("get_undo_state");
 }
 
-export async function setWindowTheme(theme: "dark" | "light"): Promise<void> {
+export async function setWindowTheme(theme: "dark" | "light" | "system"): Promise<void> {
   try {
     await invoke("set_window_theme", { theme });
   } catch (err) {
@@ -499,6 +545,14 @@ export async function librarySaveSettings(settings: LibrarySettings): Promise<vo
   return invoke("library_save_settings", { settings });
 }
 
+export async function getPortableStatus(): Promise<PortableStatusInfo> {
+  try {
+    return await invoke<PortableStatusInfo>("get_portable_status");
+  } catch {
+    return { is_portable: false, ini_path: null, data_root: "" };
+  }
+}
+
 export async function libraryBrowseCatalog(
   providerId?: string | null,
   collectionId?: string | null,
@@ -686,4 +740,53 @@ export async function onlineSearchIcons(
     prefix: prefix ?? null,
     limit,
   });
+}
+
+export async function selectOfflinePackRootDialog(): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "Select Destination Folder for Offline Icon Pack",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function downloadGalleryCollectionOffline(
+  collectionId: string,
+  destinationDir?: string | null,
+  registerInLibrary = true
+): Promise<OfflinePackDownloadReport> {
+  return invoke<OfflinePackDownloadReport>("download_gallery_collection_offline", {
+    collectionId,
+    destinationDir: destinationDir ?? null,
+    registerInLibrary,
+  });
+}
+
+export async function cancelOfflinePackDownload(): Promise<void> {
+  return invoke("cancel_offline_pack_download");
+}
+
+export async function listOfflineDownloadedCollections(): Promise<OfflineDownloadedCollection[]> {
+  return invoke<OfflineDownloadedCollection[]>("list_offline_downloaded_collections");
+}
+
+export async function deleteOfflineDownloadedCollection(collectionId: string): Promise<void> {
+  return invoke("delete_offline_downloaded_collection", { collectionId });
+}
+
+export async function openOfflinePackFolder(collectionId: string): Promise<void> {
+  return invoke("open_offline_pack_folder", { collectionId });
+}
+
+export async function downloadIconifySetOffline(prefix: string): Promise<OfflineIconifySetBundle> {
+  return invoke<OfflineIconifySetBundle>("download_iconify_set_offline", { prefix });
+}
+
+export async function listOfflineIconifySets(): Promise<OfflineIconifySetBundle[]> {
+  return invoke<OfflineIconifySetBundle[]>("list_offline_iconify_sets");
+}
+
+export async function deleteOfflineIconifySet(prefix: string): Promise<void> {
+  return invoke("delete_offline_iconify_set", { prefix });
 }

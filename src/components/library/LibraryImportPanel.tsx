@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Download, FileWarning, FolderPlus, Upload, X } from "lucide-react";
+import { ChevronDown, Download, FileWarning, FolderPlus, Plus, Upload, X } from "lucide-react";
 import { useLanguage } from "../../lib/i18n";
 import type {
   BulkImportReport,
@@ -29,6 +29,7 @@ interface LibraryImportPanelProps {
   onChangePreserveFolders: (checked: boolean) => void;
   onChangeSkipDuplicates: (checked: boolean) => void;
   onChangeTargetCollectionId: (id: string) => void;
+  onCreateCollection?: (name: string) => Promise<LibraryCollection | null>;
   onRunBulkImport: () => void;
   onCancelImport: () => void;
 }
@@ -54,11 +55,30 @@ export function LibraryImportPanel({
   onChangePreserveFolders,
   onChangeSkipDuplicates,
   onChangeTargetCollectionId,
+  onCreateCollection,
   onRunBulkImport,
   onCancelImport,
 }: LibraryImportPanelProps) {
   const { t } = useLanguage();
   const [showImportOptions, setShowImportOptions] = useState(false);
+  const [showInlineNewCol, setShowInlineNewCol] = useState(false);
+  const [inlineColName, setInlineColName] = useState("");
+  const [isCreatingInlineCol, setIsCreatingInlineCol] = useState(false);
+
+  const handleCreateInline = async () => {
+    const trimmed = inlineColName.trim();
+    if (!trimmed || !onCreateCollection || isCreatingInlineCol) return;
+    setIsCreatingInlineCol(true);
+    try {
+      const created = await onCreateCollection(trimmed);
+      if (created) {
+        setInlineColName("");
+        setShowInlineNewCol(false);
+      }
+    } finally {
+      setIsCreatingInlineCol(false);
+    }
+  };
 
   return (
     <div className="shrink-0 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900/90 p-3.5 flex flex-col gap-3 shadow-xs">
@@ -135,6 +155,79 @@ export function LibraryImportPanel({
         )}
       </div>
 
+      {/* Direct Destination Collection Selector (always visible) */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label
+          htmlFor="import-destination-collection"
+          className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 shrink-0"
+        >
+          {t("Destination Collection")}:
+        </label>
+        <select
+          id="import-destination-collection"
+          value={importTargetCollectionId}
+          onChange={(e) => onChangeTargetCollectionId(e.target.value)}
+          disabled={isImporting || preserveFoldersAsCollections}
+          aria-label={t("Destination Collection")}
+          className="px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs disabled:opacity-50"
+        >
+          <option value="">{t("All Icons (No Collection)")}</option>
+          {collections.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+        {onCreateCollection && !preserveFoldersAsCollections && (
+          showInlineNewCol ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={inlineColName}
+                onChange={(e) => setInlineColName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCreateInline();
+                  } else if (e.key === "Escape") {
+                    setShowInlineNewCol(false);
+                  }
+                }}
+                placeholder={t("Collection name")}
+                aria-label={t("Collection name")}
+                className="px-2 py-1 text-xs rounded-lg bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 w-36 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleCreateInline()}
+                disabled={!inlineColName.trim() || isCreatingInlineCol}
+                className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-40 cursor-pointer"
+              >
+                {t("Create")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInlineNewCol(false)}
+                aria-label={t("Cancel")}
+                className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowInlineNewCol(true)}
+              disabled={isImporting}
+              className="px-2 py-1 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>{t("+ New Collection")}</span>
+            </button>
+          )
+        )}
+      </div>
+
       {/* Collapsible Import Options */}
       <div>
         <button
@@ -180,22 +273,6 @@ export function LibraryImportPanel({
               />
               {t("Skip exact duplicates")}
             </label>
-            {collections.length > 0 && !preserveFoldersAsCollections && (
-              <select
-                value={importTargetCollectionId}
-                onChange={(e) => onChangeTargetCollectionId(e.target.value)}
-                disabled={isImporting}
-                aria-label={t("Destination collection")}
-                className="px-2 py-1 rounded bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
-              >
-                <option value="">{t("No destination collection")}</option>
-                {collections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
         )}
       </div>
