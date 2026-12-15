@@ -432,4 +432,14 @@ test("portable packaging script, npm script, and WebView2 window config are conf
   const scriptText = fs.readFileSync(scriptPath, "utf8");
   assert.match(scriptText, /portable\.ini/);
   assert.match(scriptText, /FolderPainter_.*portable\.zip/i);
+  assert.match(
+    scriptText,
+    /--features\s+[^\r\n]*tauri\/custom-protocol/,
+    "Portable build must enable tauri/custom-protocol so frontend dist assets are embedded instead of connecting to localhost:1420"
+  );
+  assert.match(
+    scriptText,
+    /theme-init\.js/,
+    "Portable build script must verify embedded frontend assets exist inside FolderPainter.exe"
+  );
 });

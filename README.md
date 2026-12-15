@@ -35,7 +35,7 @@ FolderPainter is a free, open-source Windows app for customizing folder icons. G
 ## Download
 
 1. Open the [latest release](https://github.com/sizwinz/FolderPainter/releases/latest).
-2. Download the Windows setup file ending in `-setup.exe` and run it.
+2. Download the Windows setup file ending in `-setup.exe` and run it, or extract the portable archive ending in `-portable.zip` to run `FolderPainter.exe` without installing.
 3. Open FolderPainter, choose a folder, pick an icon, and click **Paint Folder**.
 
 FolderPainter supports **64-bit Windows 10 (version 2004 or newer) and Windows 11**. MSI installers are also available on the release page.

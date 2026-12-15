@@ -25,7 +25,7 @@ if (-not $SkipBuild) {
     }
 
     Write-Host "[portable] Building release binaries (folderpainter, folderpainter-cli)..."
-    & cargo build --release --manifest-path (Join-Path $srcTauriDir "Cargo.toml") --bin folderpainter --bin folderpainter-cli
+    & cargo build --release --manifest-path (Join-Path $srcTauriDir "Cargo.toml") --features tauri/custom-protocol --bin folderpainter --bin folderpainter-cli
     if ($LASTEXITCODE -ne 0) {
         throw "Failed building release binaries"
     }
@@ -36,6 +36,11 @@ $guiExe = Join-Path $releaseDir "folderpainter.exe"
 $cliExe = Join-Path $releaseDir "folderpainter-cli.exe"
 if (-not (Test-Path $guiExe)) {
     throw "Missing release GUI executable at $guiExe. Run without -SkipBuild first."
+}
+$guiBytes = [System.IO.File]::ReadAllBytes($guiExe)
+$guiAscii = [System.Text.Encoding]::ASCII.GetString($guiBytes)
+if (-not $guiAscii.Contains("theme-init.js")) {
+    throw "Release GUI executable at $guiExe does not contain embedded frontend assets (custom-protocol missing). Rebuild without -SkipBuild."
 }
 
 $bundleRoot = Join-Path $releaseDir "bundle\portable"
