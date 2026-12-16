@@ -15,7 +15,7 @@ Choose a color, make your own icon, or find the perfect one for every folder.
 
 [Features](#features) · [Download](#download) · [Screenshots](#screenshots) · [Documentation](#documentation) · [Contributing](#contributing)
 
-https://github.com/user-attachments/assets/18f31f7d-226a-4987-b7fc-198c3ee6c53d
+https://github.com/user-attachments/assets/4a5b2ad9-25da-46f9-8a47-46139969a74a
 
 </div>
 
