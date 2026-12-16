@@ -8,8 +8,8 @@ const repoRoot = path.resolve(import.meta.dirname, "..");
 
 test("README embeds the hero video in its opening section", () => {
   const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
-  const video = /^https:\/\/github\.com\/user-attachments\/assets\/18f31f7d-226a-4987-b7fc-198c3ee6c53d\r?$/m.exec(readme);
-  assert.ok(video && video.index < readme.indexOf("</div>"));
+  const video = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\r?$/im.exec(readme);
+  assert.ok(video && video.index < readme.indexOf("</div>"), "Expected a standalone GitHub asset URL in the README hero");
 });
 
 test("README presents installation before developer setup", () => {
