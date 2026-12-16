@@ -37,6 +37,7 @@ pub const SAMEERASW_RAW_BASE: &str =
     "https://raw.githubusercontent.com/sameerasw/folder-icons/main";
 pub const SAMEERASW_REPO_URL: &str = "https://github.com/sameerasw/folder-icons";
 pub const SAMEERASW_PROFILE_URL: &str = "https://github.com/sameerasw";
+pub const SAMEERASW_WEBSITE_URL: &str = "https://www.sameerasw.com/icons/categories";
 pub const DALPS_TREE_URL: &str =
     "https://api.github.com/repos/dalps/minecraft11/git/trees/main?recursive=1";
 pub const DALPS_RAW_BASE: &str = "https://raw.githubusercontent.com/dalps/minecraft11/main";
@@ -692,6 +693,10 @@ fn build_sameerasw_catalog(
         name: "sameerasw".to_string(),
         url: Some(SAMEERASW_PROFILE_URL.to_string()),
     };
+    let website_credit = CollectionAuthor {
+        name: "sameerasw.com".to_string(),
+        url: Some(SAMEERASW_WEBSITE_URL.to_string()),
+    };
 
     let build_group = |col_id: &str,
                        title: &str,
@@ -723,7 +728,7 @@ fn build_sameerasw_catalog(
                 preview_url: Some(preview_url),
                 author: Some(author.clone()),
                 source_name: Some("sameerasw/folder-icons".to_string()),
-                license_note: Some("Personal use / permission pending".to_string()),
+                license_note: Some("CC0-1.0 (sameerasw & contributors)".to_string()),
             });
         }
         for (stem_key, png_path) in pngs {
@@ -746,7 +751,7 @@ fn build_sameerasw_catalog(
                 preview_url: Some(png_url),
                 author: Some(author.clone()),
                 source_name: Some("sameerasw/folder-icons".to_string()),
-                license_note: Some("Personal use / permission pending".to_string()),
+                license_note: Some("CC0-1.0 (sameerasw & contributors)".to_string()),
             });
         }
         group_items.sort_by_key(|a| a.name.to_lowercase());
@@ -757,10 +762,10 @@ fn build_sameerasw_catalog(
             id: col_id.to_string(),
             title: title.to_string(),
             author: Some(author.clone()),
-            contributors: Some(vec![author.clone()]),
+            contributors: Some(vec![author.clone(), website_credit.clone()]),
             source_name: Some("sameerasw/folder-icons".to_string()),
             source_url: Some(SAMEERASW_REPO_URL.to_string()),
-            license_note: Some("Personal use / permission pending".to_string()),
+            license_note: Some("CC0-1.0 (sameerasw & contributors)".to_string()),
             icon_count: Some(group_items.len() as u32),
         };
         (Some(col), group_items)
@@ -2040,6 +2045,24 @@ mod tests {
         assert_eq!(
             design.source_url.as_deref(),
             Some("https://github.com/icon11-community/Folder11")
+        );
+        let sw_folders = cols
+            .collections
+            .iter()
+            .find(|c| c.id == "sameerasw-folders")
+            .unwrap();
+        assert_eq!(
+            sw_folders.license_note.as_deref(),
+            Some("CC0-1.0 (sameerasw & contributors)")
+        );
+        assert!(
+            sw_folders
+                .contributors
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|c| c.url.as_deref() == Some("https://www.sameerasw.com/icons/categories")),
+            "sameerasw credits should link to sameerasw.com"
         );
 
         let cat = fetch_upstream_icons(&cache_dir, &sources, &policy, 0, 100, None, None).unwrap();

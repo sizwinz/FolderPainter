@@ -11,7 +11,7 @@ FolderPainter does not bundle, re-host, or redistribute any third-party binaries
 | Catalog | Author / Vendor | Collections in FolderIco | Icons in FolderIco | Upstream Source | Upstream License | Status in FolderPainter |
 | --- | --- | ---: | ---: | --- | --- | --- |
 | `win11` | `JangOetama` (`icon11-community`) | 37 | 1,042 | [icon11-community/Folder11](https://github.com/icon11-community/Folder11) and [Folder-Ico](https://github.com/icon11-community/Folder-Ico) | No formal license (personal use disclaimer; Issue #214 precedent for non-trademarked designs) | Direct upstream fetch on demand (1,720 non-history, non-`dalps` icons across 24 categories); permission outreach pending |
-| `win11` | `sameerasw` | 15 | 512 | [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons) | No license file | Direct upstream fetch on demand (512 root + 38 drive `.ico` files; Archive excluded); permission outreach pending |
+| `win11` | `sameerasw` | 15 | 512 | [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons) | `CC0-1.0` (added in `55ad55d`, 2026-12-16) | Approved via email (2026-12-16); direct upstream fetch on demand with repo + `sameerasw.com` credit |
 | `win11` | `dalps` (Federico Dal Pio Luogo) | 1 (`minecraft`) | 52 | [dalps/minecraft11](https://github.com/dalps/minecraft11) | `CC0-1.0` (Mojang textures disclaimer) | Direct upstream fetch on demand (53 `.ico` files, including `sulfur-cube`); deduplicated against Folder11 |
 | `win11` | `FolderIco` (Teorex) | 61 | 3,677 | Proprietary commercial service | Proprietary | Excluded (not fetched, bundled, or redistributed) |
 | `win10` | `LasReinasDeIcons` | 150 | Not enumerated | [deviantart.com/lasreinasdeicons](https://www.deviantart.com/lasreinasdeicons) | Personal use only (fan art of copyrighted media franchises) | Excluded (no open API, non-redistributable fan art) |
@@ -39,7 +39,8 @@ FolderIco attributed all 37 `Folder11` collections (1,042 icons) solely to `Jang
 - **Website:** `https://www.sameerasw.com/icons/categories`
 - **Contact email:** `mail@sameerasw.com`
 - **Social / GitHub:** `https://github.com/sameerasw`, X/Twitter `@sameeraswdotcom`
-- **License status:** No license file present. Direct written permission is required before any redistribution or re-hosting.
+- **License status:** `CC0-1.0` (Creative Commons Zero v1.0 Universal), added in commit `55ad55d` on `2026-12-16`. Explicit permission received via email on `2026-12-16` with request to credit the repo or `sameerasw.com`. Note: icons depict community contributions (`Pyncro`, `FadeMind`, `PonkoKobo`, `akshayatam`, `Arnab11`, `chandrakant07-agr`, `ionuttbara`); third-party brand logos remain subject to trademark considerations.
+- **Website endpoint check (2026-12-16):** `https://www.sameerasw.com/icons/windows` fetches `https://raw.githubusercontent.com/sameerasw/folder-icons/main/PNGs/list.txt` (513 lines; no separate JSON API endpoint, and `ICO/list.txt` / `PNGs/drive_icons/list.txt` currently return `404`). FolderPainter continues to use the cached 24h GitHub tree endpoint until a static `index.json` or full `list.txt` covering `ICO/` and `drive_icons/` is available.
 - **Upstream asset structure:** 512 `.ico` + 513 `.png` in root (`ICO/`, `PNGs/`), 38 `.ico` + 21 `.png` in `drive_icons/`, plus 27 `.ico` in `ICO/Archive/` (archived icons excluded by FolderPainter).
 
 ### 2.3 dalps (`dalps/minecraft11`)
@@ -172,7 +173,7 @@ Best regards,
 FolderPainter Maintainer
 ```
 
-### 4.2 Email Template: `sameerasw`
+### 4.2 Email Template: `sameerasw` (Approved 2026-12-16)
 
 To: `mail@sameerasw.com`
 Subject: `Permission request: crediting and loading sameerasw/folder-icons in FolderPainter`
