@@ -50,6 +50,24 @@ Windows may show a SmartScreen warning because the installer is not digitally si
 | **Explore the Community Gallery** | **Browse offline icons** |
 | [![FolderPainter community gallery showing folder icon collections](docs/screenshots/gallery.png)](docs/screenshots/gallery.png) | [![Offline folder icon catalog with color and category filters](docs/screenshots/offline-icons.png)](docs/screenshots/offline-icons.png) |
 
+## GPUI redesign preview
+
+FolderPainter's native Rust and [GPUI](https://gpui.rs/) redesign is in development on [`rewrite/gpui`](https://github.com/sizwinz/FolderPainter/tree/rewrite/gpui). **This is an unreleased preview, not a new installer or an update to the stable app.**
+
+The sample folder takes center stage, with a Before/Preview toggle and the color or layer controls alongside it. **Try on sample** lets you experiment without changing a real folder.
+
+| Color workspace | Layered icon designer |
+| --- | --- |
+| [![Blue sample folder on the dark preview canvas beside folder color presets and sliders](docs/screenshots/gpui/colors-dark.webp)](docs/screenshots/gpui/colors-dark.webp) | [![Orange sample folder with a QA label beside label, sticker, cover, and base layers](docs/screenshots/gpui/create-with-label.webp)](docs/screenshots/gpui/create-with-label.webp) |
+
+### Try the Windows x64 preview
+
+1. Sign in to GitHub and open [Native GPUI Windows](https://github.com/sizwinz/FolderPainter/actions/workflows/native-windows.yml?query=branch%3Arewrite%2Fgpui). Select a successful run for the `rewrite/gpui` commit you want. An older run may show the previous layout.
+2. Under **Artifacts**, download `FolderPainter-GPUI-preview-x64` and extract it into a new folder. Run `FolderPainter-GPUI.exe` from there; no installer is included.
+3. Start with **Try on sample**. To try painting, use a disposable folder: painting changes the selected Windows folder even in the preview.
+
+The preview uses a separate library and history in `%LOCALAPPDATA%\com.folderpainter.app\gpui-preview`. To keep them by the executable instead, run `.\FolderPainter-GPUI.exe --portable` from PowerShell; the preview stores data in `data\gpui-preview`. Live Community Gallery browsing, Explorer menu registration, and automatic updates are not included in this preview.
+
 ## Your icons, your choice
 
 Your saved icons and collections stay on your computer. The built-in colors, designer, and offline icon catalog work without an internet connection. The Community Gallery, optional online icon sets, and update checks use the internet. You can manage online options and update checks in Settings.
