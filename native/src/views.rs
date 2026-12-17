@@ -403,6 +403,10 @@ impl Studio {
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Some navigation routes restore a saved design without calling go().
+        if self.page != Page::Community && self.community.has_preview_work() {
+            self.close_community_thumbnails();
+        }
         #[cfg(feature = "personal-community-testing")]
         if self.page != Page::Community && !self.personal_community.view_empty() {
             self.close_personal_thumbnails();

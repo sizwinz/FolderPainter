@@ -11,7 +11,7 @@ use super::NativeBridge;
 use crate::commands::{
     color_icons::encode_png_data_url,
     icon_convert::validate_ico_container,
-    icon_library::{DownloadPolicy, download_remote_bytes},
+    icon_library::{DownloadPolicy, download_remote_bytes_with_agent, new_remote_agent},
 };
 use crate::shell::attributes::is_reparse_point_or_symlink;
 use crate::storage::{
@@ -459,6 +459,32 @@ fn ensure_cached_with(
     automatic_reviewed: bool,
     fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<u8>, bool), String> {
+    ensure_cached_while(
+        store,
+        asset,
+        allow_network,
+        automatic_reviewed,
+        || true,
+        fetch,
+    )
+}
+
+fn ensure_cached_while(
+    store: &StorageStore,
+    asset: Entry,
+    allow_network: bool,
+    automatic_reviewed: bool,
+    active: impl Fn() -> bool,
+    fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+) -> Result<(Vec<u8>, bool), String> {
+    let check_active = || {
+        if active() {
+            Ok(())
+        } else {
+            Err("Tile is outside the active preview window.".to_string())
+        }
+    };
+    check_active()?;
     // Selection, category save and visible previews can request the same item.
     // Serialize only matching cache stripes, not unrelated app/Explorer writes.
     // Across processes the atomic temp-file publish still verifies exact bytes.
@@ -473,6 +499,7 @@ fn ensure_cached_with(
     } else {
         None
     };
+    check_active()?;
     let eligible = |state: Access| {
         if automatic_reviewed && asset.source.id == SAMEERA.id {
             !state.hidden
@@ -503,8 +530,10 @@ fn ensure_cached_with(
         max_bytes: asset.bytes + 1,
         timeout: Duration::from_secs(8),
     };
+    check_active()?;
     let bytes = fetch(&asset_url(asset), &policy)
         .map_err(|err| format!("Couldn’t download from GitHub: {err}"))?;
+    check_active()?;
     if !verified_bytes(asset, &bytes) {
         return Err(
             "GitHub returned an icon that doesn’t match the reviewed version. Nothing was saved."
@@ -536,6 +565,7 @@ fn ensure_cached_with(
         .write_all(&bytes)
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(|e| format!("Couldn’t write this community icon: {e}"))?;
+    check_active()?;
     temporary
         .persist(&destination)
         .map_err(|e| format!("Couldn’t finish saving this community icon: {}", e.error))?;
@@ -543,6 +573,14 @@ fn ensure_cached_with(
         return Err("The downloaded icon didn’t verify in the offline cache.".into());
     }
     Ok((bytes, true))
+}
+
+// Reuse keep-alive connections for the fixed reviewed-artwork policy. Other
+// download paths retain their own proxy, timeout and redirect settings.
+fn reviewed_github_bytes(url: &str, policy: &DownloadPolicy) -> Result<Vec<u8>, String> {
+    static AGENT: std::sync::LazyLock<ureq::Agent> =
+        std::sync::LazyLock::new(|| new_remote_agent(Duration::from_secs(8)));
+    download_remote_bytes_with_agent(url, policy, &AGENT)
 }
 
 fn tile_thumbnail(image: RgbaImage) -> RgbaImage {
@@ -562,26 +600,45 @@ impl NativeBridge {
     /// Only compiled, reviewed Sameera IDs are admissible. Cache first;
     /// never pick/apply an icon, write a library entry, or use the write lock.
     pub fn community_thumbnail(&self, id: &str) -> Result<RgbaImage, ThumbnailFailure> {
-        let asset = entry(id).map_err(|_| ThumbnailFailure::Unavailable)?;
-        self.community_thumbnail_with(asset, download_remote_bytes)
+        self.community_thumbnail_while(id, || true)
     }
 
+    pub fn community_thumbnail_while(
+        &self,
+        id: &str,
+        active: impl Fn() -> bool,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
+        let asset = entry(id).map_err(|_| ThumbnailFailure::Unavailable)?;
+        self.community_thumbnail_while_with(asset, active, reviewed_github_bytes)
+    }
+
+    #[cfg(test)]
     fn community_thumbnail_with(
         &self,
         asset: Entry,
         fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
     ) -> Result<RgbaImage, ThumbnailFailure> {
+        self.community_thumbnail_while_with(asset, || true, fetch)
+    }
+
+    fn community_thumbnail_while_with(
+        &self,
+        asset: Entry,
+        active: impl Fn() -> bool,
+        fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
         let mut failed_transport = false;
-        let (bytes, _) = ensure_cached_with(self.store(), asset, true, true, |url, policy| {
-            fetch(url, policy).inspect_err(|_| failed_transport = true)
-        })
-        .map_err(|_| {
-            if failed_transport {
-                ThumbnailFailure::Transport
-            } else {
-                ThumbnailFailure::Unavailable
-            }
-        })?;
+        let (bytes, _) =
+            ensure_cached_while(self.store(), asset, true, true, active, |url, policy| {
+                fetch(url, policy).inspect_err(|_| failed_transport = true)
+            })
+            .map_err(|_| {
+                if failed_transport {
+                    ThumbnailFailure::Transport
+                } else {
+                    ThumbnailFailure::Unavailable
+                }
+            })?;
         validate_ico_container(&bytes)
             .map(|(_, _, pixels)| tile_thumbnail(pixels))
             .map_err(|_| ThumbnailFailure::Unavailable)
@@ -595,7 +652,7 @@ impl NativeBridge {
     ) -> Result<super::gallery::GalleryItem, String> {
         let _guard = self.lock()?;
         let asset = entry(id)?;
-        ensure_cached_with(self.store(), asset, true, true, download_remote_bytes)
+        ensure_cached_with(self.store(), asset, true, true, reviewed_github_bytes)
             .map_err(|e| format!("{e} Cached icons are still available offline."))?;
         self.cached_community_artwork(id)
             .map(|(item, _, _, _)| item)
@@ -771,7 +828,7 @@ impl NativeBridge {
             .into_iter()
             .map(entry)
             .collect::<Result<Vec<_>, _>>()?;
-        self.download_community_assets(&assets, false, download_remote_bytes)
+        self.download_community_assets(&assets, false, reviewed_github_bytes)
     }
 
     /// Save a reviewed community category for offline browsing. No library
@@ -782,7 +839,7 @@ impl NativeBridge {
             .copied()
             .filter(|e| e.source.id == SAMEERA.id && e.group == group)
             .collect::<Vec<_>>();
-        self.download_community_assets(&assets, false, download_remote_bytes)
+        self.download_community_assets(&assets, false, reviewed_github_bytes)
     }
 
     /// An explicit category save; opening or searching never calls this.
@@ -792,7 +849,7 @@ impl NativeBridge {
             .copied()
             .filter(|e| e.source.id == SAMEERA.id && e.group == group)
             .collect::<Vec<_>>();
-        self.download_community_assets(&assets, true, download_remote_bytes)
+        self.download_community_assets(&assets, true, reviewed_github_bytes)
     }
 
     fn download_community_assets(
@@ -1086,6 +1143,35 @@ mod tests {
             assert_eq!(a.join().unwrap(), b.join().unwrap());
         });
         assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn left_sameera_view_cannot_start_requests_or_publish_late_response() {
+        let (_dir, bridge) = fixture();
+        let (asset, bytes) = synthetic(37, "fixture-cancel", "ICO/fixture-cancel.ico");
+        let active = Cell::new(false);
+        assert_eq!(
+            bridge.community_thumbnail_while_with(
+                asset,
+                || active.get(),
+                |_, _| panic!("already outside viewport")
+            ),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        active.set(true);
+        assert_eq!(
+            bridge.community_thumbnail_while_with(
+                asset,
+                || active.get(),
+                |_, _| {
+                    active.set(false);
+                    Ok(bytes)
+                }
+            ),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        let path = cache_file(&cache_root(bridge.store(), asset.source).unwrap(), asset);
+        assert!(!path.exists());
     }
 
     #[test]

@@ -1,17 +1,19 @@
-//! Only actual visible tiles may enter the queue. No tasks are enqueued for
-//! offscreen IDs and changing pages never grants extra in-flight slots.
+//! Visible-first scheduler, with at most one speculative worker for the next row.
+//! Changing pages never grants extra in-flight slots.
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
     time::{Duration, Instant},
 };
 
-const PARALLEL: usize = 2;
+const PARALLEL: usize = 4;
 const MAX_ATTEMPTS: u8 = 2;
 pub(crate) struct ThumbQueue<Id = &'static str> {
     pub visible: Vec<Id>,
+    pub ahead: Vec<Id>,
     pub running: HashSet<Id>,
     pub failed: HashMap<Id, u8>,
+    warming: Option<Id>,
     transport_streak: u8,
     resume: Option<Instant>,
 }
@@ -20,8 +22,10 @@ impl<Id> Default for ThumbQueue<Id> {
     fn default() -> Self {
         Self {
             visible: Vec::new(),
+            ahead: Vec::new(),
             running: HashSet::new(),
             failed: HashMap::new(),
+            warming: None,
             transport_streak: 0,
             resume: None,
         }
@@ -29,6 +33,15 @@ impl<Id> Default for ThumbQueue<Id> {
 }
 
 impl<Id: Copy + Eq + Hash> ThumbQueue<Id> {
+    pub fn contains(&self, id: &Id) -> bool {
+        self.visible.contains(id) || self.ahead.contains(id)
+    }
+
+    pub fn clear_window(&mut self) {
+        self.visible.clear();
+        self.ahead.clear();
+    }
+
     pub fn reset_failures(&mut self) {
         self.failed.clear();
         self.transport_streak = 0;
@@ -48,17 +61,29 @@ impl<Id: Copy + Eq + Hash> ThumbQueue<Id> {
             1
         };
         let slots = limit.saturating_sub(self.running.len());
+        let eligible = |id: &Id| {
+            !ready(*id)
+                && !self.running.contains(id)
+                && self.failed.get(id).copied().unwrap_or(0) < MAX_ATTEMPTS
+        };
         let mut ids: Vec<_> = self
             .visible
             .iter()
+            .filter(|id| eligible(id))
             .copied()
-            .filter(|id| {
-                !ready(*id)
-                    && !self.running.contains(id)
-                    && self.failed.get(id).copied().unwrap_or(0) < MAX_ATTEMPTS
-            })
             .take(slots)
             .collect();
+        // Visible work consumes all available slots first. Limit speculation to
+        // one outstanding request, leaving capacity for the next scroll.
+        if ids.len() < slots
+            && self.transport_streak == 0
+            && self.warming.is_none_or(|id| !self.running.contains(&id))
+            && !self.running.iter().any(|id| self.ahead.contains(id))
+            && let Some(id) = self.ahead.iter().find(|id| eligible(id))
+        {
+            self.warming = Some(*id);
+            ids.push(*id);
+        }
         if !ids.is_empty()
             && let Some(delay) = self.resume.and_then(|t| t.checked_duration_since(now))
             && !delay.is_zero()
@@ -101,14 +126,40 @@ mod tests {
     fn page_change_drops_waiting_ids_not_in_flight_slots() {
         let now = Instant::now();
         let mut q = ThumbQueue {
-            visible: vec!["cached", "a", "b", "offscreen-after-scroll"],
+            visible: vec!["cached", "a", "b", "c", "d", "offscreen-after-scroll"],
             ..Default::default()
         };
-        assert_eq!(q.take(now, |id| id == "cached").0, ["a", "b"]);
+        assert_eq!(q.take(now, |id| id == "cached").0, ["a", "b", "c", "d"]);
         q.visible = vec!["now-visible", "a"];
         assert!(q.take(now, |_| false).0.is_empty());
         q.running.remove("b");
         assert_eq!(q.take(now, |_| false).0, ["now-visible"]);
+    }
+
+    #[test]
+    fn visible_first_and_only_one_speculative_slot_no_speculation_on_retry() {
+        let now = Instant::now();
+        let mut q = ThumbQueue {
+            visible: vec!["a", "b", "c", "d", "e"],
+            ahead: vec!["near1", "near2", "near3"],
+            ..Default::default()
+        };
+        assert_eq!(q.take(now, |_| false).0, ["a", "b", "c", "d"]);
+        q.running.remove("a");
+        q.running.remove("b");
+        assert_eq!(q.take(now, |id| id == "a" || id == "b").0, ["e", "near1"]);
+        q.running.remove("c");
+        assert!(q.take(now, |id| ["a", "b", "c"].contains(&id)).0.is_empty());
+        q.visible = vec!["onscroll"];
+        q.ahead = vec!["further"];
+        assert_eq!(q.take(now, |_| false).0, ["onscroll"]);
+        q.running.remove("d");
+        // Even when "near1" has left the window, do not overlap it with more
+        // speculative work until the worker actually returns its slot.
+        assert!(q.take(now, |id| id == "onscroll").0.is_empty());
+        q.running.clear();
+        q.fail("onscroll", now, true);
+        assert!(q.take(now, |id| id == "onscroll").0.is_empty());
     }
 
     #[test]

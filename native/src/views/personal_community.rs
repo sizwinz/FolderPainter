@@ -1,14 +1,14 @@
 use super::*;
-use crate::community_gallery::{thumb_queue::ThumbQueue, visible_ids};
+use crate::community_gallery::{preview_window, thumb_queue::ThumbQueue};
 use folderpainter_lib::native_bridge::community_gallery::{
     ThumbnailFailure,
-    personal::{PersonalAccess, PersonalCatalog, PersonalPreview, Provider},
+    personal::{PersonalAccess, PersonalCatalog, PersonalPreview, PreviewRegion, Provider},
 };
 use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::Instant,
 };
@@ -47,14 +47,14 @@ pub(crate) struct State {
     preview: Option<(Arc<PersonalPreview>, Picture)>,
     revision: u64,
     thumbs: ThumbQueue<TileId>,
-    permits: HashMap<TileId, Arc<AtomicBool>>,
+    permits: HashMap<TileId, Arc<AtomicU8>>,
     images: HashMap<TileId, Picture>,
     timer: Option<Task<()>>,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.update_visibility(vec![]);
+        self.update_visibility(vec![], vec![]);
     }
 }
 
@@ -73,14 +73,29 @@ impl State {
         self.thumbs.visible.is_empty() && self.timer.is_none()
     }
 
-    fn update_visibility(&mut self, visible: Vec<TileId>) {
+    fn update_visibility(&mut self, visible: Vec<TileId>, ahead: Vec<TileId>) {
         for (key, permit) in &self.permits {
-            if !visible.contains(key) {
-                permit.store(false, Ordering::Release);
+            let tag = if visible.contains(key) {
+                1
+            } else if ahead.contains(key) {
+                2
+            } else {
+                0
+            };
+            // Once revoked, an old task stays revoked even if the user rapidly returns.
+            // Only the UI thread writes these permits. Workers only read.
+            if permit.load(Ordering::Relaxed) != 0 {
+                permit.store(tag, Ordering::Release);
             }
         }
-        self.images.retain(|key, _| visible.contains(key));
+        // Keep decoded thumbnails for fast reverse scrolling on this page.
+        // Keys are restricted to the bounded page; every exit, page, source,
+        // search or permission change explicitly clears this in-memory set.
+        if visible.is_empty() && ahead.is_empty() {
+            self.images.clear();
+        }
         self.thumbs.visible = visible;
+        self.thumbs.ahead = ahead;
     }
 }
 
@@ -99,7 +114,7 @@ impl Studio {
     pub(crate) fn close_personal_thumbnails(&mut self) {
         let state = &mut self.personal_community;
         state.revision = state.revision.wrapping_add(1);
-        state.update_visibility(vec![]);
+        state.update_visibility(vec![], vec![]);
         state.timer = None;
     }
 
@@ -189,16 +204,22 @@ impl Studio {
     fn observe_personal_tiles(&self, grid: Div, ids: Vec<TileId>, cx: &Context<Self>) -> Div {
         let revision = self.personal_community.revision;
         let active = self.personal_community.provider;
+        let lookahead = self
+            .personal_community
+            .source()
+            .and_then(|s| s.access)
+            .is_some_and(|a| a.nearby_previews);
         let view = cx.weak_entity();
         grid.on_children_prepainted(move |bounds, window, cx| {
-            let visible = visible_ids(&ids, &bounds, &window.content_mask().bounds);
+            let (visible, ahead) =
+                preview_window(&ids, &bounds, &window.content_mask().bounds, lookahead);
             if !view
                 .read_with(cx, |this, _| {
                     let state = &this.personal_community;
                     this.page == Page::Community
                         && state.provider == active
                         && state.revision == revision
-                        && state.thumbs.visible != visible
+                        && (state.thumbs.visible != visible || state.thumbs.ahead != ahead)
                 })
                 .unwrap_or(false)
             {
@@ -214,7 +235,7 @@ impl Studio {
                     {
                         return;
                     }
-                    state.update_visibility(visible);
+                    state.update_visibility(visible, ahead);
                     this.pump_personal_thumbnails(cx);
                 })
                 .ok();
@@ -258,7 +279,11 @@ impl Studio {
                 state.thumbs.running.remove(&id);
                 continue;
             };
-            let permit = Arc::new(AtomicBool::new(true));
+            let permit = Arc::new(AtomicU8::new(if state.thumbs.visible.contains(&id) {
+                1
+            } else {
+                2
+            }));
             state.permits.insert(id, Arc::clone(&permit));
             let revision = state.revision;
             let bridge = bridge.clone();
@@ -267,7 +292,13 @@ impl Studio {
                 let result = cx
                     .background_spawn(async move {
                         bridge
-                            .personal_thumbnail(&item, || worker_permit.load(Ordering::Acquire))
+                            .personal_thumbnail(&item, || {
+                                match worker_permit.load(Ordering::Acquire) {
+                                    1 => Some(PreviewRegion::Visible),
+                                    2 => Some(PreviewRegion::FollowingRow),
+                                    _ => None,
+                                }
+                            })
                             .map(Picture::rgba)
                     })
                     .await;
@@ -278,8 +309,8 @@ impl Studio {
                     if this.page == Page::Community
                         && state.revision == revision
                         && state.provider == Some(provider)
-                        && state.thumbs.visible.contains(&id)
-                        && permit.load(Ordering::Acquire)
+                        && state.thumbs.contains(&id)
+                        && permit.load(Ordering::Acquire) != 0
                     {
                         match result {
                             Ok(image) => {
@@ -470,7 +501,7 @@ impl Studio {
     }
 
     /// All three sources share one Community workspace. Only previously
-    /// enabled catalogs preload; only visible thumbnails may request artwork.
+    /// enabled catalogs preload; old opt-ins still fetch visible thumbnails only.
     pub(super) fn community_sources(&self, cx: &Context<Self>) -> Div {
         let active = self.personal_community.provider;
         let mut tabs = self
@@ -550,6 +581,31 @@ impl Studio {
         })
     }
 
+    // The affirmative action stays a single compact primary button. Do not put
+    // primary emphasis on read-only/source-only or revocation actions.
+    fn enable_auto_button(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        title: &'static str,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        self.personal_control(
+            cx,
+            id,
+            title,
+            Action::OptIn(true, true),
+            Style::Primary,
+            true,
+        )
+        .when(self.busy.is_none(), |el| {
+            el.focus_visible(move |s| {
+                s.border_color(rgb(t.primary_text))
+                    .shadow(vec![super::review::modal_focus_ring(t)])
+            })
+        })
+    }
+
     pub(super) fn personal_community_view(&self, cx: &Context<Self>) -> Div {
         let state = &self.personal_community;
         let Some(provider) = state.provider else {
@@ -576,33 +632,69 @@ impl Studio {
             .flex_wrap()
             .child(label(provider.label()).font_weight(FontWeight::SEMIBOLD));
         if permitted {
-            bar = bar.child(self.personal_control(
-                cx,
-                "source-notice",
-                "Learn more",
-                Action::Notice,
-                Style::Ghost,
-                true,
-            ));
+            bar = bar.child(
+                row()
+                    .flex_wrap()
+                    .when(access.nearby_previews, |el| {
+                        el.child(
+                            self.hint("Auto-previews on")
+                                .text_color(rgb(self.theme.accent)),
+                        )
+                    })
+                    .child(self.personal_control(
+                        cx,
+                        "source-notice",
+                        "Learn more",
+                        Action::Notice,
+                        Style::Ghost,
+                        true,
+                    )),
+            );
         }
         panel = panel.child(bar);
         if !permitted || state.notice {
             panel = panel.child(self.hint(provider.notice()));
         }
+        const PREVIEW_SCOPE: &str = "Auto-previews load icons on screen and up to one row ahead from GitHub. Downloaded icons are cached on this device.";
         if !permitted {
             return panel
-                .child(self.hint("The pinned catalog loads from GitHub. Auto-previews download only icons visible on screen and keep a small private cache for offline use."))
-                .child(row().flex_wrap()
-                    .child(self.personal_control(cx, "source-enable-auto", "Enable source & previews",
-                        Action::OptIn(true, true), Style::Normal, true))
-                    .child(self.personal_control(cx, "source-enable-manual", "Enable source only",
-                        Action::OptIn(true, false), Style::Ghost, true)));
+                .child(self.hint(format!(
+                    "Both choices load the catalog from GitHub. {PREVIEW_SCOPE}"
+                )))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(self.enable_auto_button(
+                            cx,
+                            "source-enable-auto",
+                            "Enable source & previews",
+                        ))
+                        .child(self.personal_control(
+                            cx,
+                            "source-enable-manual",
+                            "Enable source only",
+                            Action::OptIn(true, false),
+                            Style::Ghost,
+                            true,
+                        )),
+                );
         }
-        if !access.automatic_previews {
-            panel = panel.child(row().flex_wrap()
-                .child(self.hint("Show visible previews automatically from GitHub and cache them on this device for personal use."))
-                .child(self.personal_control(cx, "source-preview-consent", "Enable auto-previews",
-                    Action::OptIn(true, true), Style::Ghost, true)));
+        if !access.nearby_previews {
+            let (description, action) = if access.automatic_previews {
+                (
+                    "Auto-previews are on for visible icons. You can also load up to one row ahead from GitHub as you scroll.",
+                    "Enable next-row previews",
+                )
+            } else {
+                (PREVIEW_SCOPE, "Enable auto-previews")
+            };
+            panel = panel.child(self.hint(description)).child(
+                row().flex_wrap().child(self.enable_auto_button(
+                    cx,
+                    "source-preview-consent",
+                    action,
+                )),
+            );
         }
         if state.notice {
             panel = panel.child(
@@ -845,27 +937,41 @@ mod tests {
         ];
         let rect = |y| Bounds::new(gpui::point(px(0.), px(y)), size(px(40.), px(40.)));
         let mut state = State::default();
-        state.update_visibility(visible_ids(
+        let (visible, ahead) = preview_window(
             &ids,
             &[rect(-30.), rect(20.), rect(55.), rect(120.)],
             &rect(50.),
-        ));
+            false,
+        );
+        state.update_visibility(visible, ahead);
         let (running, _) = state.thumbs.take(Instant::now(), |_| false);
         assert_eq!(running, [ids[1], ids[2]]);
-        let first = Arc::new(AtomicBool::new(true));
-        let second = Arc::new(AtomicBool::new(true));
+        let first = Arc::new(AtomicU8::new(1));
+        let second = Arc::new(AtomicU8::new(1));
         state.permits.insert(ids[1], Arc::clone(&first));
         state.permits.insert(ids[2], Arc::clone(&second));
-        state.update_visibility(vec![ids[2]]);
-        assert!(!first.load(Ordering::Acquire));
-        assert!(second.load(Ordering::Acquire));
-        state.update_visibility(vec![(Provider::Minecraft11, 0)]);
-        assert!(!second.load(Ordering::Acquire));
-        assert!(state.thumbs.take(Instant::now(), |_| false).0.is_empty());
-        state.thumbs.running.remove(&ids[1]);
+        state.update_visibility(vec![ids[2]], vec![]);
+        assert_eq!(first.load(Ordering::Acquire), 0);
+        assert_eq!(second.load(Ordering::Acquire), 1);
+        state.update_visibility(vec![(Provider::Minecraft11, 0)], vec![]);
+        assert_eq!(second.load(Ordering::Acquire), 0);
         assert_eq!(
             state.thumbs.take(Instant::now(), |_| false).0,
             [(Provider::Minecraft11, 0)]
         );
+    }
+    #[test]
+    fn next_row_permits_change_scope_on_scroll_and_stay_cancelled_after_exit() {
+        let id = (Provider::Folder11, 9);
+        let mut state = State::default();
+        let permit = Arc::new(AtomicU8::new(2));
+        state.permits.insert(id, permit.clone());
+        state.update_visibility(vec![id], vec![]);
+        assert_eq!(permit.load(Ordering::Acquire), 1);
+        state.update_visibility(vec![], vec![id]);
+        assert_eq!(permit.load(Ordering::Acquire), 2);
+        state.update_visibility(vec![], vec![]);
+        state.update_visibility(vec![id], vec![]);
+        assert_eq!(permit.load(Ordering::Acquire), 0);
     }
 }

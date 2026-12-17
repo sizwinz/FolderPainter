@@ -47,8 +47,8 @@ impl Default for SymbolGrid {
     }
 }
 
-/// One page fills the available pane with whole artwork rows, including a
-/// final partially visible row. Fetching covers visible tiles only.
+// Community pages reserve one extra scrollable row after the partially visible
+// row. Fetching is still controlled independently by clipped tile geometry.
 pub(super) const COMMUNITY_TILE_HEIGHT: f32 = 140.;
 pub(super) const COMMUNITY_GAP: f32 = 8.;
 const COMMUNITY_LIMIT: usize = 72;
@@ -75,7 +75,8 @@ impl CommunityGrid {
             (((room + COMMUNITY_GAP) / (119. + COMMUNITY_GAP)).floor() as usize).clamp(1, 16);
         let height = height - if compact { 418. } else { 344. };
         let rows = ((height / (COMMUNITY_TILE_HEIGHT + COMMUNITY_GAP)).ceil() as usize)
-            .clamp(2, COMMUNITY_LIMIT / columns);
+            .saturating_add(1)
+            .clamp(3, COMMUNITY_LIMIT / columns);
         Self {
             columns: columns as u16,
             capacity: rows * columns,
@@ -91,7 +92,7 @@ mod tests {
     fn community_artwork_uses_the_rest_of_the_pane() {
         let desktop = CommunityGrid::for_viewport(1919., 1032.);
         assert_eq!(desktop.columns, 10);
-        assert_eq!(desktop.capacity, 50);
+        assert_eq!(desktop.capacity, 60);
         for (w, h) in [(700., 520.), (900., 600.), (1120., 750.), (3840., 2160.)] {
             let grid = CommunityGrid::for_viewport(w, h);
             assert!(grid.capacity <= COMMUNITY_LIMIT);

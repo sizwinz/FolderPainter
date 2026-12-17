@@ -269,17 +269,27 @@ pub fn validate_remote_url(raw_url: &str, policy: &DownloadPolicy) -> Result<url
 }
 
 pub fn download_remote_bytes(raw_url: &str, policy: &DownloadPolicy) -> Result<Vec<u8>, String> {
-    let mut current_url = validate_remote_url(raw_url, policy)?;
-    let agent: ureq::Agent = ureq::Agent::new_with_config(
+    download_remote_bytes_with_agent(raw_url, policy, &new_remote_agent(policy.timeout))
+}
+
+pub(crate) fn new_remote_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::new_with_config(
         ureq::config::Config::builder()
-            .timeout_global(Some(policy.timeout))
+            .timeout_global(Some(timeout))
             .timeout_connect(Some(Duration::from_secs(3)))
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build(),
-    );
+    )
+}
 
+pub(crate) fn download_remote_bytes_with_agent(
+    raw_url: &str,
+    policy: &DownloadPolicy,
+    agent: &ureq::Agent,
+) -> Result<Vec<u8>, String> {
+    let mut current_url = validate_remote_url(raw_url, policy)?;
     for hops in 0..=policy.max_redirects {
         let mut res = agent
             .get(current_url.as_str())

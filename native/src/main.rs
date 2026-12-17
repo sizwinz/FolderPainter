@@ -1607,6 +1607,9 @@ impl Studio {
         );
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Community && p != Page::Community {
+            self.close_community_thumbnails();
+        }
         #[cfg(feature = "personal-community-testing")]
         if p != Page::Community {
             self.close_personal_thumbnails();

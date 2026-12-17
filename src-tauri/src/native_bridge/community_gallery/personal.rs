@@ -1,6 +1,6 @@
 //! Explicit personal test mode for two legacy community catalogs.
 //! A pinned index/tree is metadata, not artwork clearance. Artwork requires
-//! a deliberate one-item selection or explicit visible-preview consent.
+//! a deliberate selection or explicit source- and viewport-scoped consent.
 
 mod cache;
 
@@ -39,6 +39,15 @@ const MAX_METADATA: u64 = 4 * 1024 * 1024;
 const MAX_ICO: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
 const VISIBLE_CONSENT: &str = ":visible-preview-v1";
+const NEARBY_CONSENT: &str = ":next-row-preview-v2";
+
+/// Eligibility comes from the live grid, not an item index or a search result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PreviewRegion {
+    Visible,
+    FollowingRow,
+}
+
 const FOLDER11_INDEX_SIZE: u64 = 1_308_613;
 const FOLDER11_INDEX_BLOB: &str = "aa142bd0b55060bef31cb3f984bcabc59011f0d6";
 
@@ -47,6 +56,7 @@ const FOLDER11_INDEX_BLOB: &str = "aa142bd0b55060bef31cb3f984bcabc59011f0d6";
 pub struct PersonalAccess {
     pub opted_in: bool,
     pub automatic_previews: bool,
+    pub nearby_previews: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -438,17 +448,19 @@ fn direct_github(url: &str, host: &'static str, max: u64) -> Result<Vec<u8>, Str
         timeout: Duration::from_secs(10),
     };
     let url = validate_remote_url(url, &policy)?;
-    let agent = ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .timeout_global(Some(policy.timeout))
-            .timeout_connect(Some(Duration::from_secs(3)))
-            .proxy(None)
-            .max_redirects(0)
-            .max_redirects_will_error(true)
-            .http_status_as_error(true)
-            .build(),
-    );
-    let mut response = agent
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_global(Some(Duration::from_secs(10)))
+                .timeout_connect(Some(Duration::from_secs(3)))
+                .proxy(None)
+                .max_redirects(0)
+                .max_redirects_will_error(true)
+                .http_status_as_error(true)
+                .build(),
+        )
+    });
+    let mut response = AGENT
         .get(url.as_str())
         .header("User-Agent", "FolderPainter personal community test")
         .call()
@@ -563,13 +575,19 @@ impl NativeBridge {
     pub fn personal_community_access(&self, provider: Provider) -> Result<PersonalAccess, String> {
         self.check_personal_lab()?;
         let consent = self.store().get_meta(provider.consent_key())?;
-        let automatic_previews = consent
+        let nearby_previews = consent
             .as_deref()
-            .and_then(|value| value.strip_suffix(VISIBLE_CONSENT))
+            .and_then(|value| value.strip_suffix(NEARBY_CONSENT))
             == Some(provider.revision());
+        let automatic_previews = nearby_previews
+            || consent
+                .as_deref()
+                .and_then(|value| value.strip_suffix(VISIBLE_CONSENT))
+                == Some(provider.revision());
         Ok(PersonalAccess {
             opted_in: automatic_previews || consent.as_deref() == Some(provider.revision()),
             automatic_previews,
+            nearby_previews,
         })
     }
 
@@ -592,7 +610,7 @@ impl NativeBridge {
         let _guard = self.lock()?;
         self.check_personal_lab()?;
         let value = match (enabled, automatic_previews) {
-            (true, true) => format!("{}{}", provider.revision(), VISIBLE_CONSENT),
+            (true, true) => format!("{}{}", provider.revision(), NEARBY_CONSENT),
             (true, false) => provider.revision().into(),
             (false, _) => String::new(),
         };
@@ -659,7 +677,7 @@ impl NativeBridge {
         fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
     ) -> Result<PersonalPreview, String> {
         let (ico, (variant_count, max_dimension, rgba)) =
-            self.read_personal_artwork(item, false, || true, fetch)?;
+            self.read_personal_artwork(item, false, || Some(PreviewRegion::Visible), fetch)?;
         Ok(PersonalPreview {
             item: item.clone(),
             lab_root: self.store().paths.data_root.clone(),
@@ -670,24 +688,34 @@ impl NativeBridge {
         })
     }
 
-    /// Only thumbnail rendering: does not stage Apply, select or save a
-    /// library icon. The caller supplies a permit tied to an intersecting tile.
+    /// Never stages an icon or writes to My Icons. A worker's permitted
+    /// region changes as the viewport moves; recheck it at every boundary.
     pub fn personal_thumbnail(
         &self,
         item: &PersonalItem,
-        visible: impl Fn() -> bool,
+        region: impl Fn() -> Option<PreviewRegion>,
     ) -> Result<RgbaImage, ThumbnailFailure> {
-        self.personal_thumbnail_with(item, visible, direct_github)
+        self.scoped_thumbnail_with(item, region, direct_github)
     }
 
+    #[cfg(test)]
     fn personal_thumbnail_with(
         &self,
         item: &PersonalItem,
         visible: impl Fn() -> bool,
         fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
     ) -> Result<RgbaImage, ThumbnailFailure> {
+        self.scoped_thumbnail_with(item, || visible().then_some(PreviewRegion::Visible), fetch)
+    }
+
+    fn scoped_thumbnail_with(
+        &self,
+        item: &PersonalItem,
+        region: impl Fn() -> Option<PreviewRegion>,
+        fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
         let mut transport_failed = false;
-        self.read_personal_artwork(item, true, visible, |url, host, max| {
+        self.read_personal_artwork(item, true, region, |url, host, max| {
             fetch(url, host, max).inspect_err(|_| transport_failed = true)
         })
         .map(|(_, (_, _, image))| tile_thumbnail(image))
@@ -704,7 +732,7 @@ impl NativeBridge {
         &self,
         item: &PersonalItem,
         automatic: bool,
-        visible: impl Fn() -> bool,
+        region: impl Fn() -> Option<PreviewRegion>,
         fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
     ) -> Result<PersonalArtwork, String> {
         // Serialize at most matching cache stripes and never hold the app's
@@ -715,10 +743,11 @@ impl NativeBridge {
             .lock()
             .map_err(|_| "The personal preview cache is unavailable.")?;
         let permission = || {
-            if !visible() {
-                return Err("This tile is no longer visible.".into());
-            }
+            let position = region().ok_or("This tile is outside the preview window.")?;
             let access = self.require_personal_source(item.provider)?;
+            if position == PreviewRegion::FollowingRow && !access.nearby_previews {
+                return Err("Nearby previews are not enabled for this source.".into());
+            }
             Ok::<_, String>(access)
         };
         permission()?;
@@ -1069,6 +1098,64 @@ mod tests {
         assert_eq!(
             bridge.personal_thumbnail_with(&item, || true, |_, _, _| panic!("revoked source")),
             Err(ThumbnailFailure::Unavailable)
+        );
+    }
+
+    #[test]
+    fn visible_v1_permission_is_never_promoted_and_nearby_revocation_discards_artwork() {
+        let (_dir, b) = fixture();
+        let provider = Provider::Minecraft11;
+        let ico = normal_ico(41);
+        let item = PersonalItem {
+            provider,
+            path: "ico/Prefetch.ico".into(),
+            name: "Test".into(),
+            category: "Test".into(),
+            author: "Example".into(),
+            tags: vec![],
+            size: ico.len() as u64,
+            git_blob: git_blob_sha(&ico),
+        };
+        let set_legacy = || {
+            b.store()
+                .set_meta(
+                    provider.consent_key(),
+                    &format!("{}{VISIBLE_CONSENT}", provider.revision()),
+                )
+                .unwrap()
+        };
+        set_legacy();
+        let legacy = b.personal_community_access(provider).unwrap();
+        assert!(legacy.automatic_previews && !legacy.nearby_previews);
+        assert_eq!(
+            b.scoped_thumbnail_with(
+                &item,
+                || Some(PreviewRegion::FollowingRow),
+                |_, _, _| panic!("no legacy lookahead")
+            ),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        let updated = b.set_personal_community_mode(provider, true, true).unwrap();
+        assert!(updated.automatic_previews && updated.nearby_previews);
+        assert_eq!(
+            b.scoped_thumbnail_with(
+                &item,
+                || Some(PreviewRegion::FollowingRow),
+                |_, _, _| {
+                    set_legacy();
+                    Ok(ico.clone())
+                }
+            ),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        assert!(cache::read_icon(b.store(), &item).is_none());
+        assert!(
+            b.scoped_thumbnail_with(
+                &item,
+                || Some(PreviewRegion::Visible),
+                |_, _, _| Ok(ico.clone())
+            )
+            .is_ok()
         );
     }
 
