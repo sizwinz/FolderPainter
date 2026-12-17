@@ -193,6 +193,15 @@ pub struct PersonalPreview {
     max_dimension: u32,
 }
 
+impl std::fmt::Debug for PersonalPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersonalPreview")
+            .field("provider", &self.item.provider)
+            .field("item", &self.item.path)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PersonalPreview {
     pub fn item(&self) -> &PersonalItem {
         &self.item
@@ -620,18 +629,78 @@ impl NativeBridge {
         })
     }
 
+    /// Apply exactly one already-verified, user-selected preview. No download
+    /// or library row is created. The standard reviewed batch owns all writes
+    /// to destination folders and supplies the normal Undo/Redo history.
+    pub fn apply_personal_icon(
+        &self,
+        folder: &Path,
+        preview: &PersonalPreview,
+        recursive: bool,
+        portable: bool,
+    ) -> Result<crate::commands::undo::BatchOperationResult, String> {
+        let Some(roots) = self
+            .reviewed_scope
+            .as_ref()
+            .and_then(|r| r.roots.as_deref())
+        else {
+            return Err("Review the selected folders before applying personal artwork.".into());
+        };
+        for root in roots {
+            check_local_directory(root).map_err(
+                |_| "Choose a local folder without linked ancestors for personal artwork.",
+            )?;
+        }
+        self.mutate(folder, recursive, portable, || {
+            self.require_same_personal_preview(preview)?;
+            let item = preview.item();
+            let store = self.store();
+            let sha = sha256_hex(&preview.ico);
+            // Persist both provenance and the export restriction BEFORE making
+            // the bytes available on disk; identical aliases are still blocked.
+            let credit = serde_json::json!({
+                "provider":item.provider.provider_id(), "revision":item.provider.revision(),
+                "source":item.exact_source_url(), "author":item.author(),
+                "notice":item.provider.notice(), "sha256":sha, "gitBlob":item.git_blob
+            });
+            store.set_meta(&personal_no_export_key(&sha), "1")?;
+            store.set_meta(
+                &format!(
+                    "personal_applied_credit_v1:{}:{sha}",
+                    item.provider.provider_id()
+                ),
+                &credit.to_string(),
+            )?;
+            // Not scanned as legacy/library artwork. Keep durable bytes here:
+            // non-portable Explorer assignments and Redo outlive the UI.
+            let directory = store.paths.data_root.join("personal-applied");
+            check_local_directory(&directory)?;
+            let icon = crate::native_bridge::persist_ico(&directory, &preview.ico)?;
+            Ok(Some(crate::native_bridge::ApplyIcon {
+                path: crate::native_bridge::path_text(&icon)?.to_owned(),
+                document: None,
+                library_id: None,
+            }))
+        })
+    }
+
+    fn require_same_personal_preview(&self, preview: &PersonalPreview) -> Result<(), String> {
+        let access = self.personal_community_access(preview.item.provider)?;
+        if !access.opted_in || preview.lab_root != self.store().paths.data_root {
+            return Err(
+                "Enable this source in the same personal test profile before using this preview."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Save exactly the previewed bytes locally. No retry/download, cache
     /// collection, pack import/export or folder operation is implicit.
     pub fn save_personal_icon(&self, preview: &PersonalPreview) -> Result<LibraryIconView, String> {
         let _guard = self.lock()?;
+        self.require_same_personal_preview(preview)?;
         let source = preview.item.provider;
-        let access = self.personal_community_access(source)?;
-        if !access.opted_in || preview.lab_root != self.store().paths.data_root {
-            return Err(
-                "Enable this source in the same personal test profile before keeping this preview."
-                    .into(),
-            );
-        }
         let store = self.store();
         let sha = sha256_hex(&preview.ico);
         let asset_dir = store.paths.library_assets_dir();
@@ -925,6 +994,123 @@ mod tests {
             "completed"
         );
         assert!(!target.join(PORTABLE_ICON_FILENAME).exists());
+    }
+
+    #[test]
+    fn direct_apply_requires_review_and_consent_and_undo_redo_dont_create_saved_icons() {
+        for (provider, color) in [(Provider::Folder11, 71), (Provider::Minecraft11, 84)] {
+            let (dir, bridge) = fixture();
+            let portable = provider == Provider::Minecraft11;
+            let target = dir.path().join("local-test-folder");
+            std::fs::create_dir(&target).unwrap();
+            let roots = [target.clone()];
+            let (_, _, fingerprint) = NativeBridge::scope_snapshot_many(&roots, false).unwrap();
+            let checked = bridge.for_targets(&roots, &fingerprint);
+            unlock(&bridge, provider);
+            let ico = normal_ico(color);
+            let item = PersonalItem {
+                provider,
+                path: "ico/test.ico".into(),
+                name: "Fixture".into(),
+                author: "Fixture Artist".into(),
+                category: "Fixture".into(),
+                tags: vec![],
+                size: ico.len() as u64,
+                git_blob: git_blob_sha(&ico),
+            };
+            let preview = bridge
+                .prepare_personal_icon_with(&item, |_, _, _| Ok(ico.clone()))
+                .unwrap();
+            assert!(
+                bridge
+                    .apply_personal_icon(&target, &preview, false, portable)
+                    .is_err()
+            );
+            let (_other_dir, other) = fixture();
+            unlock(&other, provider);
+            assert!(
+                other
+                    .for_targets(&roots, &fingerprint)
+                    .apply_personal_icon(&target, &preview, false, portable)
+                    .is_err()
+            );
+            bridge
+                .set_personal_community_enabled(provider, false)
+                .unwrap();
+            assert!(
+                checked
+                    .apply_personal_icon(&target, &preview, false, portable)
+                    .is_err()
+            );
+            assert!(!target.join(PORTABLE_ICON_FILENAME).exists());
+            unlock(&bridge, provider);
+            let result = checked
+                .apply_personal_icon(&target, &preview, false, portable)
+                .unwrap();
+            assert_eq!(result.succeeded, 1);
+            let assert_assigned = || {
+                let resource = crate::shell::desktop_ini::read_icon_resource(&target)
+                    .unwrap()
+                    .unwrap();
+                let applied = if portable {
+                    target.join(PORTABLE_ICON_FILENAME)
+                } else {
+                    let path = PathBuf::from(&resource);
+                    assert!(
+                        path.starts_with(bridge.store().paths.data_root.join("personal-applied"))
+                    );
+                    assert!(!target.join(PORTABLE_ICON_FILENAME).exists());
+                    path
+                };
+                assert_eq!(std::fs::read(applied).unwrap(), ico);
+            };
+            assert_assigned();
+            assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
+            let sha = sha256_hex(&ico);
+            let credit = bridge
+                .store()
+                .get_meta(&format!(
+                    "personal_applied_credit_v1:{}:{sha}",
+                    provider.provider_id()
+                ))
+                .unwrap()
+                .unwrap();
+            assert!(credit.contains(&item.author) && credit.contains(&item.exact_source_url()));
+            assert_eq!(
+                bridge.undo(Some(&result.operation_id)).unwrap().status,
+                "completed"
+            );
+            assert!(!target.join(PORTABLE_ICON_FILENAME).exists());
+            assert!(
+                crate::shell::desktop_ini::read_icon_resource(&target)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(bridge.redo().unwrap().status, "completed");
+            assert_assigned();
+            assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
+            let alias = bridge
+                .store()
+                .save_icon_to_library(SaveIconInput {
+                    display_name: "Manual alias".into(),
+                    ico_bytes: ico,
+                    source_type: "imported_ico".into(),
+                    provider_id: "local-library".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .icon;
+            assert!(
+                inspect_export_with_store(
+                    bridge.store(),
+                    None,
+                    std::slice::from_ref(&alias.id),
+                    false
+                )
+                .unwrap_err()
+                .contains("cannot be exported")
+            );
+        }
     }
 
     #[test]

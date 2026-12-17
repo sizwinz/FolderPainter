@@ -8,7 +8,7 @@ Creator approval for FolderPainter redistribution is pending for Folder11 and Mi
 
 1. Acknowledge the selected source’s personal-use notice to enable it. Consent is independent for each source and the pinned revision; there is no global Offline Lock switch. Entering the screen or changing filters does not make a request.
 2. Explicitly load a source catalog. That request retrieves **metadata only**, no thumbnails or background artwork. Select an individual item to request one pinned ICO; no batch loading, Save Offline collection button, proxies or redirects are provided for these sources.
-3. Inspect the in-memory result and explicitly keep it in the private My Icons library if desired. The stored bytes and upstream per-item attribution are preserved. Applying locally goes through the usual reviewed folder/Undo workflow. Disabling the source stops further downloads; it doesn't delete prior local changes.
+3. Selecting one artwork stages its verified preview. Click **Apply to folder** to review and paint the selected local folders; **Save to My Icons** is optional. Direct Apply records the usual Undo/Redo operation and source credit in the private profile without creating a library entry or downloading again. Picking a different provider or disabling it disarms the old selection. Disabling a source does not undo an earlier folder change.
 4. Personal-test icons **cannot be exported in a folder pack**, even if another item in the same library refers to byte-identical artwork. The normal package inspection/export and CLI share that restriction. Nothing is bundled, re-hosted, uploaded or published by this mode.
 
 ## Exact original sources, not redistribution approvals

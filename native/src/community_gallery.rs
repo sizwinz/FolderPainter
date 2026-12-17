@@ -313,6 +313,10 @@ impl Studio {
     }
 
     pub(super) fn browse_selection_ready(&self) -> bool {
+        #[cfg(feature = "personal-community-testing")]
+        if let Choice::PersonalArtwork(item) = &self.choice {
+            return self.current_personal_selection(item);
+        }
         match self.page {
             Page::Gallery => {
                 matches!(&self.choice, Choice::Artwork(item) if item.source_id != source::SAMEERA_PROVIDER_ID)

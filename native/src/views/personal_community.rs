@@ -29,6 +29,17 @@ pub(crate) struct State {
 }
 
 impl Studio {
+    pub(crate) fn current_personal_selection(&self, selected: &Arc<PersonalPreview>) -> bool {
+        self.page == Page::Community
+            && self.personal_community.provider == Some(selected.item().provider())
+            && self.personal_community.access.is_some_and(|a| a.opted_in)
+            && self
+                .personal_community
+                .preview
+                .as_ref()
+                .is_some_and(|(p, _)| Arc::ptr_eq(selected, p))
+    }
+
     pub(crate) fn command_personal_community(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.page != Page::Community {
             return;
@@ -55,6 +66,7 @@ impl Studio {
             cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
                     this.personal_community.offset = 0;
+                    this.personal_community.preview = None;
                     cx.notify();
                 }
             })
@@ -151,7 +163,16 @@ impl Studio {
                         let picture = Picture::rgba(preview.pixels().clone());
                         Ok((Arc::new(preview), picture))
                     },
-                    |this, preview, _| this.personal_community.preview = Some(preview),
+                    |this, (preview, tile), cx| {
+                        if this.page != Page::Community
+                            || this.personal_community.provider != Some(preview.item().provider())
+                        {
+                            return;
+                        }
+                        this.choice = Choice::PersonalArtwork(preview.clone());
+                        this.personal_community.preview = Some((preview, tile));
+                        this.refresh_preview(cx);
+                    },
                 );
             }
             Action::Keep if permitted => {

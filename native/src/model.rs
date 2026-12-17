@@ -248,6 +248,10 @@ pub struct Symbol {
 pub enum Choice {
     Symbol(Box<Symbol>),
     Artwork(Arc<gallery::GalleryItem>),
+    #[cfg(feature = "personal-community-testing")]
+    PersonalArtwork(
+        Arc<folderpainter_lib::native_bridge::community_gallery::personal::PersonalPreview>,
+    ),
     Color(PresetColor),
     Design(Box<DesignOptions>, String),
     Saved {
@@ -274,6 +278,8 @@ impl Choice {
             Self::Color(p) => &p.name,
             Self::Symbol(s) => &s.icon.name,
             Self::Artwork(item) => &item.name,
+            #[cfg(feature = "personal-community-testing")]
+            Self::PersonalArtwork(item) => item.item().name(),
             Self::Design(..) => "Custom design",
             Self::Saved { name, .. } => name,
         }
@@ -286,6 +292,8 @@ impl Choice {
             }
             Self::Color(p) => NativeBridge::preview_canvas(p),
             Self::Design(options, _) => NativeBridge::preview_design_canvas(options),
+            #[cfg(feature = "personal-community-testing")]
+            Self::PersonalArtwork(item) => Ok(item.pixels().clone()),
             Self::Artwork(item) => {
                 let png = NativeBridge::decode_preview(&item.preview_data_url)?;
                 image::load_from_memory_with_format(&png, image::ImageFormat::Png)
@@ -630,6 +638,10 @@ impl Change {
                         t.recursive,
                         portable,
                     ),
+                    #[cfg(feature = "personal-community-testing")]
+                    Choice::PersonalArtwork(item) => {
+                        b.apply_personal_icon(t.first(), &item, t.recursive, portable)
+                    }
                     Choice::Artwork(item) => {
                         b.apply_gallery_item(t.first(), &item, t.recursive, portable)
                     }

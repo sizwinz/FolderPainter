@@ -1364,6 +1364,8 @@ impl Studio {
                         Choice::Symbol(_) => Page::Packs,
                         Choice::Artwork(ref item) if item.source_id == folderpainter_lib::native_bridge::community_gallery::SAMEERA_PROVIDER_ID => Page::Community,
                         Choice::Artwork(_) => Page::Gallery,
+                        #[cfg(feature = "personal-community-testing")]
+                        Choice::PersonalArtwork(_) => Page::Community,
                         Choice::Design(..) => Page::Create,
                         Choice::Saved { .. } => Page::Library,
                     };
@@ -1545,6 +1547,10 @@ impl Studio {
                     this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
                 },
             ),
+            #[cfg(feature = "personal-community-testing")]
+            Choice::PersonalArtwork(_) => {
+                self.command_personal_community(views::personal_community::Action::Keep, cx)
+            }
             Choice::Saved { .. } => {}
         }
     }

@@ -640,13 +640,7 @@ impl Studio {
     }
 
     fn compact_gallery_stage(&self, cx: &Context<Self>) -> Div {
-        let selected = if self.browse_selection_ready()
-            && let Choice::Artwork(item) = &self.choice
-        {
-            Some(item)
-        } else {
-            None
-        };
+        let selected = self.browse_selection_ready().then(|| self.choice.label());
         row()
             .flex_none()
             .justify_between()
@@ -666,12 +660,8 @@ impl Studio {
                             .min_w_0()
                             .child(label(self.target_name()).truncate())
                             .child(
-                                self.hint(if let Some(item) = selected {
-                                    item.name.as_str()
-                                } else {
-                                    "Choose artwork to preview"
-                                })
-                                .truncate(),
+                                self.hint(selected.unwrap_or("Choose artwork to preview"))
+                                    .truncate(),
                             ),
                     ),
             )

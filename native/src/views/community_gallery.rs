@@ -120,7 +120,7 @@ impl Studio {
                 .child(self.hint(if self.viewing_sameera() {
                     "Select an icon to apply it. Save or view the original from its tile."
                 } else {
-                    "Select an icon to preview it, save it to My Icons, or view the original."
+                    "Select one icon, then apply it directly. Saving to My Icons is optional."
                 })),
         );
         #[cfg(feature = "personal-community-testing")]
