@@ -359,8 +359,9 @@ impl Studio {
                             .flex_1()
                             .child(heading(status))
                             .child(self.hint(format!(
-                                "{} changes available to undo · Native preview only",
-                                h.undo_count
+                                "{} change{} available to undo · Native preview only",
+                                h.undo_count,
+                                if h.undo_count == 1 { "" } else { "s" }
                             ))),
                     )
                     .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true)),
@@ -395,19 +396,44 @@ impl Studio {
         }
         if let Some(last) = &h.last_redo {
             body = body.child(
-                row()
-                    .child(self.hint(&last.folder_path).flex_1().truncate())
-                    .child(self.button(
-                        cx,
-                        "redo",
-                        "Redo…",
-                        Cmd::Redo,
-                        Style::Normal,
-                        self.can_change() && h.can_redo,
-                    )),
+                self.group().child(
+                    row()
+                        .flex_wrap()
+                        .p(px(14.))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w(px(135.))
+                                .gap(px(3.))
+                                .child(label(&last.folder_name))
+                                .child(self.hint(&last.folder_path).whitespace_normal())
+                                .child(self.hint("Undone · Next to redo")),
+                        )
+                        .child(self.history_card_preview(
+                            &last.id,
+                            "redo-icons",
+                            last.affected_count > 1,
+                        ))
+                        .child(self.button(
+                            cx,
+                            "redo-details",
+                            "Details",
+                            Cmd::ShowResults(last.id.clone()),
+                            Style::Ghost,
+                            true,
+                        ))
+                        .child(self.button(
+                            cx,
+                            "redo",
+                            "Redo…",
+                            Cmd::Redo,
+                            Style::Normal,
+                            self.can_change() && h.can_redo,
+                        )),
+                ),
             );
         }
-        if h.undo_stack.is_empty() {
+        if h.undo_stack.is_empty() && h.last_redo.is_none() && h.interrupted_operations.is_empty() {
             body = body.child(
                 column()
                     .py(px(52.))
@@ -429,49 +455,72 @@ impl Studio {
                     )),
             );
         }
-        for (i, e) in h.undo_stack.iter().enumerate() {
+        use folderpainter_lib::native_bridge::history_preview::HISTORY_CARDS_PER_PAGE;
+        let pages = history_preview::Cards::pages(h.undo_stack.len());
+        let page = self.history_cards.page.min(pages - 1);
+        if pages > 1 {
+            body = body.child(self.folder_pager(cx, page, pages, Cmd::HistoryPage));
+        }
+        for (i, e) in h
+            .undo_stack
+            .iter()
+            .rev()
+            .skip(page * HISTORY_CARDS_PER_PAGE)
+            .take(HISTORY_CARDS_PER_PAGE)
+            .enumerate()
+        {
             let verb = if e.action_type == "restore" {
                 "Restored default"
             } else {
                 "Painted"
             };
-            body = body.child(self.divider()).child(
-                row()
-                    .gap(px(14.))
-                    .child(
-                        column()
-                            .flex_1()
-                            .gap(px(3.))
-                            .child(label(&e.folder_name).truncate())
-                            .child(self.hint(&e.folder_path).truncate()),
-                    )
-                    .child(self.hint(if e.is_legacy_unrecoverable {
-                        "No undo available".to_string()
-                    } else {
-                        format!(
-                            "{verb} · {} · {}",
-                            count(e.affected_count as usize),
-                            e.status.replace('_', " ")
+            body = body.child(
+                self.group().child(
+                    row()
+                        .gap(px(12.))
+                        .flex_wrap()
+                        .p(px(14.))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w(px(135.))
+                                .gap(px(3.))
+                                .child(label(&e.folder_name).whitespace_normal())
+                                .child(self.hint(&e.folder_path).whitespace_normal())
+                                .child(self.hint(if e.is_legacy_unrecoverable {
+                                    "No undo available".to_string()
+                                } else {
+                                    format!(
+                                        "{verb} · {} · {}",
+                                        count(e.affected_count as usize),
+                                        e.status.replace('_', " ")
+                                    )
+                                })),
                         )
-                    }))
-                    .when(!e.is_legacy_unrecoverable, |el| {
-                        el.child(self.button(
-                            cx,
-                            ("journal", i),
-                            "Details",
-                            Cmd::ShowResults(e.id.clone()),
-                            Style::Ghost,
-                            true,
+                        .child(self.history_card_preview(
+                            &e.id,
+                            ("undo-icons", i),
+                            e.affected_count > 1,
                         ))
-                    })
-                    .child(self.button(
-                        cx,
-                        ("undo", i),
-                        "Undo…",
-                        Cmd::Undo(e.id.clone()),
-                        Style::Normal,
-                        self.can_change() && !e.is_legacy_unrecoverable,
-                    )),
+                        .when(!e.is_legacy_unrecoverable, |el| {
+                            el.child(self.button(
+                                cx,
+                                ("journal", i),
+                                "Details",
+                                Cmd::ShowResults(e.id.clone()),
+                                Style::Ghost,
+                                true,
+                            ))
+                        })
+                        .child(self.button(
+                            cx,
+                            ("undo", i),
+                            "Undo…",
+                            Cmd::Undo(e.id.clone()),
+                            Style::Normal,
+                            self.can_change() && !e.is_legacy_unrecoverable,
+                        )),
+                ),
             );
         }
         body

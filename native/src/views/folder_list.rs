@@ -4,7 +4,7 @@ use super::*;
 const ROWS: usize = 10;
 
 impl Studio {
-    fn folder_pager(
+    pub(super) fn folder_pager(
         &self,
         cx: &Context<Self>,
         page: usize,
@@ -94,7 +94,8 @@ impl Studio {
 
     pub(super) fn results_view(&self, cx: &Context<Self>, results: &Results) -> Div {
         let t = self.theme;
-        let pages = results.rows.len().div_ceil(ROWS).max(1);
+        use folderpainter_lib::native_bridge::history_preview::HISTORY_FOLDERS_PER_PAGE;
+        let pages = results.total.div_ceil(HISTORY_FOLDERS_PER_PAGE).max(1);
         let page = results.page.min(pages - 1);
         let mut body = column()
             .flex_none()
@@ -115,12 +116,12 @@ impl Studio {
             )
             .child(self.hint(format!(
                 "{} in this operation. Errors appear first. Status comes from the change history.",
-                count(results.rows.len())
+                count(results.total)
             )))
             .when(pages > 1, |el| {
                 el.child(self.folder_pager(cx, page, pages, Cmd::ResultsPage))
             });
-        for item in results.rows.iter().skip(page * ROWS).take(ROWS) {
+        for (index, item) in results.rows.iter().enumerate() {
             let ink = if item.error.is_some() {
                 t.warning
             } else {
@@ -135,7 +136,7 @@ impl Studio {
                             .justify_between()
                             .flex_wrap()
                             .child(
-                                label(basename(std::path::Path::new(&item.folder_path)))
+                                label(basename(std::path::Path::new(&item.path)))
                                     .truncate()
                                     .flex_1(),
                             )
@@ -144,7 +145,8 @@ impl Studio {
                                     .text_color(rgb(ink)),
                             ),
                     )
-                    .child(self.hint(&item.folder_path))
+                    .child(self.hint(&item.path).whitespace_normal())
+                    .child(self.icon_diff(("folder-result-icons", index), &item.icons))
                     .when_some(item.error.as_ref(), |e, s| {
                         e.child(self.hint(s).text_color(rgb(t.warning)))
                     }),

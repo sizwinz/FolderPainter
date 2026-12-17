@@ -13,6 +13,7 @@ mod browse;
 mod folder_list;
 mod gallery_grid;
 pub(crate) mod history_conflict;
+mod history_icons;
 mod inspector;
 mod label_color;
 mod legacy_review;

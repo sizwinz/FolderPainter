@@ -3,6 +3,7 @@
 //! Clone a single bridge for all workers; never block the GPUI event thread.
 
 pub mod gallery;
+pub mod history_preview;
 pub mod legacy_design;
 pub mod library_edits;
 pub mod local_packs;

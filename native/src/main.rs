@@ -3,6 +3,7 @@
 mod emoji_picker;
 mod gallery_browse;
 mod glyph;
+mod history_preview;
 mod input;
 mod label;
 mod launch;
@@ -31,6 +32,7 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_platform::application;
+use history_preview::Results;
 use input::{InputEvent, TextInput};
 use layer_assets::{AssetShape, LayerAssets};
 use model::*;
@@ -102,6 +104,7 @@ enum Cmd {
     RemoveTarget(usize),
     ShowResults(String),
     ResultsPage(usize),
+    HistoryPage(usize),
     CloseResults,
     SetRecursive(bool),
     TogglePortable,
@@ -206,11 +209,6 @@ fn from_url(s: &str) -> Option<Picture> {
 }
 const PAGE_SIZE: usize = 16;
 
-struct Results {
-    rows: Vec<NativeFolderResult>,
-    page: usize,
-}
-
 #[derive(Clone, Copy)]
 struct SliderDrag {
     channel: Channel,
@@ -252,6 +250,7 @@ struct Studio {
     settings: LibrarySettings,
     history: Option<UndoStateInfo>,
     results: Option<Results>,
+    history_cards: history_preview::Cards,
     reported: Option<(Notice, String)>,
     selection_page: Option<usize>,
     page: Page,
@@ -423,6 +422,7 @@ impl Studio {
             settings: LibrarySettings::default(),
             history: None,
             results: None,
+            history_cards: history_preview::Cards::default(),
             reported: None,
             selection_page: None,
             presets,
@@ -517,6 +517,9 @@ impl Studio {
                             this.notice = Notice::Warn(message);
                         }
                         this.history = Some(history);
+                        if this.page == Page::History {
+                            this.load_history_cards(0, cx);
+                        }
                         if let Some(page) = initial_page
                             && page != this.page
                         {
@@ -1333,18 +1336,18 @@ impl Studio {
         );
     }
 
-    fn show_results(&mut self, id: String, cx: &mut Context<Self>) {
+    fn show_results(&mut self, id: String, page: usize, cx: &mut Context<Self>) {
         self.run(
             "Loading folder results…",
             false,
             cx,
             move |bridge| {
-                let mut rows = bridge.batch_results(&id)?;
-                rows.sort_by_key(|r| r.error.is_none());
-                Ok(rows)
+                bridge
+                    .history_icon_folder_page(&id, page)
+                    .map(Results::from)
             },
             |this, rows, _| {
-                this.results = Some(Results { rows, page: 0 });
+                this.results = Some(rows);
                 this.selection_page = None;
                 this.page = Page::History;
             },
@@ -1424,7 +1427,7 @@ impl Studio {
                 let history = b.history();
                 Ok((outcome, target, history))
             },
-            |this, (outcome, target, history), _| {
+            |this, (outcome, target, history), cx| {
                 let (message, id) = outcome.unwrap_or_else(|err| (Notice::Warn(err), None));
                 this.notice = message;
                 match target {
@@ -1442,6 +1445,9 @@ impl Studio {
                         this.notice
                             .append_warning(format!("History unavailable: {e}"));
                     }
+                }
+                if this.page == Page::History {
+                    this.load_history_cards(0, cx);
                 }
                 // A rejected Undo made no new changes. Old batch rows are
                 // not the details of this failure; review its frozen snapshot.
@@ -1552,6 +1558,9 @@ impl Studio {
         );
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        if p != Page::History {
+            self.history_cards.task = None;
+        }
         self.selection_page = None;
         self.results = None;
         self.emoji_picker = None;
@@ -1574,9 +1583,10 @@ impl Studio {
                 false,
                 cx,
                 |b| b.history(),
-                |this, h, _| {
+                |this, h, cx| {
                     this.history = Some(h);
                     this.page = Page::History;
+                    this.load_history_cards(0, cx);
                 },
             ),
             Page::Create => {
@@ -1716,10 +1726,15 @@ impl Studio {
                     }
                 }
             }
-            Cmd::ShowResults(id) => self.show_results(id, cx),
+            Cmd::ShowResults(id) => self.show_results(id, 0, cx),
             Cmd::ResultsPage(page) => {
-                if let Some(results) = self.results.as_mut() {
-                    results.page = page;
+                if let Some(id) = self.results.as_ref().map(|results| results.id.clone()) {
+                    self.show_results(id, page, cx);
+                }
+            }
+            Cmd::HistoryPage(page) => {
+                if self.page == Page::History && self.results.is_none() {
+                    self.load_history_cards(page, cx);
                 }
             }
             Cmd::CloseResults => self.go(Page::History, cx),
