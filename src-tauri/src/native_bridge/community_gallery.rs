@@ -1,7 +1,8 @@
 //! Native Community Gallery: a reviewed subset of an actual upstream source.
 //! Remote bytes can only come from this pinned, compiled manifest. No data,
 //! profile setting or legacy manifest can introduce a host, provider or asset
-//! path. Opening/searching the page is offline; enabled downloads are explicit.
+//! path. Index queries stay local; the UI may prefetch verified artwork for
+//! visible, approved-source tiles. Personal-test sources are never eligible.
 
 #[cfg(feature = "personal-community-testing")]
 pub mod personal;
@@ -36,6 +37,15 @@ pub const SAMEERA_CREDIT: &str =
     "Sameera and contributors · CC0-1.0 (upstream publication; only rights the publisher holds)";
 pub const SAMEERA_UPSTREAM_COUNT: usize = 557;
 pub const PAGE_SIZE: usize = 12;
+pub const MAX_PAGE_SIZE: usize = 128;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThumbnailFailure {
+    /// A network request failed; pause rather than pinging every tile offline.
+    Transport,
+    /// Invalid or no-longer-eligible artwork; selection exposes the full error.
+    Unavailable,
+}
 const CONSENT_KEY: &str = "native_community_sameerasw_opt_in_v1";
 const RAW_HOST: &str = "raw.githubusercontent.com";
 const MAX_ASSET_BYTES: u64 = 512 * 1024;
@@ -449,6 +459,20 @@ fn ensure_cached_with(
     automatic_reviewed: bool,
     fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<u8>, bool), String> {
+    // Selection, category save and visible previews can request the same item.
+    // Serialize only matching cache stripes, not unrelated app/Explorer writes.
+    // Across processes the atomic temp-file publish still verifies exact bytes.
+    static CACHE_LOCKS: [std::sync::Mutex<()>; 32] = [const { std::sync::Mutex::new(()) }; 32];
+    let _cache_guard = if automatic_reviewed {
+        let bucket = asset.sha.as_bytes()[0] as usize % CACHE_LOCKS.len();
+        Some(
+            CACHE_LOCKS[bucket]
+                .lock()
+                .map_err(|_| "The community cache is unavailable.")?,
+        )
+    } else {
+        None
+    };
     let eligible = |state: Access| {
         if automatic_reviewed && asset.source.id == SAMEERA.id {
             !state.hidden
@@ -521,9 +545,48 @@ fn ensure_cached_with(
     Ok((bytes, true))
 }
 
+fn tile_thumbnail(image: RgbaImage) -> RgbaImage {
+    const SIDE: u32 = 144;
+    if image.width() > SIDE || image.height() > SIDE {
+        image::DynamicImage::ImageRgba8(image)
+            .thumbnail(SIDE, SIDE)
+            .into_rgba8()
+    } else {
+        image
+    }
+}
+
 /// Only this allowlisted source is addressed. Setting consent does not turn
 /// off Offline Lock, modify other provider preferences, or call GitHub.
 impl NativeBridge {
+    /// Only compiled, reviewed Sameera IDs are admissible. Cache first;
+    /// never pick/apply an icon, write a library entry, or use the write lock.
+    pub fn community_thumbnail(&self, id: &str) -> Result<RgbaImage, ThumbnailFailure> {
+        let asset = entry(id).map_err(|_| ThumbnailFailure::Unavailable)?;
+        self.community_thumbnail_with(asset, download_remote_bytes)
+    }
+
+    fn community_thumbnail_with(
+        &self,
+        asset: Entry,
+        fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
+        let mut failed_transport = false;
+        let (bytes, _) = ensure_cached_with(self.store(), asset, true, true, |url, policy| {
+            fetch(url, policy).inspect_err(|_| failed_transport = true)
+        })
+        .map_err(|_| {
+            if failed_transport {
+                ThumbnailFailure::Transport
+            } else {
+                ThumbnailFailure::Unavailable
+            }
+        })?;
+        validate_ico_container(&bytes)
+            .map(|(_, _, pixels)| tile_thumbnail(pixels))
+            .map_err(|_| ThumbnailFailure::Unavailable)
+    }
+
     /// Preview a single reviewed asset, using its verified copy first. This
     /// normal Gallery route never accepts a URL or a pending provider.
     pub fn select_community_artwork(
@@ -599,6 +662,18 @@ impl NativeBridge {
         offset: usize,
         offline_only: bool,
     ) -> Result<CatalogPage, String> {
+        self.community_gallery_page_sized(group, query, offset, offline_only, PAGE_SIZE)
+    }
+
+    pub fn community_gallery_page_sized(
+        &self,
+        group: Option<Group>,
+        query: &str,
+        offset: usize,
+        offline_only: bool,
+        page_size: usize,
+    ) -> Result<CatalogPage, String> {
+        let page_size = page_size.clamp(1, MAX_PAGE_SIZE);
         let catalog = catalog()?
             .iter()
             .filter(|entry| entry.source.id == SAMEERA.id);
@@ -632,10 +707,10 @@ impl NativeBridge {
             }
             let mut available = None;
             let mut cache_note = None;
-            if offline_only || (total >= offset && items.len() < PAGE_SIZE) {
+            if offline_only || (total >= offset && items.len() < page_size) {
                 match read_cache(&cache_file(&root, asset), asset) {
                     Ok(Cached::Valid(bytes)) => match validate_ico_container(&bytes) {
-                        Ok((_, _, preview)) => available = Some(preview),
+                        Ok((_, _, preview)) => available = Some(tile_thumbnail(preview)),
                         Err(err) => cache_note = Some(err),
                     },
                     Ok(Cached::Missing) => {}
@@ -649,7 +724,7 @@ impl NativeBridge {
                 continue;
             }
             total += 1;
-            if total <= offset || items.len() >= PAGE_SIZE {
+            if total <= offset || items.len() >= page_size {
                 continue;
             }
             items.push(Artwork {
@@ -961,6 +1036,99 @@ mod tests {
                 .1
         );
         assert_eq!(fs::read(&dest).unwrap(), expected);
+    }
+
+    #[test]
+    fn responsive_page_sizing_never_downloads_and_clamps_limits() {
+        let (_dir, bridge) = fixture();
+        let page = bridge
+            .community_gallery_page_sized(None, "", 0, false, 42)
+            .unwrap();
+        assert_eq!(page.items.len(), 42);
+        assert!(page.items.iter().all(|a| a.preview.is_none()));
+        assert_eq!(
+            bridge
+                .community_gallery_page_sized(None, "", 0, false, 0)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert!(
+            bridge
+                .community_gallery_page_sized(None, "", 0, false, usize::MAX)
+                .unwrap()
+                .items
+                .len()
+                <= MAX_PAGE_SIZE
+        );
+    }
+
+    #[test]
+    fn simultaneous_preview_requests_for_one_asset_share_the_cache_fill() {
+        use std::sync::{Barrier, atomic::AtomicUsize};
+        let (_dir, bridge) = fixture();
+        let (asset, bytes) = synthetic(18, "fixture-shared", "ICO/fixture-shared.ico");
+        let fetches = AtomicUsize::new(0);
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let load = || {
+                start.wait();
+                bridge
+                    .community_thumbnail_with(asset, |_, _| {
+                        fetches.fetch_add(1, Ordering::Relaxed);
+                        Ok(bytes.clone())
+                    })
+                    .unwrap()
+            };
+            let a = scope.spawn(load);
+            let b = scope.spawn(load);
+            assert_eq!(a.join().unwrap(), b.join().unwrap());
+        });
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn visible_thumbnail_is_approved_only_cache_first_and_never_adds_to_library() {
+        let (_dir, bridge) = fixture();
+        let (asset, bytes) = synthetic(20, "fixture-thumb", "ICO/fixture-thumb.ico");
+        let invalid = bridge.community_thumbnail("folder11:example");
+        assert_eq!(invalid.unwrap_err(), ThumbnailFailure::Unavailable);
+        let before = bridge.library(&LibraryQuery::default()).unwrap().len();
+        assert_eq!(
+            bridge
+                .community_thumbnail_with(asset, |_, _| Err("network offline".into()))
+                .unwrap_err(),
+            ThumbnailFailure::Transport
+        );
+        let img = bridge
+            .community_thumbnail_with(asset, |url, policy| {
+                assert_eq!(url, asset_url(asset));
+                assert_eq!(policy.max_redirects, 0);
+                Ok(bytes.clone())
+            })
+            .unwrap();
+        assert!(img.width() <= 144 && img.height() <= 144);
+        bridge
+            .set_community_global_setting(GlobalSetting::HideOnline(true))
+            .unwrap();
+        assert_eq!(
+            bridge
+                .community_thumbnail_with(asset, |_, _| panic!("cached thumbnail connected"))
+                .unwrap(),
+            img
+        );
+        let (missing, _) = synthetic(40, "hidden", "ICO/hidden.ico");
+        assert_eq!(
+            bridge
+                .community_thumbnail_with(missing, |_, _| panic!("hidden source connected"))
+                .unwrap_err(),
+            ThumbnailFailure::Unavailable
+        );
+        assert_eq!(
+            before,
+            bridge.library(&LibraryQuery::default()).unwrap().len()
+        );
     }
 
     #[test]

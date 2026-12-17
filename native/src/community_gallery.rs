@@ -2,7 +2,10 @@
 //! stickers, built-in artwork, and local .folderpack archives.
 use super::*;
 use folderpainter_lib::native_bridge::community_gallery as source;
-use gpui::Focusable;
+use gpui::{Div, Focusable};
+use std::time::Instant;
+mod thumb_queue;
+use thumb_queue::ThumbQueue;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -40,11 +43,14 @@ pub(super) struct CommunityGallery {
     pub review: Option<Review>,
     pub load: Option<Task<()>>,
     pub error: Option<String>,
+    pub grid: layout::CommunityGrid,
+    thumbs: ThumbQueue,
+    thumb_timer: Option<Task<()>>,
     revision: u64,
 }
 
 impl CommunityGallery {
-    pub fn new(cx: &mut Context<Studio>) -> Self {
+    pub fn new(cx: &mut Context<Studio>, grid: layout::CommunityGrid) -> Self {
         let query = cx.new(|cx| TextInput::new("Search community folder icons", "", cx));
         query.update(cx, |field, cx| {
             field.set_label("Search Community Gallery", cx)
@@ -57,6 +63,9 @@ impl CommunityGallery {
         .detach();
         Self {
             query,
+            grid,
+            thumbs: Default::default(),
+            thumb_timer: None,
             group: None,
             downloaded_only: false,
             page: None,
@@ -66,6 +75,20 @@ impl CommunityGallery {
             load: None,
             error: None,
             revision: 0,
+        }
+    }
+
+    pub(super) fn thumbnail_status(&self, id: &'static str) -> &'static str {
+        if self.images.contains_key(id) {
+            "Available offline"
+        } else if self.thumbs.running.contains(id) {
+            "Loading preview…"
+        } else if self.thumbs.failed.contains_key(id) {
+            "Preview unavailable"
+        } else if self.page.as_ref().is_some_and(|p| p.access.hidden) {
+            "Not cached"
+        } else {
+            "Online preview"
         }
     }
 
@@ -81,12 +104,142 @@ impl CommunityGallery {
 
 impl Studio {
     fn in_community(&self) -> bool {
-        self.page == Page::Community
+        self.page == Page::Community && self.viewing_sameera()
+    }
+
+    #[cfg(feature = "personal-community-testing")]
+    pub(crate) fn close_community_thumbnails(&mut self) {
+        self.community.revision = self.community.revision.wrapping_add(1);
+        self.community.thumbs.visible.clear();
+        self.community.thumb_timer = None;
+        self.community.load = None;
     }
 
     pub(super) fn open_community(&mut self, cx: &mut Context<Self>) {
+        if !self.in_community() {
+            return;
+        }
         self.community.review = None;
+        self.community.thumbs.reset_failures();
         self.load_community_page(0, false, cx);
+    }
+
+    pub(super) fn resize_community(&mut self, grid: layout::CommunityGrid, cx: &mut Context<Self>) {
+        let previous = self.community.grid;
+        if previous == grid {
+            return;
+        }
+        self.community.grid = grid;
+        if self.in_community() && previous.capacity != grid.capacity {
+            let offset = self.community_offset() / grid.capacity * grid.capacity;
+            self.load_community_page(offset, false, cx);
+        } else if self.in_community() {
+            cx.notify();
+        }
+    }
+
+    /// The grid's immediate children must correspond 1:1 to page.items.
+    /// GPUI reports layout bounds after ancestor scroll offsets; content_mask
+    /// clips to the actual scrollable area (not merely the window size).
+    pub(super) fn observe_community_tiles(&self, grid: Div, cx: &Context<Self>) -> Div {
+        let s = &self.community;
+        let Some(page) = s.page.as_ref() else {
+            return grid;
+        };
+        if s.downloaded_only || page.access.hidden {
+            return grid;
+        }
+        let ids: Vec<_> = page.items.iter().map(|a| a.id).collect();
+        let revision = s.revision;
+        let view = cx.weak_entity();
+        grid.on_children_prepainted(move |bounds, window, cx| {
+            let clip = window.content_mask().bounds;
+            let visible = visible_ids(&ids, &bounds, &clip);
+            if !view
+                .read_with(cx, |this, _| {
+                    this.community.revision == revision && this.community.thumbs.visible != visible
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let view = view.clone();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| {
+                    if !this.in_community() || this.community.revision != revision {
+                        return;
+                    }
+                    this.community.thumbs.visible = visible;
+                    this.pump_community_thumbnails(cx);
+                })
+                .ok();
+            });
+        })
+    }
+
+    fn pump_community_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if !self.in_community()
+            || self.community.downloaded_only
+            || self.community.load.is_some()
+            || self.community.page.as_ref().is_none_or(|p| p.access.hidden)
+        {
+            return;
+        }
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let revision = self.community.revision;
+        let (ids, delay) = self
+            .community
+            .thumbs
+            .take(Instant::now(), |id| self.community.images.contains_key(id));
+        if let Some(delay) = delay {
+            if self.community.thumb_timer.is_none() {
+                self.community.thumb_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    this.update(cx, |this, cx| {
+                        this.community.thumb_timer = None;
+                        this.pump_community_thumbnails(cx);
+                    })
+                    .ok();
+                }));
+            }
+        } else {
+            self.community.thumb_timer = None;
+        }
+        for id in ids {
+            let bridge = bridge.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(
+                        async move { bridge.community_thumbnail(id).map(Picture::rgba) },
+                    )
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.community.thumbs.running.remove(id);
+                    if this.in_community()
+                        && this.community.revision == revision
+                        && this.community.thumbs.visible.contains(&id)
+                    {
+                        match result {
+                            Ok(thumb) => {
+                                this.community.thumbs.success(id);
+                                this.community.images.insert(id, thumb);
+                            }
+                            Err(reason) => this.community.thumbs.fail(
+                                id,
+                                Instant::now(),
+                                reason == source::ThumbnailFailure::Transport,
+                            ),
+                        }
+                        cx.notify();
+                    }
+                    this.pump_community_thumbnails(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn load_community_page(&mut self, offset: usize, debounce: bool, cx: &mut Context<Self>) {
@@ -98,6 +251,9 @@ impl Studio {
         };
         self.community.revision = self.community.revision.wrapping_add(1);
         let revision = self.community.revision;
+        let page_size = self.community.grid.capacity;
+        self.community.thumbs.visible.clear();
+        self.community.thumb_timer = None;
         let q = self.community.query.read(cx).value().to_string();
         let group = self.community.group;
         let downloaded_only = self.community.downloaded_only;
@@ -110,8 +266,13 @@ impl Studio {
             }
             let result = cx
                 .background_spawn(async move {
-                    let mut page =
-                        bridge.community_gallery_page(group, &q, offset, downloaded_only)?;
+                    let mut page = bridge.community_gallery_page_sized(
+                        group,
+                        &q,
+                        offset,
+                        downloaded_only,
+                        page_size,
+                    )?;
                     let mut images = std::collections::HashMap::new();
                     for item in &mut page.items {
                         if let Some(raw) = item.preview.take() {
@@ -156,9 +317,12 @@ impl Studio {
             Page::Gallery => {
                 matches!(&self.choice, Choice::Artwork(item) if item.source_id != source::SAMEERA_PROVIDER_ID)
             }
-            Page::Community => matches!(&self.choice, Choice::Artwork(item)
+            Page::Community => {
+                self.viewing_sameera()
+                    && matches!(&self.choice, Choice::Artwork(item)
                 if item.source_id == source::SAMEERA_PROVIDER_ID
-                    && self.community.selected == Some(item.id.as_str())),
+                    && self.community.selected == Some(item.id.as_str()))
+            }
             _ => true,
         }
     }
@@ -239,7 +403,10 @@ impl Studio {
                     .update(cx, |field, cx| field.set_value("", cx));
                 self.load_community_page(0, false, cx);
             }
-            Action::ReloadLocal => self.load_community_page(self.community_offset(), false, cx),
+            Action::ReloadLocal => {
+                self.community.thumbs.reset_failures();
+                self.load_community_page(self.community_offset(), false, cx);
+            }
             Action::LearnMore => self.community.review = Some(Review::LearnMore),
             Action::ShowOnline if !online => self.run(
                 "Showing online icons…",
@@ -304,7 +471,10 @@ impl Studio {
                         false,
                         cx,
                         move |bridge| bridge.save_community_icon(id),
-                        |this, icon, cx| this.imported(icon, cx),
+                        |this, icon, _| {
+                            this.notice =
+                                Notice::Good(format!("Saved {} to My Icons.", icon.display_name));
+                        },
                     );
                 }
             }
@@ -318,5 +488,39 @@ impl Studio {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+fn visible_ids(
+    ids: &[&'static str],
+    bounds: &[Bounds<Pixels>],
+    clip: &Bounds<Pixels>,
+) -> Vec<&'static str> {
+    if ids.len() != bounds.len() || clip.size.width <= px(0.) || clip.size.height <= px(0.) {
+        return vec![];
+    }
+    ids.iter()
+        .copied()
+        .zip(bounds)
+        .filter_map(|(id, b)| b.intersects(clip).then_some(id))
+        .collect()
+}
+
+#[cfg(test)]
+mod thumb_geometry_tests {
+    use super::*;
+    #[test]
+    fn only_intersecting_tiles_including_partials_are_eligible() {
+        let rect = |y| Bounds::new(gpui::point(px(0.), px(y)), size(px(40.), px(30.)));
+        let mask = rect(30.);
+        assert_eq!(
+            visible_ids(
+                &["above", "partial", "inside", "below"],
+                &[rect(0.), rect(18.), rect(30.), rect(60.)],
+                &mask
+            ),
+            ["partial", "inside"]
+        );
+        assert!(visible_ids(&["missing-bounds"], &[], &mask).is_empty());
     }
 }
