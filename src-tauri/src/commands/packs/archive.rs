@@ -12,22 +12,22 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
-pub(super) struct ValidatedExtractedIcon {
-    pub(super) spec: PackIconEntry,
-    pub(super) ico_bytes: Vec<u8>,
-    pub(super) variant_count: u32,
-    pub(super) max_dimension: u32,
-    pub(super) preview_data_url: String,
+pub(crate) struct ValidatedExtractedIcon {
+    pub(crate) spec: PackIconEntry,
+    pub(crate) ico_bytes: Vec<u8>,
+    pub(crate) variant_count: u32,
+    pub(crate) max_dimension: u32,
+    pub(crate) preview_data_url: String,
 }
 
-pub(super) struct ValidatedPackPayload {
-    pub(super) pack_sha256: String,
-    pub(super) manifest: PackManifest,
-    pub(super) license_text: Option<String>,
-    pub(super) preview_data_url: Option<String>,
-    pub(super) total_uncompressed_bytes: u64,
-    pub(super) warnings: Vec<String>,
-    pub(super) icons: Vec<ValidatedExtractedIcon>,
+pub(crate) struct ValidatedPackPayload {
+    pub(crate) pack_sha256: String,
+    pub(crate) manifest: PackManifest,
+    pub(crate) license_text: Option<String>,
+    pub(crate) preview_data_url: Option<String>,
+    pub(crate) total_uncompressed_bytes: u64,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) icons: Vec<ValidatedExtractedIcon>,
 }
 
 fn validate_archive_entry_path(raw: &str, is_dir: bool) -> Result<String, String> {
@@ -139,7 +139,7 @@ fn validate_png_preview(bytes: &[u8], label: &str) -> Result<String, String> {
     encode_png_data_url(&img)
 }
 
-pub(super) fn validate_and_extract_pack_bytes(
+pub(crate) fn validate_and_extract_pack_bytes(
     raw_bytes: &[u8],
 ) -> Result<ValidatedPackPayload, String> {
     if raw_bytes.is_empty() {

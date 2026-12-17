@@ -6,6 +6,7 @@ use gpui::{KeyDownEvent, Point};
 #[derive(Clone, Copy)]
 pub(super) struct CanvasDrag {
     gesture: Gesture,
+    sticker: Option<usize>,
     bounds: Bounds<Pixels>,
 }
 
@@ -16,7 +17,7 @@ pub(super) struct CanvasPress {
     pub position: Point<Pixels>,
 }
 
-fn to_canvas(bounds: Bounds<Pixels>, position: Point<Pixels>) -> [f32; 2] {
+pub(super) fn to_canvas(bounds: Bounds<Pixels>, position: Point<Pixels>) -> [f32; 2] {
     let relative = position - bounds.origin;
     [
         f32::from(relative.x) * ICON_SIZE / f32::from(bounds.size.width).max(1.),
@@ -26,20 +27,14 @@ fn to_canvas(bounds: Bounds<Pixels>, position: Point<Pixels>) -> [f32; 2] {
 
 impl Studio {
     pub(super) fn arrange_layer(&self, cx: &Context<Self>) -> Option<(Layer, Placement)> {
-        if self.page != Page::Create
-            || self.showing_before
-            || self.modal.is_some()
-            || self.selection_page.is_some()
-            || self.preview.is_none()
-            || self.emoji_picker.is_some()
-        {
+        if !self.guidable_canvas() {
             return None;
         }
         // Use the exact visible layer, never apply an edit to the last tool
         // merely because its asset remained in memory.
         let visible = match self.layer {
             Layer::Photo => self.design.show_cover && self.design.custom_cover_data_url.is_some(),
-            Layer::Sticker => self.design.show_sticker && self.design.sticker_data_url.is_some(),
+            Layer::Sticker => self.design.show_sticker && self.sticker().is_some(),
             Layer::Label => {
                 self.design.show_text
                     && (self.design.text_overlay_data_url.is_some()
@@ -50,7 +45,7 @@ impl Studio {
         if !visible {
             return None;
         }
-        Placement::read(self.layer, &self.design).map(|p| (self.layer, p))
+        self.active_placement(self.layer).map(|p| (self.layer, p))
     }
 
     pub(super) fn start_canvas_drag(
@@ -77,6 +72,7 @@ impl Studio {
         self.slider = None;
         self.canvas_drag = Some(CanvasDrag {
             gesture: Gesture::new(layer, handle, placement, to_canvas(bounds, position)),
+            sticker: self.placement_sticker(layer),
             bounds,
         });
         self.placement_focus.focus(window, cx);
@@ -96,7 +92,10 @@ impl Studio {
         let next = drag
             .gesture
             .evaluate(to_canvas(drag.bounds, position), snap);
-        if self.busy.is_none() && self.layer == drag.gesture.layer {
+        if self.busy.is_none()
+            && self.layer == drag.gesture.layer
+            && drag.sticker == self.placement_sticker(self.layer)
+        {
             self.write_placement(drag.gesture.layer, next, false, cx);
         }
     }
@@ -110,10 +109,14 @@ impl Studio {
         if let Some(drag) = self.canvas_drag.take() {
             window.release_pointer();
             let g = drag.gesture;
+            if drag.sticker != self.placement_sticker(g.layer) {
+                cx.notify();
+                return;
+            }
             if cancel {
                 self.write_placement(g.layer, g.start, false, cx);
-            } else if Placement::read(g.layer, &self.design) != Some(g.start) {
-                self.placement_undo = Some((g.layer, g.start));
+            } else if self.active_placement(g.layer) != Some(g.start) {
+                self.placement_undo = Some((g.layer, drag.sticker, g.start));
             }
             cx.notify();
         }
@@ -126,22 +129,43 @@ impl Studio {
         remember: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(previous) = Placement::read(layer, &self.design) else {
+        let Some(previous) = self.active_placement(layer) else {
             return;
         };
         if previous == changed {
             return;
         }
         if remember {
-            self.placement_undo = Some((layer, previous));
+            self.placement_undo = Some((layer, self.placement_sticker(layer), previous));
         }
-        changed.write(layer, &mut self.design);
+        if layer == Layer::Sticker {
+            if let Some(sticker) = self.sticker_mut() {
+                changed.write_sticker(sticker);
+            }
+        } else {
+            changed.write(layer, &mut self.design);
+        }
         self.request_preview(Source::Draft, Mode::Adjust, cx);
     }
 
+    pub(super) fn placement_sticker(&self, layer: Layer) -> Option<usize> {
+        if layer == Layer::Sticker {
+            self.active_sticker
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn can_undo_placement(&self) -> bool {
+        self.placement_undo.is_some_and(|(layer, sticker, _)| {
+            layer == self.layer && sticker == self.placement_sticker(layer)
+        })
+    }
+
     pub(super) fn placement_undo(&mut self, cx: &mut Context<Self>) {
-        if let Some((layer, previous)) = self.placement_undo.filter(|(l, _)| *l == self.layer) {
-            self.placement_undo = None;
+        if self.can_undo_placement()
+            && let Some((layer, _, previous)) = self.placement_undo.take()
+        {
             self.write_placement(layer, previous, false, cx);
         }
     }

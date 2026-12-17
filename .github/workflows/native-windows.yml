@@ -12,6 +12,9 @@ on:
       - 'src-tauri/build.rs'
       - 'src-tauri/src/**'
       - 'src-tauri/tests/**'
+      - 'docs/examples/**'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/windows/hooks.nsh'
       - 'src-tauri/assets/**'
       - 'src-tauri/icons/**'
   pull_request:
@@ -24,12 +27,15 @@ on:
       - 'src-tauri/build.rs'
       - 'src-tauri/src/**'
       - 'src-tauri/tests/**'
+      - 'docs/examples/**'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/windows/hooks.nsh'
       - 'src-tauri/assets/**'
       - 'src-tauri/icons/**'
   workflow_dispatch:
     inputs:
       smoke_test:
-        description: 'Run the real GPUI window smoke test (requires a graphical desktop)'
+        description: 'Require GPUI window creation on an interactive Windows desktop (not full UI testing)'
         type: boolean
         default: false
 
@@ -69,8 +75,23 @@ jobs:
           $web = $tree -match '^(tauri(?:-| )|wry |webview2-com(?:-| ))'
           if ($web) { throw "Unexpected webview dependency: $web" }
 
-      - name: Test the shared Rust core and isolated Explorer integration without Tauri
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib --test phase3_explorer_cli_e2e
+      # Same feature set as native/Cargo.toml: test the bundled catalog itself,
+      # not only the UI linked to it. The default Tauri shell remains disabled.
+      - name: Test the shared Rust core, bundled catalog and isolated Explorer integration
+        run: >-
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          --no-default-features --features bundled-catalog
+          --lib --test phase3_explorer_cli_e2e
+
+      - name: Test library migration, local pack lifecycle and production fixtures
+        run: >-
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          --no-default-features --features bundled-catalog --no-fail-fast
+          --test phase2_library_e2e --test phase4_icon_packs_e2e
+          --test phase5_production_quality_e2e
+
+      - name: Check the window-smoke guard with synthetic fixtures
+        run: python -B native/tests/test_windows_smoke.py -v
 
       - name: Lint native code
         run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
@@ -85,17 +106,27 @@ jobs:
       - name: Check the packaged Windows icon and GPUI manifest
         run: python native/tests/check_windows_icon.py native/target/release/FolderPainter-GPUI.exe src-tauri/icons/icon.ico
 
-      - name: Smoke test the preview window
+      - name: Require real GPUI window creation (manual opt-in)
+        id: window_smoke
         if: github.event_name == 'workflow_dispatch' && inputs.smoke_test
         timeout-minutes: 2
+        run: python -B native/tests/windows_smoke.py native/target/release/FolderPainter-GPUI.exe
+
+      - name: Record desktop evidence separately from build success
+        if: always()
+        env:
+          WINDOW_RESULT: ${{ steps.window_smoke.outcome }}
+        shell: python
         run: |
-          $exe = Join-Path $env:CARGO_TARGET_DIR 'release\FolderPainter-GPUI.exe'
-          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $env:RUNNER_TEMP -PassThru
-          if (-not $process.WaitForExit(45000)) {
-            $process.Kill()
-            throw 'The GPUI window smoke test timed out'
-          }
-          if ($process.ExitCode -ne 0) { throw "Window smoke test exited with code $($process.ExitCode)" }
+          import os
+          status = {
+              "success": "Passed (window creation only).",
+              "failure": "Failed. Do not count as desktop evidence.",
+              "cancelled": "Cancelled. No desktop evidence.",
+          }.get(os.environ.get("WINDOW_RESULT"), "Not run. No desktop evidence.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              print(f"**GPUI window smoke:** {status}", file=out)
+              print("Full startup, GUI interaction, Explorer and upgrades require separate Windows acceptance.", file=out)
 
       # ZIP the executable and the bundled catalog notices only. Pin the
       # exact reviewable upstream texts; the Lucide file also credits Feather.

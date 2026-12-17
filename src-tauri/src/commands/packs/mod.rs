@@ -5,11 +5,13 @@ mod community;
 mod export;
 mod install;
 
+pub(crate) use archive::validate_and_extract_pack_bytes;
 pub use archive::{preview_pack_bytes_with_store, preview_pack_file_with_store};
 pub use community::{
     browse_community_catalog_with_store, install_community_pack_with_progress,
     install_community_pack_with_store,
 };
+pub(crate) use export::build_export_pack_bytes;
 pub use export::{export_pack_with_store, inspect_export_with_store};
 pub use install::{
     detach_pack_icon_with_store, install_builtin_pack_with_store, install_pack_bytes_with_store,

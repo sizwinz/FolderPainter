@@ -2,7 +2,7 @@ use super::*;
 use crate::commands::builtin_packs::compose_pack_preview_grid;
 use crate::commands::icon_convert::validate_ico_container;
 use crate::storage::db::StorageStore;
-use crate::storage::library::{LibraryQuery, sha256_hex};
+use crate::storage::library::{LibraryIconView, LibraryQuery, sha256_hex};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Write};
@@ -141,6 +141,44 @@ pub fn export_pack_with_store(
     store: &StorageStore,
     options: &PackExportOptions,
 ) -> Result<PackExportReport, String> {
+    let (bytes, report) = build_export_pack_bytes(
+        store,
+        options,
+        |icon| {
+            fs::read(&icon.file_path).map_err(|e| {
+                format!(
+                    "Cannot export missing or unreadable icon asset '{}': {e}",
+                    icon.file_path
+                )
+            })
+        },
+        "",
+    )?;
+    let out_path = PathBuf::from(options.output_path.trim());
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating output directory {}: {e}", parent.display()))?;
+    let mut tmp = NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Failed creating temporary archive: {e}"))?;
+    tmp.write_all(&bytes)
+        .map_err(|e| format!("Failed writing pack data: {e}"))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("Failed flushing exported archive: {e}"))?;
+    tmp.persist(&out_path)
+        .map_err(|e| format!("Failed saving {}: {}", out_path.display(), e.error))?;
+    Ok(report)
+}
+
+pub(crate) fn build_export_pack_bytes(
+    store: &StorageStore,
+    options: &PackExportOptions,
+    mut read_selected_asset: impl FnMut(&LibraryIconView) -> Result<Vec<u8>, String>,
+    additional_notices: &str,
+) -> Result<(Vec<u8>, PackExportReport), String> {
     let pack_id = options.pack_id.trim();
     if !is_valid_slug(pack_id) {
         return Err(format!(
@@ -199,13 +237,7 @@ pub fn export_pack_with_store(
     let mut preview_canvases = Vec::new();
 
     for icon in &icons {
-        let src_path = Path::new(&icon.file_path);
-        let raw_ico = fs::read(src_path).map_err(|e| {
-            format!(
-                "Cannot export missing or unreadable icon asset '{}': {e}",
-                icon.file_path
-            )
-        })?;
+        let raw_ico = read_selected_asset(icon)?;
         let (_, _, rgba) = validate_ico_container(&raw_ico).map_err(|e| {
             format!(
                 "Icon '{}' ({}) is not a valid ICO binary: {e}",
@@ -254,7 +286,8 @@ pub fn export_pack_with_store(
     }
 
     let preview_png = compose_pack_preview_grid(&preview_canvases)?;
-    let license_text = build_export_license_text(options);
+    let mut license_text = build_export_license_text(options);
+    license_text.push_str(additional_notices);
 
     let manifest = PackManifest {
         format_version: PACK_FORMAT_VERSION.to_string(),
@@ -327,26 +360,8 @@ pub fn export_pack_with_store(
 
     let archive_bytes = buf.into_inner();
     let pack_sha256 = sha256_hex(&archive_bytes);
-    let out_path = PathBuf::from(options.output_path.trim());
-    let parent = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("Failed creating output directory {}: {e}", parent.display()))?;
-
-    let mut tmp = NamedTempFile::new_in(parent)
-        .map_err(|e| format!("Failed creating temporary archive: {e}"))?;
-    tmp.write_all(&archive_bytes)
-        .map_err(|e| format!("Failed writing pack data: {e}"))?;
-    tmp.as_file()
-        .sync_all()
-        .map_err(|e| format!("Failed flushing exported archive: {e}"))?;
-    tmp.persist(&out_path)
-        .map_err(|e| format!("Failed saving {}: {}", out_path.display(), e.error))?;
-
-    Ok(PackExportReport {
-        output_path: out_path.to_string_lossy().into_owned(),
+    let report = PackExportReport {
+        output_path: options.output_path.trim().into(),
         pack_id: manifest.id,
         version: manifest.version,
         icon_count: icons.len(),
@@ -354,5 +369,6 @@ pub fn export_pack_with_store(
         pack_sha256,
         byte_size: archive_bytes.len() as u64,
         warnings: inspection.warnings,
-    })
+    };
+    Ok((archive_bytes, report))
 }

@@ -3,7 +3,7 @@ use super::*;
 impl Studio {
     fn slider(&self, cx: &Context<Self>, ch: Channel) -> Div {
         let t = self.theme;
-        let value = ch.read_exact(&self.design);
+        let value = self.channel_value(ch);
         let (min, max) = ch.limits();
         let original = hsla(
             self.design.hue / 360.,
@@ -95,7 +95,7 @@ impl Studio {
             )
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
                 let step = if e.keystroke.modifiers.shift { 10. } else { 1. };
-                let value = ch.read_exact(&this.design);
+                let value = this.channel_value(ch);
                 let v = match e.keystroke.key.as_str() {
                     "left" | "down" => value - step,
                     "right" | "up" => value + step,
@@ -336,7 +336,7 @@ impl Studio {
         let has = if cover {
             self.design.custom_cover_data_url.is_some()
         } else {
-            self.design.sticker_data_url.is_some()
+            self.sticker().is_some()
         };
         let layer = if cover { "photo" } else { "sticker" };
         let pick = if cover { Pick::Cover } else { Pick::Sticker };
@@ -345,15 +345,22 @@ impl Studio {
         } else {
             Cmd::RemoveSticker
         };
-        let action = if has { "Replace" } else { "Choose" };
+        let action = if !cover {
+            "Add"
+        } else if has {
+            "Replace"
+        } else {
+            "Choose"
+        };
+        let can_add = cover || self.stickers().len() < MAX_STICKER_LAYERS;
         let mut body = column()
             .gap(px(13.))
             .flex_none()
-            .child(label(if cover { "Photo cover" } else { "Sticker" }))
+            .child(label(if cover { "Photo cover" } else { "Stickers" }))
             .child(self.hint(if cover {
                 "Your photo fills the front of the folder."
             } else {
-                "Layer a transparent image over the folder."
+                "Add emoji and images. Select a sticker on the canvas or in Layers."
             }))
             .child(
                 row()
@@ -364,7 +371,7 @@ impl Studio {
                             format!("{action} {layer}…"),
                             Cmd::Pick(pick),
                             Style::Normal,
-                            true,
+                            can_add,
                         )
                         .flex_1(),
                     )
@@ -376,11 +383,11 @@ impl Studio {
                                 if self.emoji_picker.is_some() {
                                     "Close emoji"
                                 } else {
-                                    "Emoji…"
+                                    "Add emoji…"
                                 },
                                 Cmd::ToggleEmojiPicker,
                                 Style::Normal,
-                                true,
+                                can_add || self.emoji_picker.is_some(),
                             )
                             .track_focus(&self.emoji_focus)
                             .aria_selected(self.emoji_picker.is_some()),
@@ -398,8 +405,14 @@ impl Studio {
                     }),
             );
         if !cover {
-            if let Some(emoji) = &self.design.selected_emoji {
-                body = body.child(self.hint(format!("Current sticker · {emoji}")));
+            if let Some(sticker) = self.sticker() {
+                body = body.child(label(format!("Selected · {}", sticker.name)).truncate());
+            }
+            if !can_add {
+                body = body.child(self.hint(format!(
+                    "{} / {MAX_STICKER_LAYERS} stickers. Remove one to add more.",
+                    self.stickers().len()
+                )));
             }
             if let Some(picker) = &self.emoji_picker {
                 body = body.child(picker.clone());
@@ -431,19 +444,53 @@ impl Studio {
                     .map(|ch| self.slider(cx, ch)),
                 );
         } else if has {
+            let index = self.active_sticker.unwrap_or_default();
             body = body
-                .child(self.button(
-                    cx,
-                    "tint",
-                    if self.design.sticker_tint_hex.is_some() {
-                        "Remove tint"
-                    } else {
-                        "Tint white"
-                    },
-                    Cmd::ToggleTint,
-                    Style::Normal,
-                    true,
-                ))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(self.button(
+                            cx,
+                            "raise-sticker",
+                            "Bring forward",
+                            Cmd::ReorderSticker(true),
+                            Style::Ghost,
+                            index + 1 < self.stickers().len(),
+                        ))
+                        .child(self.button(
+                            cx,
+                            "lower-sticker",
+                            "Send backward",
+                            Cmd::ReorderSticker(false),
+                            Style::Ghost,
+                            index > 0,
+                        ))
+                        .child(self.button(
+                            cx,
+                            "replace-sticker",
+                            "Replace image…",
+                            Cmd::Pick(Pick::ReplaceSticker(index)),
+                            Style::Ghost,
+                            true,
+                        )),
+                )
+                .child(
+                    self.button(
+                        cx,
+                        "tint",
+                        if self
+                            .sticker()
+                            .is_some_and(|sticker| sticker.tint_hex.is_some())
+                        {
+                            "Remove tint"
+                        } else {
+                            "Tint white"
+                        },
+                        Cmd::ToggleTint,
+                        Style::Normal,
+                        true,
+                    ),
+                )
                 .children(
                     [
                         Channel::StickerSize,
@@ -459,6 +506,52 @@ impl Studio {
         body
     }
 
+    fn sticker_stack(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let mut list = column().gap(px(4.));
+        for (index, sticker) in self.stickers().iter().enumerate().rev() {
+            let selected = self.layer == Layer::Sticker && self.active_sticker == Some(index);
+            list = list.child(
+                self.action(
+                    cx,
+                    format!("layer-sticker-{index}"),
+                    format!("Select {}", sticker.name),
+                    Cmd::SelectSticker(index),
+                    true,
+                )
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .aria_selected(selected)
+                .when(selected, |e| e.bg(rgb(t.tint)).border_color(rgb(t.accent)))
+                .child(glyph(Glyph::Sticker, t.dim, 17.))
+                .child(label(&sticker.name).flex_1().truncate())
+                .child(self.hint(if index + 1 == self.stickers().len() {
+                    "Top sticker"
+                } else {
+                    "Sticker"
+                })),
+            );
+        }
+        column()
+            .gap(px(6.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Sticker layers"))
+                    .child(self.hint(format!("{} / {MAX_STICKER_LAYERS}", self.stickers().len()))),
+            )
+            .child(
+                div()
+                    .id("sticker-layer-stack")
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+    }
+
     fn layers(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let text = self.badge.read(cx).value();
@@ -469,23 +562,59 @@ impl Studio {
         } else {
             "Add text or emoji".into()
         };
-        let mut list = column()
-            .gap(px(3.))
-            .flex_none()
-            .child(label("Layers").mb(px(7.)));
+        let mut list = column().gap(px(3.)).flex_none().child(
+            row()
+                .justify_between()
+                .child(label("Layers"))
+                .when(self.can_undo_remove(cx), |row| {
+                    row.child(self.button(
+                        cx,
+                        "undo-layer-removal",
+                        "Undo removal",
+                        Cmd::UndoRemove,
+                        Style::Ghost,
+                        true,
+                    ))
+                }),
+        );
+        if self.stickers().is_empty() {
+            list = list.child(
+                self.action(
+                    cx,
+                    "no-sticker-layers",
+                    "Add sticker",
+                    Cmd::Layer(Layer::Sticker),
+                    true,
+                )
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .child(glyph(Glyph::Sticker, t.dim, 17.))
+                .child(self.hint("Add a sticker")),
+            );
+        }
+        if !self.stickers().is_empty() && self.layer != Layer::Sticker {
+            list = list.child(
+                self.action(
+                    cx,
+                    "open-sticker-layers",
+                    "Manage stickers",
+                    Cmd::Layer(Layer::Sticker),
+                    true,
+                )
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .child(glyph(Glyph::Sticker, t.dim, 17.))
+                .child(label(format!("{} sticker layers", self.stickers().len()))),
+            );
+        }
         for (layer, icon, title, value) in [
             (Layer::Label, Glyph::Label, "Label", label_value),
-            (
-                Layer::Sticker,
-                Glyph::Sticker,
-                "Sticker",
-                if self.design.sticker_data_url.is_some() {
-                    "Added"
-                } else {
-                    "Add sticker"
-                }
-                .into(),
-            ),
             (
                 Layer::Photo,
                 Glyph::Photo,
@@ -531,13 +660,17 @@ impl Studio {
     pub(super) fn inspector(&self, cx: &Context<Self>, compact: bool) -> Div {
         let create = self.page == Page::Create;
         let can_reset = self.design.custom_cover_data_url.is_some()
-            || self.design.sticker_data_url.is_some()
+            || !self.stickers().is_empty()
             || self.design.text_overlay_data_url.is_some()
             || !self.badge.read(cx).value().is_empty();
         let mut fields = column().gap(px(19.)).px(px(21.)).py(px(18.)).flex_none();
         if create {
             fields = fields
                 .child(self.tools(cx))
+                .when(
+                    self.layer == Layer::Sticker && !self.stickers().is_empty(),
+                    |e| e.child(self.sticker_stack(cx)),
+                )
                 .child(match self.layer {
                     Layer::Color => self.color_fields(cx),
                     Layer::Label => self.label_fields(cx),

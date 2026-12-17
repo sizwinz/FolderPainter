@@ -18,3 +18,39 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - With Offline Lock enabled, verify metadata, preview, single and bulk save all block online requests. Existing offline packs must stay available. Preserve attribution.
 - Verify keyboard navigation, screen-reader behavior and high-DPI rendering on Windows. Track startup and gallery performance on modest hardware.
 - Do not change the stable installer, package update path or releases until the native launch and Explorer tests pass on Windows.
+
+## What the native Windows job actually verifies
+
+The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).
+They cover catalog attribution and rendering as well as the phase 2 library/migration,
+phase 3 isolated Explorer/CLI, phase 4 pack and phase 5 persistence/concurrency
+fixtures. The isolated Explorer tests are **not** an installed shell extension check.
+The phase 5 manifest test checks compatibility with the existing packaging contract;
+it does not install or sign a native replacement.
+
+### Window creation is a separate gate
+
+Push and pull-request builds report **Not run** for the graphical test. Opt in with
+the `smoke_test` workflow input only for a trusted revision, or on an unlocked
+disposable Windows 10/11 desktop run this command from that revision's checkout:
+
+```powershell
+python -B native/tests/windows_smoke.py native/target/release/FolderPainter-GPUI.exe
+```
+
+Use a standard test account, Python 3.11+ and the matching x64 executable. The
+harness checks for an input desktop and launches a byte-identical temporary copy
+in portable mode. Noninteractive sessions, a hung process, errors or opening the
+data directory fail the check. Hosted runners may not expose a graphical desktop;
+a skipped or failed check is not a pass. A successful `--smoke-test` only confirms
+GPUI opened a window and exited; it bypasses library startup and does not prove
+first paint, input, migration or installed Explorer behavior.
+
+Record the commit, EXE SHA-256 (not archive hash), Windows build, display scale
+and observed result separately for each of these on clean disposable VMs:
+
+- [ ] Launch normally offline, verify first paint and usable keyboard/pointer input, then restart.
+- [ ] Test display scaling, selection handles and layered editing; save and reopen a test design.
+- [ ] Exercise the Explorer and recovery checks above on disposable folders.
+- [ ] Independently rehearse installed and portable upgrade, rollback and future update handling.
+      Do not substitute a green CI job for any unchecked row.

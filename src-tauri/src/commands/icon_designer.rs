@@ -7,6 +7,7 @@ use image::imageops::FilterType;
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 fn default_true() -> bool {
@@ -44,6 +45,10 @@ pub struct DesignOptions {
     /// Optional editable emoji choice. The actual art is the embedded sticker.
     #[serde(default)]
     pub selected_emoji: Option<String>,
+    /// Bottom to top. None uses the older single-sticker fields; an explicit
+    /// empty stack hides them without resurrecting a deleted sticker.
+    #[serde(default)]
+    pub sticker_layers: Option<Vec<StickerLayer>>,
     #[serde(default)]
     pub text_overlay_data_url: Option<String>,
     /// Multiplier of the original label raster, relative to the 256px canvas.
@@ -87,6 +92,7 @@ impl Default for DesignOptions {
             sticker_tint_hex: None,
             sticker_rotation_deg: None,
             selected_emoji: None,
+            sticker_layers: None,
             text_overlay_data_url: None,
             text_scale: None,
             text_offset_x: None,
@@ -100,13 +106,140 @@ impl Default for DesignOptions {
     }
 }
 
+pub const MAX_STICKER_LAYERS: usize = 8;
+pub(crate) const MAX_STICKER_STACK_URL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STICKER_DIMENSION: u32 = 512;
+const MAX_STICKER_URL_BYTES: usize = 1_500_000;
+const STICKER_PNG_PREFIX: &str = "data:image/png;base64,";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct StickerLayer {
+    pub name: String,
+    pub data_url: String,
+    pub selected_emoji: Option<String>,
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub opacity: f32,
+    pub rotation_deg: Option<f32>,
+    pub tint_hex: Option<String>,
+}
+
+impl Default for StickerLayer {
+    fn default() -> Self {
+        Self {
+            name: "Sticker".into(),
+            data_url: String::new(),
+            selected_emoji: None,
+            scale: 0.38,
+            offset_x: 0.0,
+            offset_y: 10.0,
+            opacity: 1.0,
+            rotation_deg: None,
+            tint_hex: None,
+        }
+    }
+}
+
+pub(crate) fn validate_sticker_layer(layer: &StickerLayer) -> Result<(), String> {
+    if layer.name.trim().is_empty()
+        || layer.name.len() > 128
+        || layer.name.chars().any(char::is_control)
+    {
+        return Err("Give each sticker a short, single-line name.".into());
+    }
+    if let Some(emoji) = layer.selected_emoji.as_deref()
+        && (emoji.trim().is_empty() || emoji.len() > 128 || emoji.chars().any(char::is_control))
+    {
+        return Err(format!("Choose a single emoji for “{}”.", layer.name));
+    }
+    let bounds = [
+        (layer.scale, 0.15, 1.0, "size"),
+        (layer.offset_x, -32_768.0, 32_768.0, "horizontal position"),
+        (layer.offset_y, -32_768.0, 32_768.0, "vertical position"),
+        (layer.opacity, 0.0, 1.0, "opacity"),
+        (layer.rotation_deg.unwrap_or(0.0), -180.0, 180.0, "angle"),
+    ];
+    for (value, min, max, label) in bounds {
+        if !(min..=max).contains(&value) {
+            return Err(format!(
+                "“{}” {label} must be between {min} and {max}.",
+                layer.name
+            ));
+        }
+    }
+    if layer
+        .tint_hex
+        .as_deref()
+        .is_some_and(|tint| parse_hex_color(tint).is_none())
+    {
+        return Err(format!("“{}” needs a valid RGB tint color.", layer.name));
+    }
+    if layer.data_url.len() > MAX_STICKER_URL_BYTES
+        || !layer
+            .data_url
+            .strip_prefix(STICKER_PNG_PREFIX)
+            .is_some_and(|s| !s.is_empty())
+    {
+        return Err(format!(
+            "“{}” needs an embedded PNG at most {MAX_STICKER_DIMENSION}px on a side.",
+            layer.name
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_sticker_stack(layers: &[StickerLayer]) -> Result<(), String> {
+    if layers.len() > MAX_STICKER_LAYERS {
+        return Err(format!(
+            "You can use up to {MAX_STICKER_LAYERS} stickers in one design."
+        ));
+    }
+    let mut encoded_size = 0usize;
+    for layer in layers {
+        validate_sticker_layer(layer)?;
+        encoded_size += layer.data_url.len();
+        if encoded_size > MAX_STICKER_STACK_URL_BYTES {
+            return Err(
+                "These sticker images are too large together. Choose smaller images.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_sticker_png(layer: &StickerLayer) -> Result<RgbaImage, String> {
+    // Do not sniff a different MIME, read a path, or download anything.
+    // Check the encoded size before base64 decoding and the PNG dimensions
+    // before allocating a pixel buffer.
+    let payload = layer
+        .data_url
+        .strip_prefix(STICKER_PNG_PREFIX)
+        .filter(|_| layer.data_url.len() <= MAX_STICKER_URL_BYTES)
+        .and_then(base64_decode)
+        .ok_or_else(|| format!("Couldn’t read the embedded sticker “{}”.", layer.name))?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(payload), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_STICKER_DIMENSION);
+    limits.max_image_height = Some(MAX_STICKER_DIMENSION);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().map(|image| image.to_rgba8()).map_err(|_| {
+        format!(
+            "“{}” isn’t a readable PNG up to {MAX_STICKER_DIMENSION} × {MAX_STICKER_DIMENSION}px.",
+            layer.name
+        )
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesignedIconResult {
     pub icon_path: String,
     pub preview_data_url: String,
 }
 
-fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
+pub(crate) fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let s = hex.trim().trim_start_matches('#');
     if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -359,7 +492,6 @@ fn composite_transformed_layer(
 pub(crate) fn validate_layer_transforms(options: &DesignOptions) -> Result<(), String> {
     for (value, min, max, name) in [
         (options.cover_rotation_deg, -180.0, 180.0, "Cover angle"),
-        (options.sticker_rotation_deg, -180.0, 180.0, "Sticker angle"),
         (options.text_rotation_deg, -180.0, 180.0, "Text angle"),
         (options.text_scale, 0.35, 2.7, "Text size"),
         (
@@ -378,13 +510,30 @@ pub(crate) fn validate_layer_transforms(options: &DesignOptions) -> Result<(), S
         (options.cover_scale, "Cover scale"),
         (options.cover_offset_x, "Cover horizontal offset"),
         (options.cover_offset_y, "Cover vertical offset"),
-        (Some(options.sticker_scale), "Sticker scale"),
-        (Some(options.sticker_offset_x), "Sticker horizontal offset"),
-        (Some(options.sticker_offset_y), "Sticker vertical offset"),
-        (Some(options.sticker_opacity), "Sticker opacity"),
     ] {
         if value.is_some_and(|v| !v.is_finite()) {
             return Err(format!("{name} must be finite."));
+        }
+    }
+    if let Some(layers) = &options.sticker_layers {
+        validate_sticker_stack(layers)?;
+    } else {
+        if options
+            .sticker_rotation_deg
+            .is_some_and(|v| !(-180.0..=180.0).contains(&v))
+        {
+            return Err("Sticker angle must be between -180 and 180.".into());
+        }
+        if [
+            options.sticker_scale,
+            options.sticker_offset_x,
+            options.sticker_offset_y,
+            options.sticker_opacity,
+        ]
+        .into_iter()
+        .any(|v| !v.is_finite())
+        {
+            return Err("Sticker position, size and opacity must be finite.".into());
         }
     }
     Ok(())
@@ -396,6 +545,69 @@ pub const OVERLAY_PIVOT: [f32; 2] = [128.0, 154.0];
 // its slider range), so integer clipping still cannot overflow.
 fn layer_offset(value: f32) -> f32 {
     value.clamp(-32_768.0, 32_768.0)
+}
+
+struct StickerPlacement<'a> {
+    scale: f32,
+    offset: [f32; 2],
+    opacity: f32,
+    rotation_deg: Option<f32>,
+    tint_hex: Option<&'a str>,
+}
+
+// Single legacy stickers and stack entries take the same raster path so
+// upgrading a document never changes its existing sticker's appearance.
+fn composite_sticker(canvas: &mut RgbaImage, sticker: &RgbaImage, placement: StickerPlacement<'_>) {
+    let (sw, sh) = sticker.dimensions();
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let scale = placement.scale.clamp(0.15, 1.0);
+    let max_box = (256.0 * scale).round() as u32;
+    let (target_w, target_h) = if sw >= sh {
+        let h = ((sh as f32 / sw as f32) * max_box as f32).round() as u32;
+        (max_box.max(1), h.max(1))
+    } else {
+        let w = ((sw as f32 / sh as f32) * max_box as f32).round() as u32;
+        (w.max(1), max_box.max(1))
+    };
+    let mut resized = image::imageops::resize(sticker, target_w, target_h, FilterType::Lanczos3);
+    let tint = placement.tint_hex.and_then(parse_hex_color);
+    let opacity = placement.opacity.clamp(0.0, 1.0);
+    if tint.is_some() || opacity < 1.0 {
+        for pixel in resized.pixels_mut() {
+            if pixel[3] > 0 {
+                if let Some((r, g, b)) = tint {
+                    pixel[0] = r;
+                    pixel[1] = g;
+                    pixel[2] = b;
+                }
+                if opacity < 1.0 {
+                    pixel[3] = ((pixel[3] as f32) * opacity).round() as u8;
+                }
+            }
+        }
+    }
+    let center_x = OVERLAY_PIVOT[0] + layer_offset(placement.offset[0]);
+    let center_y = OVERLAY_PIVOT[1] + layer_offset(placement.offset[1]);
+    let degrees = placement.rotation_deg.unwrap_or(0.0);
+    if degrees == 0.0 {
+        let left = (center_x - target_w as f32 / 2.0).round() as i32;
+        let top = (center_y - target_h as f32 / 2.0).round() as i32;
+        composite_layer_clipped(canvas, &resized, left, top, false);
+    } else {
+        composite_transformed_layer(
+            canvas,
+            &resized,
+            LayerTransform {
+                source_pivot: [target_w as f32 / 2.0, target_h as f32 / 2.0],
+                destination_pivot: [center_x, center_y],
+                source_pixels_per_canvas_pixel: [1.0, 1.0],
+                clockwise_deg: degrees,
+            },
+            false,
+        );
+    }
 }
 
 #[cfg(feature = "tauri-shell")]
@@ -491,77 +703,40 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
         }
     }
 
-    // 3. Load and composite Sticker layer if enabled
+    // 3. Composite independent stickers from bottom to top. An explicit
+    // empty stack intentionally contributes no artwork.
     if options.show_sticker {
-        let sticker_img_opt = load_layer_image(
+        if let Some(layers) = &options.sticker_layers {
+            for layer in layers {
+                let image = decode_sticker_png(layer)?;
+                composite_sticker(
+                    &mut canvas,
+                    &image,
+                    StickerPlacement {
+                        scale: layer.scale,
+                        offset: [layer.offset_x, layer.offset_y],
+                        opacity: layer.opacity,
+                        rotation_deg: layer.rotation_deg,
+                        tint_hex: layer.tint_hex.as_deref(),
+                    },
+                );
+            }
+        } else if let Some(image) = load_layer_image(
             options.sticker_path.as_deref(),
             options.sticker_data_url.as_deref(),
             "Remote sticker URL is not permitted",
-        )?;
-
-        if let Some(sticker_rgba) = sticker_img_opt {
-            let (sw, sh) = (sticker_rgba.width(), sticker_rgba.height());
-            if sw > 0 && sh > 0 {
-                let scale = options.sticker_scale.clamp(0.15, 1.0);
-                let max_box = (256.0 * scale).round() as u32;
-
-                let (target_w, target_h) = if sw >= sh {
-                    let h = ((sh as f32 / sw as f32) * max_box as f32).round() as u32;
-                    (max_box.max(1), h.max(1))
-                } else {
-                    let w = ((sw as f32 / sh as f32) * max_box as f32).round() as u32;
-                    (w.max(1), max_box.max(1))
-                };
-
-                let mut resized_sticker = image::imageops::resize(
-                    &sticker_rgba,
-                    target_w,
-                    target_h,
-                    FilterType::Lanczos3,
-                );
-
-                let tint_rgb = options
-                    .sticker_tint_hex
-                    .as_deref()
-                    .and_then(parse_hex_color);
-                let opacity = options.sticker_opacity.clamp(0.0, 1.0);
-
-                if tint_rgb.is_some() || opacity < 1.0 {
-                    for pixel in resized_sticker.pixels_mut() {
-                        if pixel[3] > 0 {
-                            if let Some((tr, tg, tb)) = tint_rgb {
-                                pixel[0] = tr;
-                                pixel[1] = tg;
-                                pixel[2] = tb;
-                            }
-                            if opacity < 1.0 {
-                                pixel[3] = ((pixel[3] as f32) * opacity).round() as u8;
-                            }
-                        }
-                    }
-                }
-
-                let center_x = OVERLAY_PIVOT[0] + layer_offset(options.sticker_offset_x);
-                let center_y = OVERLAY_PIVOT[1] + layer_offset(options.sticker_offset_y);
-                let degrees = options.sticker_rotation_deg.unwrap_or(0.0);
-                if degrees == 0.0 {
-                    let left = (center_x - target_w as f32 / 2.0).round() as i32;
-                    let top = (center_y - target_h as f32 / 2.0).round() as i32;
-                    composite_layer_clipped(&mut canvas, &resized_sticker, left, top, false);
-                } else {
-                    composite_transformed_layer(
-                        &mut canvas,
-                        &resized_sticker,
-                        LayerTransform {
-                            source_pivot: [target_w as f32 / 2.0, target_h as f32 / 2.0],
-                            destination_pivot: [center_x, center_y],
-                            source_pixels_per_canvas_pixel: [1.0, 1.0],
-                            clockwise_deg: degrees,
-                        },
-                        false,
-                    );
-                }
-            }
+        )? {
+            composite_sticker(
+                &mut canvas,
+                &image,
+                StickerPlacement {
+                    scale: options.sticker_scale,
+                    offset: [options.sticker_offset_x, options.sticker_offset_y],
+                    opacity: options.sticker_opacity,
+                    rotation_deg: options.sticker_rotation_deg,
+                    tint_hex: options.sticker_tint_hex.as_deref(),
+                },
+            );
         }
     }
 
@@ -634,6 +809,88 @@ pub fn generate_designed_icon_to_dir(
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn overlapping_transformed_stickers_follow_stack_order_and_layer_alpha() {
+        let red = Rgba([255, 0, 0, 255]);
+        let blue = Rgba([0, 0, 255, 255]);
+        let raised = |color, name: &str, offset_x, offset_y, scale, rotation, opacity| {
+            let image = RgbaImage::from_pixel(64, 32, color);
+            StickerLayer {
+                name: name.into(),
+                data_url: encode_png_data_url(&image).unwrap(),
+                scale,
+                offset_x,
+                offset_y,
+                opacity,
+                rotation_deg: Some(rotation),
+                ..Default::default()
+            }
+        };
+        let mut options = DesignOptions {
+            show_base: false,
+            sticker_layers: Some(vec![
+                raised(red, "Bottom", -14.0, 0.0, 0.45, 90.0, 1.0),
+                raised(blue, "Top", 15.0, -4.0, 0.50, -90.0, 0.5),
+            ]),
+            // An explicit stack must never render the old singleton too.
+            sticker_data_url: Some(
+                encode_png_data_url(&RgbaImage::from_pixel(64, 64, Rgba([0, 255, 0, 255])))
+                    .unwrap(),
+            ),
+            sticker_scale: f32::NAN,
+            ..Default::default()
+        };
+        let composited = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(composited.get_pixel(100, 150).0, red.0);
+        assert_eq!(composited.get_pixel(130, 150).0, [127, 0, 128, 255]);
+        assert_eq!(composited.get_pixel(164, 150).0, [0, 0, 255, 128]);
+
+        options.sticker_layers.as_mut().unwrap().swap(0, 1);
+        let reordered = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(reordered.get_pixel(130, 150).0, red.0);
+
+        options.sticker_layers.as_mut().unwrap().clear();
+        let empty = render_designed_icon_canvas(&options).unwrap();
+        assert!(empty.pixels().all(|pixel| pixel[3] == 0));
+    }
+
+    #[test]
+    fn sticker_stack_bounds_count_bytes_transform_and_png_dimensions() {
+        let mut layer = StickerLayer {
+            data_url: encode_png_data_url(&RgbaImage::from_pixel(16, 16, Rgba([255, 0, 0, 255])))
+                .unwrap(),
+            ..Default::default()
+        };
+        assert!(validate_sticker_stack(&vec![layer.clone(); MAX_STICKER_LAYERS]).is_ok());
+        assert!(
+            validate_sticker_stack(&vec![layer.clone(); MAX_STICKER_LAYERS + 1])
+                .unwrap_err()
+                .contains("up to")
+        );
+        layer.rotation_deg = Some(f32::NAN);
+        assert!(
+            validate_sticker_layer(&layer)
+                .unwrap_err()
+                .contains("angle")
+        );
+        layer.rotation_deg = None;
+        layer.data_url = format!("{STICKER_PNG_PREFIX}{}", "A".repeat(1_200_000));
+        assert!(
+            validate_sticker_stack(&vec![layer.clone(); MAX_STICKER_LAYERS])
+                .unwrap_err()
+                .contains("too large together")
+        );
+        layer.data_url = "https://example.invalid/not-a-sticker.png".into();
+        assert!(validate_sticker_layer(&layer).is_err());
+        layer.data_url =
+            encode_png_data_url(&RgbaImage::new(MAX_STICKER_DIMENSION + 1, 1)).unwrap();
+        assert!(
+            decode_sticker_png(&layer)
+                .unwrap_err()
+                .contains("readable PNG")
+        );
+    }
 
     #[test]
     fn rotated_cover_keeps_fit_zoom_and_offsets_and_clips_to_flap() {

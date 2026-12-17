@@ -1,6 +1,6 @@
 //! Pure pointer/keyboard geometry for the editor. The compositor remains the
 //! single renderer; guides and selected handles never enter an ICO.
-use crate::{DesignOptions, Layer};
+use crate::{DesignOptions, Layer, StickerLayer};
 use folderpainter_lib::commands::icon_designer::{COVER_PIVOT, OVERLAY_PIVOT};
 
 pub const ICON_SIZE: f32 = 256.;
@@ -22,6 +22,20 @@ pub struct Placement {
 }
 
 impl Placement {
+    pub fn for_sticker(sticker: &StickerLayer) -> Self {
+        Self {
+            x: Some(sticker.offset_x),
+            y: Some(sticker.offset_y),
+            scale: Some(sticker.scale),
+            degrees: sticker.rotation_deg,
+        }
+    }
+    pub fn write_sticker(self, sticker: &mut StickerLayer) {
+        sticker.offset_x = self.x.unwrap_or_default();
+        sticker.offset_y = self.y.unwrap_or_default();
+        sticker.scale = self.scale.unwrap_or(StickerLayer::default().scale);
+        sticker.rotation_deg = self.degrees;
+    }
     pub fn read(layer: Layer, design: &DesignOptions) -> Option<Self> {
         let (x, y, scale, degrees) = match layer {
             Layer::Photo => (
@@ -183,22 +197,6 @@ impl Gesture {
     }
 }
 
-// The guide also stays usable when an exact X/Y value moves the image far
-// from its neutral origin. This is intentionally a placement control, not
-// a bounding box for the artwork's visible pixels.
-pub fn guide_point(layer: Layer, placement: Placement, handle: Handle, side: f32) -> [f32; 2] {
-    let [x, y] = placement.center(layer);
-    let scale = side / ICON_SIZE;
-    let margin = 14.;
-    let cx = (x * scale).clamp(margin + 3., side - margin - 10.);
-    let cy = (y * scale).clamp(margin + 32., side - margin - 12.);
-    match handle {
-        Handle::Move => [cx, cy],
-        Handle::Rotate => [cx, cy - 34.],
-        Handle::Scale => [(cx + 33.).min(side - margin), (cy + 27.).min(side - margin)],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,12 +276,5 @@ mod tests {
                 ..saved
             }
         );
-        for handle in [Handle::Move, Handle::Scale, Handle::Rotate] {
-            assert!(
-                guide_point(Layer::Label, saved, handle, 116.)
-                    .iter()
-                    .all(|p| *p > 0. && *p < 116.)
-            );
-        }
     }
 }

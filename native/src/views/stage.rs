@@ -90,6 +90,7 @@ impl Studio {
             (Page::Create, Glyph::Create),
             (Page::Library, Glyph::Library),
             (Page::Packs, Glyph::Packs),
+            (Page::Gallery, Glyph::Folder),
         ];
         self.segmented()
             .flex_none()
@@ -127,6 +128,16 @@ impl Studio {
     }
 
     fn primary_action(&self, cx: &Context<Self>) -> Stateful<Div> {
+        if self.page == Page::Packs && !self.pack_hub.overview() {
+            return self.button(
+                cx,
+                "cancel-pack-toolbar",
+                "Back to Packs",
+                Cmd::BackPacks,
+                Style::Normal,
+                true,
+            );
+        }
         if self.selection_page.is_some() {
             return self.button(
                 cx,
@@ -286,7 +297,9 @@ impl Studio {
     }
 
     fn hero_image(&self, side: f32, cx: &Context<Self>, controls: bool) -> Div {
-        let image = if self.showing_before {
+        let image = if self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_)) {
+            None
+        } else if self.showing_before {
             Some(self.before_image().clone())
         } else {
             self.preview.clone()
@@ -298,21 +311,27 @@ impl Studio {
             .flex()
             .items_center()
             .justify_center()
+            .when(controls && self.page == Page::Create, |e| {
+                e.bg(rgb(if self.theme.dark { 0x0d1116 } else { 0xf6f8fc }))
+                    .rounded(px(13.))
+            })
             .when_some(image.clone(), |el, p| el.child(img(p).size_full()))
-            .when_some(
-                if controls {
-                    self.arrange_layer(cx)
-                } else {
-                    None
-                },
-                |el, (layer, p)| el.child(self.placement_overlay(cx, layer, p)),
+            .when(
+                controls
+                    && self.guidable_canvas()
+                    && (self.active_guide(cx).is_some() || !self.stickers().is_empty()),
+                |el| el.child(self.placement_overlay(cx, side)),
             )
             .when(image.is_none(), |el| {
-                el.child(self.hint(if self.preview_job.is_some() {
-                    "Updating…"
-                } else {
-                    "Preview unavailable"
-                }))
+                el.child(self.hint(
+                    if self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_)) {
+                        "Choose a folder icon"
+                    } else if self.preview_job.is_some() {
+                        "Updating…"
+                    } else {
+                        "Preview unavailable"
+                    },
+                ))
             })
     }
 
@@ -510,6 +529,7 @@ impl Studio {
     }
 
     pub(super) fn stage(&self, cx: &Context<Self>, side: f32, narrow: bool) -> Div {
+        let choose_art = self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_));
         let before = if self.target.as_ref().is_some_and(Target::multiple) {
             "Current icon · first folder"
         } else if self.target.is_some() {
@@ -528,11 +548,12 @@ impl Studio {
             .size_full()
             .items_center()
             .justify_center()
-            .child(self.comparison(cx))
+            .when(!choose_art, |scene| scene.child(self.comparison(cx)))
             .child(self.hero_image(side, cx, true))
-            .when(self.arrange_layer(cx).is_some(), |el| {
-                el.child(self.placement_help(cx))
-            })
+            .when(
+                self.arrange_layer(cx).is_some() || self.can_undo_remove(cx),
+                |el| el.child(self.placement_help(cx)),
+            )
             .child(
                 heading(title)
                     .text_size(px(if narrow { 23. } else { 33. }))
@@ -542,7 +563,9 @@ impl Studio {
                     .truncate(),
             )
             .child(
-                self.hint(if self.showing_before {
+                self.hint(if choose_art {
+                    "Preview of the selected artwork"
+                } else if self.showing_before {
                     before
                 } else {
                     self.choice.label()
@@ -552,7 +575,7 @@ impl Studio {
                 .text_center()
                 .truncate(),
             );
-        if self.target.is_none() {
+        if self.target.is_none() && !choose_art {
             scene = scene.child(div().mt(px(18.)).child(self.sample_tools(cx)));
         }
         let mut area = column()
@@ -575,7 +598,46 @@ impl Studio {
         area
     }
 
+    fn compact_gallery_stage(&self, cx: &Context<Self>) -> Div {
+        let selected = if let Choice::Artwork(item) = &self.choice {
+            Some(item)
+        } else {
+            None
+        };
+        row()
+            .flex_none()
+            .justify_between()
+            .py(px(4.))
+            .px(px(17.))
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(selected.and(self.preview.as_ref()), |el, image| {
+                        el.child(img(image.clone()).size(px(51.)))
+                    })
+                    .child(
+                        column()
+                            .gap(px(1.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(self.target_name()).truncate())
+                            .child(
+                                self.hint(if let Some(item) = selected {
+                                    item.name.as_str()
+                                } else {
+                                    "Choose artwork to preview"
+                                })
+                                .truncate(),
+                            ),
+                    ),
+            )
+            .child(self.primary_action(cx))
+    }
     pub(super) fn compact_stage(&self, cx: &Context<Self>) -> Div {
+        if self.page == Page::Gallery {
+            return self.compact_gallery_stage(cx);
+        }
         let t = self.theme;
         let mut banner = column()
             .flex_none()
@@ -597,7 +659,11 @@ impl Studio {
                     )
                     .child(self.primary_action(cx)),
             );
-        if self.arrange_layer(cx).is_some() {
+        if self.page == Page::Create
+            && (self.arrange_layer(cx).is_some()
+                || !self.stickers().is_empty()
+                || self.can_undo_remove(cx))
+        {
             banner = banner.child(
                 row().justify_end().child(
                     self.button(

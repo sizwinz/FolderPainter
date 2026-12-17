@@ -1,10 +1,13 @@
 //! Editor and review state. No path is a target until it passes the native validator.
 use folderpainter_lib::native_bridge::{
-    BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor,
-    UndoActionOutcome, catalog,
+    BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor, StickerLayer,
+    UndoActionOutcome, catalog, gallery,
 };
 use gpui::{Hsla, hsla, rgb};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Page {
@@ -12,6 +15,7 @@ pub enum Page {
     Create,
     Library,
     Packs,
+    Gallery,
     History,
     Settings,
 }
@@ -23,6 +27,7 @@ impl Page {
             Self::Create => "Create",
             Self::Library => "My Icons",
             Self::Packs => "Icons & Packs",
+            Self::Gallery => "Gallery",
             Self::History => "History",
             Self::Settings => "Settings",
         }
@@ -131,6 +136,39 @@ impl Channel {
         }
     }
 
+    pub fn is_sticker(self) -> bool {
+        matches!(
+            self,
+            Self::StickerSize
+                | Self::StickerX
+                | Self::StickerY
+                | Self::StickerRotation
+                | Self::Opacity
+        )
+    }
+    pub fn read_sticker(self, sticker: &StickerLayer) -> Option<f32> {
+        Some(match self {
+            Self::StickerSize => sticker.scale * 100.,
+            Self::StickerX => sticker.offset_x,
+            Self::StickerY => sticker.offset_y,
+            Self::StickerRotation => sticker.rotation_deg.unwrap_or_default(),
+            Self::Opacity => sticker.opacity * 100.,
+            _ => return None,
+        })
+    }
+    pub fn write_sticker(self, sticker: &mut StickerLayer, value: f32) {
+        let (min, max) = self.limits();
+        let value = value.clamp(min as f32, max as f32);
+        match self {
+            Self::StickerSize => sticker.scale = value / 100.,
+            Self::StickerX => sticker.offset_x = value,
+            Self::StickerY => sticker.offset_y = value,
+            Self::StickerRotation => sticker.rotation_deg = Some(value),
+            Self::Opacity => sticker.opacity = value / 100.,
+            _ => {}
+        }
+    }
+
     pub fn is_placement(self) -> bool {
         !matches!(self, Self::Hue | Self::Saturation | Self::Lightness)
     }
@@ -208,6 +246,7 @@ pub struct Symbol {
 #[derive(Clone, Debug)]
 pub enum Choice {
     Symbol(Box<Symbol>),
+    Artwork(Arc<gallery::GalleryItem>),
     Color(PresetColor),
     Design(Box<DesignOptions>, String),
     Saved {
@@ -233,6 +272,7 @@ impl Choice {
         match self {
             Self::Color(p) => &p.name,
             Self::Symbol(s) => &s.icon.name,
+            Self::Artwork(item) => &item.name,
             Self::Design(..) => "Custom design",
             Self::Saved { name, .. } => name,
         }
@@ -245,6 +285,12 @@ impl Choice {
             }
             Self::Color(p) => NativeBridge::preview_canvas(p),
             Self::Design(options, _) => NativeBridge::preview_design_canvas(options),
+            Self::Artwork(item) => {
+                let png = NativeBridge::decode_preview(&item.preview_data_url)?;
+                image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                    .map(image::DynamicImage::into_rgba8)
+                    .map_err(|err| format!("Could not load the folder artwork: {err}"))
+            }
             Self::Saved { preview, .. } => {
                 let png = NativeBridge::decode_preview(
                     preview
@@ -554,6 +600,9 @@ impl Change {
                         t.recursive,
                         portable,
                     ),
+                    Choice::Artwork(item) => {
+                        b.apply_gallery_item(t.first(), &item, t.recursive, portable)
+                    }
                     Choice::Design(d, badge) => {
                         b.apply_design_with_badge(t.first(), &d, &badge, t.recursive, portable)
                     }

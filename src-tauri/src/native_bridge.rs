@@ -2,6 +2,9 @@
 //! registration, remote catalog fetches, or untracked folder modifications.
 //! Clone a single bridge for all workers; never block the GPUI event thread.
 
+pub mod gallery;
+pub mod local_packs;
+
 #[cfg(feature = "bundled-catalog")]
 pub mod catalog;
 
@@ -26,7 +29,7 @@ pub use crate::commands::{
     builtin_packs::BuiltinPackSummary,
     color_icons::PresetColor,
     folder_icon::FolderDesignInfo,
-    icon_designer::DesignOptions,
+    icon_designer::{DesignOptions, MAX_STICKER_LAYERS, StickerLayer},
     icon_import::{BulkImportOptions, BulkImportReport},
     icon_library::OfflineDownloadedCollection,
     packs::PackInstallReport,
@@ -595,22 +598,40 @@ impl NativeBridge {
     /// Saved designs only load inline raster data, never referenced paths or
     /// URLs. Manual file choices must come from the native file picker.
     pub fn load_design(raw: &str) -> Result<DesignOptions, String> {
+        // v2 allows a bounded collection of embedded assets. Leave some
+        // room for cover and badge images as well as old v1 documents.
+        if raw.len() > 20 * 1024 * 1024 {
+            return Err("This design is too large to open safely. Its icon is unchanged.".into());
+        }
         let source: Value =
             serde_json::from_str(raw).map_err(|e| format!("Unreadable design: {e}"))?;
-        if !source.is_object() || source.get("version").is_some_and(|v| v != 1) {
+        let stacked = source["version"] == 2 && source["nativeDesignerVersion"] == 2;
+        let legacy = source.get("version").is_none_or(|value| value == 1);
+        let stack = source
+            .get("stickerLayers")
+            .or_else(|| source.get("sticker_layers"));
+        let supported = source.is_object()
+            && if stacked {
+                stack.is_some_and(Value::is_array)
+            } else {
+                legacy && stack.is_none_or(Value::is_null)
+            };
+        if !supported {
             return Err(
                 "Unsupported design version. The original icon has not been changed.".into(),
             );
         }
-        let native = source["nativeDesignerVersion"] == 1;
-        let has_vector = source["selectedVectorId"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty());
-        let has_emoji = source
-            .get("selectedEmoji")
-            .or_else(|| source.get("selected_emoji"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
+        let native = stacked || source["nativeDesignerVersion"] == 1;
+        let has_vector = !stacked
+            && source["selectedVectorId"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        let has_emoji = !stacked
+            && source
+                .get("selectedEmoji")
+                .or_else(|| source.get("selected_emoji"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
         let has_legacy_badge = source["badgeText"].as_str().is_some_and(|s| !s.is_empty())
             && source["nativeBadgeVersion"] != 1;
         if has_vector || has_legacy_badge || (has_emoji && !native) {
@@ -619,6 +640,9 @@ impl NativeBridge {
         let mut normalized =
             serde_json::to_value(DesignOptions::default()).map_err(|e| e.to_string())?;
         for &(field, key) in DESIGN_FIELDS {
+            if stacked && is_single_sticker_field(field) {
+                continue;
+            }
             if let Some(value) = source.get(key).or_else(|| source.get(field)) {
                 normalized[field] = value.clone();
             }
@@ -633,7 +657,7 @@ impl NativeBridge {
             normalized["selected_emoji"] = Value::Null;
         }
         // Built-in packs predate the v1 desktop document layout.
-        if source["base"].is_object() {
+        if !stacked && source["base"].is_object() {
             for (key, field) in [
                 ("hue", "hue"),
                 ("sat", "saturation"),
@@ -670,6 +694,9 @@ impl NativeBridge {
             ),
             ("customStickerPath", "sticker_path", "sticker_data_url"),
         ] {
+            if stacked && path == "customStickerPath" {
+                continue;
+            }
             if source
                 .get(path)
                 .or_else(|| source.get(alias))
@@ -704,13 +731,75 @@ impl NativeBridge {
         prepare_design(options)
     }
 
+    /// Validate an imported or UI-rasterized sticker without flattening it.
+    pub fn prepare_sticker_layer(layer: &StickerLayer) -> Result<StickerLayer, String> {
+        icon_designer::validate_sticker_layer(layer)?;
+        icon_designer::decode_sticker_png(layer)?;
+        Ok(layer.clone())
+    }
+
+    /// Load a manually chosen image once. Only its name and embedded PNG
+    /// are persisted; the filename is not followed when a design reopens.
+    pub fn sticker_layer_from_file(path: &Path) -> Result<StickerLayer, String> {
+        let data_url = prepare_design_image(Some(path_text(path)?), None, false)?
+            .ok_or_else(|| "Choose an image file for this sticker.".to_string())?;
+        let layer = StickerLayer {
+            name: sticker_name(path.file_stem().and_then(|s| s.to_str())),
+            data_url,
+            ..Default::default()
+        };
+        icon_designer::validate_sticker_layer(&layer)?;
+        Ok(layer)
+    }
+
+    /// Convert a loaded single-sticker document into editable entries. Copy
+    /// its effective transform exactly and don't read unrelated assets.
+    /// Set sticker_layers to Some(result) only when editing the stack.
+    pub fn editable_sticker_layers(options: &DesignOptions) -> Result<Vec<StickerLayer>, String> {
+        if let Some(layers) = &options.sticker_layers {
+            icon_designer::validate_sticker_stack(layers)?;
+            return Ok(layers.clone());
+        }
+        let Some(data_url) = prepare_design_image(
+            options.sticker_path.as_deref(),
+            options.sticker_data_url.as_deref(),
+            false,
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        let name = options.selected_emoji.as_deref().or_else(|| {
+            options
+                .sticker_path
+                .as_deref()
+                .and_then(|path| Path::new(path).file_stem().and_then(|stem| stem.to_str()))
+        });
+        let layer = StickerLayer {
+            name: sticker_name(name),
+            data_url,
+            selected_emoji: options.selected_emoji.clone(),
+            scale: options.sticker_scale.clamp(0.15, 1.0),
+            offset_x: options.sticker_offset_x.clamp(-32_768.0, 32_768.0),
+            offset_y: options.sticker_offset_y.clamp(-32_768.0, 32_768.0),
+            opacity: options.sticker_opacity.clamp(0.0, 1.0),
+            rotation_deg: options.sticker_rotation_deg,
+            tint_hex: options
+                .sticker_tint_hex
+                .as_ref()
+                .filter(|tint| icon_designer::parse_hex_color(tint).is_some())
+                .cloned(),
+        };
+        Ok(vec![Self::prepare_sticker_layer(&layer)?])
+    }
+
     /// The same composed pixels used for Apply and Save, with no encoding.
     pub fn preview_design_canvas(options: &DesignOptions) -> Result<image::RgbaImage, String> {
-        icon_designer::render_designed_icon_canvas(&prepare_design(options)?)
+        icon_designer::render_designed_icon_canvas(&prepare_design_for_render(options)?)
     }
 
     pub fn preview_design(options: &DesignOptions) -> Result<Vec<u8>, String> {
-        let (_, preview) = icon_designer::render_designed_icon_bytes(&prepare_design(options)?)?;
+        let (_, preview) =
+            icon_designer::render_designed_icon_bytes(&prepare_design_for_render(options)?)?;
         Self::decode_preview(&preview)
     }
 
@@ -724,7 +813,7 @@ impl NativeBridge {
         badge_text: &str,
     ) -> Result<LibraryIconView, String> {
         let _guard = self.lock()?;
-        let options = prepare_design(options)?;
+        let options = prepare_design_for_render(options)?;
         let (ico_bytes, preview) = icon_designer::render_designed_icon_bytes(&options)?;
         let document = preserve_design_document_assets(
             &self.store().paths,
@@ -766,7 +855,7 @@ impl NativeBridge {
         // Don't erase unsupported legacy layer styles by replacing a design
         // that could not be safely loaded in this editor.
         Self::load_design(original)?;
-        let options = prepare_design(options)?;
+        let options = prepare_design_for_render(options)?;
         let doc = design_document(&options, badge_text)?;
         let (ico, preview) = icon_designer::render_designed_icon_bytes(&options)?;
         let updated =
@@ -794,7 +883,7 @@ impl NativeBridge {
         portable: bool,
     ) -> Result<BatchOperationResult, String> {
         self.mutate(folder, recursive, portable, || {
-            let options = prepare_design(options)?;
+            let options = prepare_design_for_render(options)?;
             let (ico, _) = icon_designer::render_designed_icon_bytes(&options)?;
             let icon = persist_ico(&self.store().paths.designed_icons_dir(), &ico)?;
             let document = design_document(&options, badge_text)?;
@@ -1048,6 +1137,7 @@ const DESIGN_FIELDS: &[(&str, &str)] = &[
     ("cover_offset_x", "coverOffsetX"),
     ("cover_offset_y", "coverOffsetY"),
     ("cover_rotation_deg", "coverRotationDeg"),
+    ("sticker_layers", "stickerLayers"),
     ("sticker_data_url", "customStickerDataUrl"),
     ("selected_emoji", "selectedEmoji"),
     ("sticker_scale", "stickerScale"),
@@ -1067,9 +1157,42 @@ const DESIGN_FIELDS: &[(&str, &str)] = &[
     ("show_text", "showText"),
 ];
 
+fn is_single_sticker_field(field: &str) -> bool {
+    matches!(
+        field,
+        "sticker_data_url"
+            | "selected_emoji"
+            | "sticker_scale"
+            | "sticker_offset_x"
+            | "sticker_offset_y"
+            | "sticker_opacity"
+            | "sticker_tint_hex"
+            | "sticker_rotation_deg"
+    )
+}
+
+fn sticker_name(name: Option<&str>) -> String {
+    let clean: String = name
+        .unwrap_or("Sticker")
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(32)
+        .collect();
+    if clean.trim().is_empty() {
+        "Sticker".into()
+    } else {
+        clean
+    }
+}
+
 fn design_document(options: &DesignOptions, badge_text: &str) -> Result<String, String> {
     let source = serde_json::to_value(options).map_err(|e| e.to_string())?;
-    let mut doc = json!({"version":1, "nativeDesignerVersion":1});
+    // Earlier native builds refuse v2 documents instead of silently opening
+    // or replacing a multilayer sticker design as a singleton.
+    let stacked = options.sticker_layers.is_some();
+    let version = if stacked { 2 } else { 1 };
+    let mut doc = json!({"version":version, "nativeDesignerVersion":version});
     if !badge_text.is_empty() {
         if options.show_text && options.text_overlay_data_url.is_none() {
             return Err("Finish rendering the label before saving this design.".into());
@@ -1078,20 +1201,48 @@ fn design_document(options: &DesignOptions, badge_text: &str) -> Result<String, 
         doc["nativeBadgeVersion"] = json!(1);
     }
     for &(field, key) in DESIGN_FIELDS {
+        if (stacked && is_single_sticker_field(field)) || (!stacked && field == "sticker_layers") {
+            continue;
+        }
         doc[key] = source[field].clone();
     }
     Ok(doc.to_string())
 }
 
 fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
+    prepare_design_impl(options, true)
+}
+
+fn prepare_design_for_render(options: &DesignOptions) -> Result<DesignOptions, String> {
+    // Visible stack images are decoded and checked by the renderer itself.
+    // Don't decode every sticker twice for each preview frame.
+    prepare_design_impl(options, false)
+}
+
+fn prepare_design_impl(
+    options: &DesignOptions,
+    validate_stack_images: bool,
+) -> Result<DesignOptions, String> {
     validate_hsl(options.hue, options.saturation, options.lightness)?;
     icon_designer::validate_layer_transforms(options)?;
     let mut prepared = options.clone();
-    for (path, data, cover) in [
+    if let Some(layers) = &prepared.sticker_layers {
+        if validate_stack_images || !prepared.show_sticker {
+            for layer in layers {
+                icon_designer::decode_sticker_png(layer)?;
+            }
+        }
+        // Stack is authoritative even when empty; drop old path references
+        // rather than re-read, serialize or accidentally render them.
+        prepared.sticker_path = None;
+        prepared.sticker_data_url = None;
+        prepared.selected_emoji = None;
+    }
+    for (path, data, restrict_aspect) in [
         (
             prepared.custom_cover_path.take(),
             &mut prepared.custom_cover_data_url,
-            true,
+            options.cover_fit_mode.as_deref() != Some("contain"),
         ),
         (
             prepared.sticker_path.take(),
@@ -1100,45 +1251,7 @@ fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
         ),
         (None, &mut prepared.text_overlay_data_url, false),
     ] {
-        let rgba = if let Some(selected) = path {
-            let file = Path::new(&selected);
-            if !file.is_absolute() || attributes::is_reparse_point_or_symlink(file) {
-                return Err("Choose a local image file, not a shortcut or link.".into());
-            }
-            icon_convert::decode_image_path_sniffed(file, icon_convert::MAX_IMPORT_FILE_BYTES)?
-        } else if let Some(url) = data {
-            let (mime, encoded) = url.split_once(";base64,").ok_or_else(|| {
-                "Only embedded images are supported. Choose a local image.".to_string()
-            })?;
-            if !matches!(
-                mime,
-                "data:image/png"
-                    | "data:image/jpeg"
-                    | "data:image/webp"
-                    | "data:image/bmp"
-                    | "data:image/x-icon"
-            ) || encoded.len() > (icon_convert::MAX_IMPORT_FILE_BYTES as usize).div_ceil(3) * 4
-            {
-                return Err("Choose a PNG, JPEG, WebP, BMP or ICO file under 10 MiB.".into());
-            }
-            let bytes = color_icons::base64_decode(encoded)
-                .ok_or_else(|| "Could not decode the embedded image.".to_string())?;
-            icon_convert::decode_image_bytes_sniffed(&bytes)?
-        } else {
-            continue;
-        };
-        // The renderer scales a 'cover' to fill the flap before cropping.
-        // Bound intermediate image dimensions even for extreme panoramas.
-        if cover && options.cover_fit_mode.as_deref() != Some("contain") {
-            let (w, h) = rgba.dimensions();
-            if w.max(h) > 16 * w.min(h) {
-                return Err(
-                    "This cover is too wide or tall. Choose Contain or crop the image first."
-                        .into(),
-                );
-            }
-        }
-        *data = Some(icon_convert::encode_rgba_preview_data_url(&rgba)?);
+        *data = prepare_design_image(path.as_deref(), data.as_deref(), restrict_aspect)?;
     }
     if let Some(emoji) = prepared.selected_emoji.as_deref() {
         if emoji.len() > 128 || emoji.trim().is_empty() || emoji.chars().any(char::is_control) {
@@ -1149,6 +1262,49 @@ fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
         }
     }
     Ok(prepared)
+}
+
+fn prepare_design_image(
+    path: Option<&str>,
+    data_url: Option<&str>,
+    restrict_aspect: bool,
+) -> Result<Option<String>, String> {
+    let rgba = if let Some(selected) = path {
+        let file = Path::new(selected);
+        if !file.is_absolute() || attributes::is_reparse_point_or_symlink(file) {
+            return Err("Choose a local image file, not a shortcut or link.".into());
+        }
+        icon_convert::decode_image_path_sniffed(file, icon_convert::MAX_IMPORT_FILE_BYTES)?
+    } else if let Some(url) = data_url {
+        let (mime, encoded) = url.split_once(";base64,").ok_or_else(|| {
+            "Only embedded images are supported. Choose a local image.".to_string()
+        })?;
+        if !matches!(
+            mime,
+            "data:image/png"
+                | "data:image/jpeg"
+                | "data:image/webp"
+                | "data:image/bmp"
+                | "data:image/x-icon"
+        ) || encoded.len() > (icon_convert::MAX_IMPORT_FILE_BYTES as usize).div_ceil(3) * 4
+        {
+            return Err("Choose a PNG, JPEG, WebP, BMP or ICO file under 10 MiB.".into());
+        }
+        let bytes = color_icons::base64_decode(encoded)
+            .ok_or_else(|| "Could not decode the embedded image.".to_string())?;
+        icon_convert::decode_image_bytes_sniffed(&bytes)?
+    } else {
+        return Ok(None);
+    };
+    if restrict_aspect {
+        let (w, h) = rgba.dimensions();
+        if w.max(h) > 16 * w.min(h) {
+            return Err(
+                "This cover is too wide or tall. Choose Contain or crop the image first.".into(),
+            );
+        }
+    }
+    icon_convert::encode_rgba_preview_data_url(&rgba).map(Some)
 }
 
 #[cfg(test)]
@@ -1683,6 +1839,200 @@ mod tests {
 
     fn png_pixels(data: &[u8]) -> image::RgbaImage {
         image::load_from_memory(data).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn legacy_sticker_promotes_once_without_changing_pixels_and_can_be_deleted() {
+        let image = image::RgbaImage::from_pixel(93, 59, image::Rgba([170, 44, 200, 255]));
+        let url = color_icons::encode_png_data_url(&image).unwrap();
+        let old = json!({
+            "version": 1, "nativeDesignerVersion": 1, "hue": 170.0,
+            "customStickerDataUrl": url,
+            "selectedEmoji": "🧪",
+            "stickerScale": 0.62,
+            "stickerOffsetX": 13.5,
+            "stickerOffsetY": -11.25,
+            "stickerOpacity": 0.59,
+            "stickerRotationDeg": -27.0,
+            "stickerTintHex": "#ffffff",
+            "showBase": false
+        });
+        let mut loaded = NativeBridge::load_design(&old.to_string()).unwrap();
+        assert!(loaded.sticker_layers.is_none());
+        let before = NativeBridge::preview_design_canvas(&loaded).unwrap();
+        let sticker_layers = NativeBridge::editable_sticker_layers(&loaded).unwrap();
+        assert_eq!(sticker_layers.len(), 1);
+        assert_eq!(sticker_layers[0].selected_emoji.as_deref(), Some("🧪"));
+        assert_eq!(sticker_layers[0].opacity, 0.59);
+        assert_eq!(sticker_layers[0].rotation_deg, Some(-27.0));
+        loaded.sticker_layers = Some(sticker_layers.clone());
+        // A leftover untrusted path must neither be read nor override the
+        // stack. The opaque icon and the legacy input document are unchanged.
+        loaded.sticker_path = Some("unused-legacy-path.png".into());
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&loaded).unwrap(),
+            before
+        );
+        let saved = design_document(&loaded, "").unwrap();
+        let doc: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(doc["version"], 2);
+        assert!(
+            !doc.as_object()
+                .unwrap()
+                .contains_key("customStickerDataUrl")
+        );
+        let reopened = NativeBridge::load_design(&saved).unwrap();
+        assert_eq!(reopened.sticker_layers, Some(sticker_layers));
+
+        loaded.sticker_layers = Some(vec![]);
+        let erased = design_document(&loaded, "").unwrap();
+        let reopened = NativeBridge::load_design(&erased).unwrap();
+        assert_eq!(reopened.sticker_layers, Some(vec![]));
+        let empty = NativeBridge::preview_design_canvas(&reopened).unwrap();
+        assert!(empty.pixels().all(|p| p[3] == 0));
+
+        let mut old_no_opacity = old;
+        old_no_opacity
+            .as_object_mut()
+            .unwrap()
+            .remove("stickerOpacity");
+        let migrated = NativeBridge::load_design(&old_no_opacity.to_string()).unwrap();
+        assert_eq!(
+            NativeBridge::editable_sticker_layers(&migrated).unwrap()[0].opacity,
+            1.0
+        );
+    }
+
+    #[test]
+    fn stack_requires_native_v2_and_never_accepts_paths_or_unreadable_hidden_layers() {
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]));
+        let data_url = color_icons::encode_png_data_url(&image).unwrap();
+        let mut doc = json!({
+            "version": 1, "nativeDesignerVersion": 1, "hue": 44.0,
+            "stickerLayers": [{"name":"Sticker","dataUrl":data_url}]
+        });
+        assert!(
+            NativeBridge::load_design(&doc.to_string())
+                .unwrap_err()
+                .contains("Unsupported")
+        );
+        doc["version"] = 2.into();
+        doc["nativeDesignerVersion"] = 2.into();
+        assert!(NativeBridge::load_design(&doc.to_string()).is_ok());
+        doc["stickerLayers"][0]["path"] = json!("should-not-read.png");
+        assert!(NativeBridge::load_design(&doc.to_string()).is_err());
+        let (_temp, bridge, target) = isolated();
+        let options = DesignOptions {
+            sticker_layers: Some(vec![StickerLayer {
+                data_url: "data:image/png;base64,AAAA".into(),
+                ..Default::default()
+            }]),
+            show_sticker: false,
+            ..Default::default()
+        };
+        assert!(
+            bridge
+                .save_design(&options)
+                .unwrap_err()
+                .contains("readable PNG")
+        );
+        assert!(
+            bridge
+                .apply_design(&target, &options, false, true)
+                .unwrap_err()
+                .contains("readable PNG")
+        );
+        assert!(!target.join("desktop.ini").exists());
+        assert!(!bridge.history().unwrap().can_undo);
+    }
+
+    #[test]
+    fn sticker_stack_roundtrips_preview_library_apply_update_and_undo() {
+        let (temp, bridge, folder) = isolated();
+        let path = temp.path().join("First art.png");
+        image::RgbaImage::from_pixel(70, 52, image::Rgba([220, 51, 49, 255]))
+            .save(&path)
+            .unwrap();
+        let mut first = NativeBridge::sticker_layer_from_file(&path).unwrap();
+        assert_eq!(first.name, "First art");
+        fs::remove_file(path).unwrap();
+        first.offset_x = -10.5;
+        first.offset_y = 2.5;
+        first.rotation_deg = Some(-37.0);
+        first.opacity = 0.81;
+        let second = NativeBridge::prepare_sticker_layer(&StickerLayer {
+            name: "Test emoji".into(),
+            data_url: color_icons::encode_png_data_url(&image::RgbaImage::from_pixel(
+                56,
+                76,
+                image::Rgba([63, 69, 224, 255]),
+            ))
+            .unwrap(),
+            selected_emoji: Some("🧪".into()),
+            scale: 0.29,
+            offset_x: 8.0,
+            offset_y: 0.5,
+            rotation_deg: Some(63.0),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut design = DesignOptions {
+            sticker_layers: Some(vec![first, second]),
+            ..Default::default()
+        };
+        let before = NativeBridge::preview_design_canvas(&design).unwrap();
+        let saved = bridge.save_design(&design).unwrap();
+        let ico_bytes = fs::read(&saved.file_path).unwrap();
+        assert_eq!(
+            icon_convert::decode_image_bytes_sniffed(&ico_bytes).unwrap(),
+            before
+        );
+        let applied = bridge.apply_design(&folder, &design, false, true).unwrap();
+        assert_eq!(applied.succeeded, 1);
+        assert_eq!(
+            fs::read(folder.join(undo::PORTABLE_ICON_FILENAME)).unwrap(),
+            ico_bytes
+        );
+        let paths = bridge.store().paths.clone();
+        drop(bridge);
+
+        let bridge = NativeBridge::open_with_paths(paths).unwrap();
+        let applied_state = bridge.current_design(&folder).unwrap();
+        let reloaded =
+            NativeBridge::load_design(applied_state.design_json.as_deref().unwrap()).unwrap();
+        assert_eq!(reloaded.sticker_layers, design.sticker_layers);
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&reloaded).unwrap(),
+            before
+        );
+
+        let stack = design.sticker_layers.as_mut().unwrap();
+        stack.swap(0, 1);
+        stack[1].offset_x = -18.0;
+        let after = NativeBridge::preview_design_canvas(&design).unwrap();
+        assert_ne!(after, before);
+        let updated = bridge.update_saved_design(&saved.id, &design, "").unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(fs::read(&saved.file_path).unwrap(), ico_bytes);
+        assert_eq!(
+            fs::read(folder.join(undo::PORTABLE_ICON_FILENAME)).unwrap(),
+            ico_bytes
+        );
+        let result = bridge
+            .apply_library(&folder, &updated.id, false, true)
+            .unwrap();
+        assert_eq!(
+            png_pixels(&bridge.current_icon_preview(&folder).unwrap().unwrap()),
+            after
+        );
+        assert_eq!(
+            bridge.undo(Some(&result.operation_id)).unwrap().status,
+            "completed"
+        );
+        assert_eq!(
+            png_pixels(&bridge.current_icon_preview(&folder).unwrap().unwrap()),
+            before
+        );
     }
 
     #[test]

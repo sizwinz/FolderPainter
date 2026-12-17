@@ -1,193 +1,159 @@
-//! Mouse/touchpad and keyboard controls for the large Create preview.
+//! Direct layer selection, moves and rotation on the GPUI workbench.
+use super::placement_hold::{
+    CORNER_HIT_SIDE, ROTATE_HIT_SIDE, SelectionFrame, TOOLBAR_HEIGHT, TOOLBAR_WIDTH,
+};
 use super::*;
-use crate::placement::{Handle, Placement, guide_point};
-use crate::placement_ctl::CanvasPress;
+use crate::layer_assets::Guide;
+use crate::placement::Handle;
+use crate::placement_ctl::{CanvasPress, to_canvas};
 use gpui::{CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, MouseUpEvent, Point};
 
-const HANDLES: [Handle; 3] = [Handle::Move, Handle::Scale, Handle::Rotate];
-
-fn screen_center(b: Bounds<Pixels>, layer: Layer, p: Placement, handle: Handle) -> Point<Pixels> {
-    let [x, y] = guide_point(layer, p, handle, f32::from(b.size.width));
-    point(b.left() + px(x), b.top() + px(y))
+fn frame(guide: Guide, clip: Bounds<Pixels>) -> SelectionFrame {
+    let (center, local) = guide.screen(clip);
+    SelectionFrame::from_rect(center, local, guide.degrees, clip)
 }
 
-fn handle_bounds(p: Point<Pixels>, side: f32) -> Bounds<Pixels> {
+fn centered(at: Point<Pixels>, side: f32) -> Bounds<Pixels> {
     Bounds::new(
-        point(p.x - px(side / 2.), p.y - px(side / 2.)),
+        point(at.x - px(side / 2.), at.y - px(side / 2.)),
         size(px(side), px(side)),
     )
 }
 
-fn broad_move_area(b: Bounds<Pixels>, layer: Layer, p: Placement) -> Bounds<Pixels> {
-    let at = screen_center(b, layer, p, Handle::Move);
-    let w = f32::from(b.size.width) * if layer == Layer::Photo { 0.72 } else { 0.52 };
-    let h = f32::from(b.size.height) * if layer == Layer::Label { 0.22 } else { 0.47 };
-    Bounds::new(
-        point(at.x - px(w / 2.), at.y - px(h / 2.)),
-        size(px(w), px(h)),
-    )
+fn distance(p: Point<Pixels>, q: Point<Pixels>) -> f32 {
+    f32::from(p.x - q.x).hypot(f32::from(p.y - q.y))
+}
+
+fn inside(p: Point<Pixels>, at: Point<Pixels>, side: f32) -> bool {
+    f32::from(p.x - at.x).abs() <= side * 0.5 && f32::from(p.y - at.y).abs() <= side * 0.5
+}
+
+struct SceneHit {
+    outer: Hitbox,
+    active: Option<(Layer, SelectionFrame, Hitbox, [Hitbox; 4])>,
 }
 
 impl Studio {
-    pub(super) fn placement_overlay(
-        &self,
-        cx: &Context<Self>,
-        layer: Layer,
-        placement: Placement,
-    ) -> Stateful<Div> {
+    pub(super) fn placement_overlay(&self, cx: &Context<Self>, side: f32) -> Stateful<Div> {
         let theme = self.theme;
         let weak = cx.weak_entity();
+        let active = self.active_guide(cx);
         let drag = self.canvas_drag.is_some();
-        let cross = move |bounds: Bounds<Pixels>, w: &mut Window, _: &mut gpui::App| {
-            let outer = w.insert_hitbox(bounds, HitboxBehavior::Normal);
-            let move_area = w.insert_hitbox(
-                broad_move_area(bounds, layer, placement),
-                HitboxBehavior::Normal,
-            );
-            let hits = HANDLES.map(|handle| {
-                w.insert_hitbox(
-                    handle_bounds(screen_center(bounds, layer, placement, handle), 27.),
-                    HitboxBehavior::Normal,
-                )
-            });
-            (outer, move_area, hits)
-        };
-        let overlay = canvas(
-            cross,
-            move |b, (outer, move_area, hits): (Hitbox, Hitbox, [Hitbox; 3]), w, cx| {
-                let [move_hit, scale_hit, rotate_hit] = hits;
-                w.set_cursor_style(
-                    if drag {
-                        CursorStyle::ClosedHand
-                    } else {
-                        CursorStyle::OpenHand
-                    },
-                    &move_area,
-                );
-                w.set_cursor_style(CursorStyle::OpenHand, &move_hit);
-                w.set_cursor_style(CursorStyle::ResizeUpLeftDownRight, &scale_hit);
-                w.set_cursor_style(CursorStyle::Crosshair, &rotate_hit);
-                let [center, scale, rotate] =
-                    HANDLES.map(|k| screen_center(b, layer, placement, k));
-                w.paint_quad(fill(
-                    Bounds::new(
-                        point(center.x - px(0.5), rotate.y),
-                        size(px(1.), center.y - rotate.y),
-                    ),
-                    rgb(theme.primary),
-                ));
-                for (i, at) in [center, scale, rotate].into_iter().enumerate() {
-                    let selected = drag || [&move_hit, &scale_hit, &rotate_hit][i].is_hovered(w);
-                    let radius = if i == 0 { 11. } else { 9. };
-                    w.paint_quad(
-                        fill(handle_bounds(at, radius * 2. + 3.), rgb(0x182b26))
-                            .corner_radii(px(if i == 1 { 5. } else { 12. })),
+        let stickers = self.sticker_guides();
+        let local_frame = active.map(|(_, guide)| {
+            frame(
+                guide,
+                Bounds::new(point(px(0.), px(0.)), size(px(side), px(side))),
+            )
+        });
+        let toolbar = local_frame
+            .as_ref()
+            .filter(|f| f.toolbar_fits && !drag)
+            .and_then(|f| active.map(|(layer, _)| (f.toolbar_anchor, layer)));
+        let surface = canvas(
+            move |bounds, w, _| {
+                let outer = w.insert_hitbox(bounds, HitboxBehavior::Normal);
+                let active = active.map(|(layer, guide)| {
+                    let frame = frame(guide, bounds);
+                    let rotate = w.insert_hitbox(
+                        centered(frame.rotate, ROTATE_HIT_SIDE),
+                        HitboxBehavior::Normal,
                     );
-                    w.paint_quad(
-                        fill(
-                            handle_bounds(at, radius * 2.),
-                            rgb(if selected { theme.primary } else { theme.panel }),
-                        )
-                        .corner_radii(px(if i == 1 { 4. } else { 11. }))
-                        .border_widths(px(1.5))
-                        .border_color(rgb(theme.accent)),
-                    );
-                    let ink = rgb(if selected {
-                        theme.primary_text
-                    } else {
-                        theme.ink
+                    let corners = frame.corners.map(|p| {
+                        w.insert_hitbox(centered(p, CORNER_HIT_SIDE), HitboxBehavior::Normal)
                     });
-                    // Distinct center + directional marks remain visible over
-                    // both dark photos and white labels without tinting pixels.
-                    match i {
-                        0 => {
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(at.x - px(4.), at.y - px(0.7)),
-                                    size(px(8.), px(1.4)),
-                                ),
-                                ink,
-                            ));
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(at.x - px(0.7), at.y - px(4.)),
-                                    size(px(1.4), px(8.)),
-                                ),
-                                ink,
-                            ));
-                        }
-                        1 => {
-                            w.paint_quad(fill(
-                                Bounds::new(point(at.x, at.y + px(2.5)), size(px(4.), px(1.3))),
-                                ink,
-                            ));
-                            w.paint_quad(fill(
-                                Bounds::new(point(at.x + px(2.5), at.y), size(px(1.3), px(4.))),
-                                ink,
-                            ));
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(at.x - px(4.), at.y - px(4.)),
-                                    size(px(4.), px(1.3)),
-                                ),
-                                ink,
-                            ));
-                            w.paint_quad(fill(
-                                Bounds::new(
-                                    point(at.x - px(4.), at.y - px(4.)),
-                                    size(px(1.3), px(4.)),
-                                ),
-                                ink,
-                            ));
-                        }
-                        _ => w.paint_quad(
-                            fill(handle_bounds(at, 7.), gpui::transparent_black())
-                                .corner_radii(px(4.))
-                                .border_widths(px(1.4))
-                                .border_color(ink),
-                        ),
+                    (layer, frame, rotate, corners)
+                });
+                SceneHit { outer, active }
+            },
+            move |b, hit, w, _| {
+                if let Some((_, guide, rotate, corners)) = &hit.active {
+                    w.set_cursor_style(
+                        if drag {
+                            CursorStyle::ClosedHand
+                        } else {
+                            CursorStyle::OpenHand
+                        },
+                        &hit.outer,
+                    );
+                    for (i, corner) in corners.iter().enumerate() {
+                        let cursor = if i % 2 == 0 {
+                            CursorStyle::ResizeUpLeftDownRight
+                        } else {
+                            CursorStyle::ResizeUpRightDownLeft
+                        };
+                        w.set_cursor_style(cursor, corner);
                     }
+                    w.set_cursor_style(CursorStyle::Crosshair, rotate);
+                    guide.paint(w, theme, drag);
+                } else {
+                    w.set_cursor_style(CursorStyle::PointingHand, &hit.outer);
                 }
-                let focus = weak.clone();
-                let down_target = outer.clone();
+                let down = weak.clone();
+                let hitbox = hit.outer;
+                let active = hit.active.map(|(layer, guide, _, _)| (layer, guide));
+                let stickers = stickers.clone();
                 w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
-                    if !phase.bubble()
-                        || e.button != MouseButton::Left
-                        || !down_target.is_hovered(w)
-                    {
+                    if !phase.bubble() || e.button != MouseButton::Left || !hitbox.is_hovered(w) {
                         return;
                     }
-                    let handle = if rotate_hit.is_hovered(w) {
-                        Handle::Rotate
-                    } else if scale_hit.is_hovered(w) {
-                        Handle::Scale
-                    } else if move_hit.is_hovered(w) || move_area.is_hovered(w) {
-                        Handle::Move
-                    } else {
-                        return;
-                    };
-                    if focus
+                    let point = e.position;
+                    let selected_grip = active.as_ref().and_then(|(layer, guide)| {
+                        if inside(point, guide.rotate, ROTATE_HIT_SIDE) {
+                            return Some((*layer, Handle::Rotate));
+                        }
+                        guide
+                            .corners
+                            .iter()
+                            .copied()
+                            .filter(|at| inside(point, *at, CORNER_HIT_SIDE))
+                            .min_by(|a, b| distance(point, *a).total_cmp(&distance(point, *b)))
+                            .map(|_| (*layer, Handle::Scale))
+                    });
+                    let selected_sticker = stickers
+                        .iter()
+                        .rev()
+                        .find(|(_, guide)| guide.hit(to_canvas(b, point)))
+                        .map(|(index, _)| *index);
+                    let pressed = down
                         .update(cx, |s, cx| {
+                            let (layer, handle) = if let Some(grip) = selected_grip {
+                                grip
+                            } else if let Some((layer, guide)) = &active
+                                && *layer != Layer::Sticker
+                                && guide.contains(point)
+                            {
+                                (*layer, Handle::Move)
+                            } else if let Some(index) = selected_sticker {
+                                if !s.select_sticker(index, cx) {
+                                    return false;
+                                }
+                                (Layer::Sticker, Handle::Move)
+                            } else if let Some((layer, guide)) = &active
+                                && guide.contains(point)
+                            {
+                                (*layer, Handle::Move)
+                            } else {
+                                return false;
+                            };
                             s.start_canvas_drag(
                                 CanvasPress {
                                     layer,
                                     handle,
                                     bounds: b,
-                                    position: e.position,
+                                    position: point,
                                 },
                                 w,
                                 cx,
                             )
                         })
-                        .unwrap_or(false)
-                    {
-                        w.capture_pointer(down_target.id);
+                        .unwrap_or(false);
+                    if pressed {
+                        w.capture_pointer(hitbox.id);
                         w.prevent_default();
                         cx.stop_propagation();
                     }
                 });
-                // Listening at the window level, not the current hover region,
-                // preserves the gesture during rerenders and outside the image.
                 let motion = weak.clone();
                 w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                     if phase != DispatchPhase::Capture {
@@ -229,7 +195,6 @@ impl Studio {
                         cx.stop_propagation();
                     }
                 });
-                let _ = cx;
             },
         )
         .size_full();
@@ -238,15 +203,75 @@ impl Studio {
             .absolute().inset_0()
             .role(Role::Group)
             .aria_label("Arrange layer on preview")
-            .aria_description("Arrow keys move the layer. Plus and minus resize it. Q and E rotate. Shift moves faster. Escape cancels a drag.")
+            .aria_description("Click the artwork to select. Drag to move. A corner resizes; the round handle rotates. Arrows move. Plus and minus resize. Q and E rotate. Escape cancels a drag.")
             .track_focus(&self.placement_focus)
             .tab_index(0)
-            .rounded(px(10.))
-            .focus_visible(move|s|s.border_1().border_color(rgb(theme.focus)))
-            .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
-                if this.arrange_from_key(event,cx) {cx.stop_propagation();}
+            .rounded(px(13.))
+            .focus_visible(move|s|s.border_2().border_color(rgb(theme.focus)))
+            .on_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
+                if event.keystroke.key == "delete" && this.arrange_layer(cx).is_some()
+                    && !event.keystroke.modifiers.alt && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform {
+                    this.remove_editor_layer(this.layer,cx);
+                    this.placement_focus.focus(w,cx);
+                    cx.stop_propagation();
+                } else if this.arrange_from_key(event,cx) {
+                    cx.stop_propagation();
+                }
             }))
-            .child(overlay)
+            .child(surface)
+            .when_some(toolbar, |e,(anchor, layer)| e.child(self.layer_toolbar(anchor, layer, cx)))
+    }
+
+    fn layer_toolbar(&self, at: Point<Pixels>, layer: Layer, cx: &Context<Self>) -> Stateful<Div> {
+        let (edit_label, edit_icon, edit) = match layer {
+            Layer::Photo => ("Replace photo", Glyph::Folder, Cmd::Pick(Pick::Cover)),
+            Layer::Sticker => (
+                "Replace selected sticker",
+                Glyph::Folder,
+                Cmd::Pick(Pick::ReplaceSticker(
+                    self.active_sticker.unwrap_or_default(),
+                )),
+            ),
+            Layer::Label => ("Edit text label", Glyph::Label, Cmd::FocusLabel),
+            Layer::Color => unreachable!("the base is not an editable overlay"),
+        };
+        let (remove_label, remove) = match layer {
+            Layer::Photo => ("Remove photo", Cmd::RemoveCover),
+            Layer::Sticker => ("Remove selected sticker", Cmd::RemoveSticker),
+            Layer::Label => ("Remove text label", Cmd::RemoveLabel),
+            Layer::Color => unreachable!("the base is not an editable overlay"),
+        };
+        let t = self.theme;
+        let tools = row()
+            .gap(px(1.))
+            .p(px(1.))
+            .absolute()
+            .top(at.y)
+            .left(at.x)
+            .w(px(TOOLBAR_WIDTH))
+            .h(px(TOOLBAR_HEIGHT))
+            .bg(rgb(if t.dark { 0x161c24 } else { 0xf6f8fc }))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(t.edge))
+            .child(
+                self.icon_button(cx, "edit-canvas-layer", edit_label, edit_icon, edit, true)
+                    .bg(rgb(if t.dark { 0x28476d } else { 0xcce1ff })),
+            )
+            .child(self.icon_button(
+                cx,
+                "remove-canvas-layer",
+                remove_label,
+                Glyph::Trash,
+                remove,
+                true,
+            ));
+        tools
+            .id("canvas-layer-actions")
+            .role(Role::Toolbar)
+            .aria_label("Selected layer actions")
+            .occlude()
     }
 
     pub(super) fn placement_help(&self, cx: &Context<Self>) -> Div {
@@ -255,19 +280,34 @@ impl Studio {
             .flex_wrap()
             .gap(px(6.))
             .child(
-                self.hint("Drag to move · Top to rotate · Corner to resize")
+                self.hint("Drag to move · Corners resize · Round handle rotates")
                     .text_size(px(12.)),
             )
-            .child(
-                self.button(
-                    cx,
-                    "undo-placement",
-                    "Undo placement",
-                    Cmd::UndoPlacement,
-                    Style::Ghost,
-                    self.placement_undo.is_some_and(|(l, _)| l == self.layer),
+            .when(self.can_undo_placement(), |e| {
+                e.child(
+                    self.button(
+                        cx,
+                        "undo-placement",
+                        "Undo placement",
+                        Cmd::UndoPlacement,
+                        Style::Ghost,
+                        true,
+                    )
+                    .h(px(27.)),
                 )
-                .h(px(24.)),
-            )
+            })
+            .when(self.can_undo_remove(cx), |e| {
+                e.child(
+                    self.button(
+                        cx,
+                        "undo-remove",
+                        "Undo removal",
+                        Cmd::UndoRemove,
+                        Style::Ghost,
+                        true,
+                    )
+                    .h(px(27.)),
+                )
+            })
     }
 }

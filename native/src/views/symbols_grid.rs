@@ -25,6 +25,9 @@ fn caption(text: String, theme: Theme) -> impl Fn(&mut Window, &mut gpui::App) -
 
 impl Studio {
     pub(super) fn collections_view(&self, cx: &Context<Self>) -> Div {
+        if let Some(review) = self.pack_workspace(cx) {
+            return review;
+        }
         let selected = self.symbols.section;
         let tabs = self.segmented().children(
             [

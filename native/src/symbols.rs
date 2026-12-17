@@ -57,6 +57,7 @@ impl ResultsPage {
 impl Studio {
     pub(super) fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.page = Page::Packs;
+        self.pack_hub.screen = pack_hub::Screen::Overview;
         self.symbols.section = section;
         self.symbols.task = None;
         match section {
@@ -65,8 +66,19 @@ impl Studio {
                 "Loading offline packs…",
                 false,
                 cx,
-                |b| Ok((b.builtin_packs()?, b.offline_gallery()?)),
-                |this, (items, offline), _| this.packs = Packs { items, offline },
+                |b| {
+                    Ok((
+                        b.builtin_packs()?,
+                        b.offline_gallery()?,
+                        b.installed_packs()?,
+                        b.collections()?,
+                    ))
+                },
+                |this, (items, offline, installed, collections), _| {
+                    this.packs = Packs { items, offline };
+                    this.pack_hub.installed = installed;
+                    this.pack_hub.collections = collections;
+                },
             ),
             Section::Notices => {}
         }

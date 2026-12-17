@@ -11,7 +11,10 @@ use std::{cell::Cell, rc::Rc};
 
 mod browse;
 mod folder_list;
+mod gallery_grid;
 mod inspector;
+mod packs_local;
+mod placement_hold;
 mod placement_overlay;
 mod review;
 mod scene;
@@ -327,18 +330,34 @@ impl Studio {
 
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
         self.emoji_picker.is_some()
+            || self.pack_hub.has_focus(w, cx)
             || self.placement_edit.is_some()
-            || [&self.hex, &self.badge, &self.search, &self.symbol_query]
-                .iter()
-                .any(|f| f.focus_handle(cx).is_focused(w))
+            || [
+                &self.hex,
+                &self.badge,
+                &self.search,
+                &self.symbol_query,
+                &self.gallery_query,
+            ]
+            .iter()
+            .any(|f| f.focus_handle(cx).is_focused(w))
     }
 
     fn undo_shortcut(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.placement_focus.is_focused(w) {
-            self.command(Cmd::UndoPlacement, w, cx);
+        if self.text_has_focus(w, cx)
+            || self.selection_page.is_some()
+            || self.results.is_some()
+            || !self.pack_hub.overview()
+        {
             return;
         }
-        if self.text_has_focus(w, cx) || self.selection_page.is_some() || self.results.is_some() {
+        // Local art edits must never fall through to undoing an Explorer write.
+        if self.page == Page::Create {
+            if self.can_undo_placement() {
+                self.command(Cmd::UndoPlacement, w, cx);
+            } else if self.can_undo_remove(cx) {
+                self.command(Cmd::UndoRemove, w, cx);
+            }
             return;
         }
         if self.target.is_none() && self.sample.current().is_some() {
@@ -366,12 +385,19 @@ impl Render for Studio {
         };
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
+        self.pack_hub.theme_fields(t.dark, cx);
         self.placement_field
             .update(cx, |field, cx| field.set_dark(t.dark, cx));
         if let Some(picker) = &self.emoji_picker {
             picker.update(cx, |p, cx| p.set_palette(t.emoji_palette(), cx));
         }
-        for field in [&self.hex, &self.badge, &self.search, &self.symbol_query] {
+        for field in [
+            &self.hex,
+            &self.badge,
+            &self.search,
+            &self.symbol_query,
+            &self.gallery_query,
+        ] {
             field.update(cx, |input, cx| input.set_dark(t.dark, cx));
         }
         let width = f32::from(window.viewport_size().width);
@@ -383,7 +409,8 @@ impl Render for Studio {
             self.showing_before = false;
         }
         let painting = matches!(self.page, Page::Colors | Page::Create);
-        let browsing = matches!(self.page, Page::Library | Page::Packs);
+        let browsing = matches!(self.page, Page::Library | Page::Gallery)
+            || (self.page == Page::Packs && self.pack_hub.overview());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
@@ -393,6 +420,7 @@ impl Render for Studio {
             Page::Colors | Page::Create => self.inspector(cx, compact),
             Page::Library => self.library_view(cx),
             Page::Packs => self.collections_view(cx),
+            Page::Gallery => self.gallery_view(cx),
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -536,6 +564,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &OpenLibrary, w, cx| {
                 this.command(Cmd::Go(Page::Library), w, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
+                this.command(Cmd::Go(Page::Gallery), w, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),
             )
@@ -548,6 +579,8 @@ impl Render for Studio {
                     && !this.placement_focus.is_focused(w)
                     && this.selection_page.is_none()
                     && this.results.is_none()
+                    && this.pack_hub.overview()
+                    && this.page != Page::Create
                     && (this.target.is_some() || this.page == Page::History)
                 {
                     this.command(Cmd::Redo, w, cx);
@@ -574,7 +607,22 @@ impl Render for Studio {
                 s.bg(rgb(t.tint)).border_2().border_color(rgb(t.focus))
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if this.busy.is_some() || this.modal.is_some() {
+                if this.busy.is_some()
+                    || this.modal.is_some()
+                    || this.canvas_drag.is_some()
+                    || (this.page == Page::Packs && !this.pack_hub.overview())
+                {
+                    return;
+                }
+                if let [path] = paths.paths()
+                    && this.page == Page::Packs
+                    && this.symbols.section == symbols::Section::Packs
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("folderpack"))
+                {
+                    this.review_pack_file(path.clone(), cx);
                     return;
                 }
                 let append = this.selection_page.is_some();

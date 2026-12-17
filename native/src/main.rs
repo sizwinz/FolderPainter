@@ -1,15 +1,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod emoji_picker;
+mod gallery_browse;
 mod glyph;
 mod input;
 mod label;
+mod layer_assets;
 mod model;
+mod pack_hub;
 mod picture;
 mod placement;
 mod placement_ctl;
 mod preview;
 mod sample;
+mod sticker_tools;
 mod symbols;
 mod views;
 
@@ -22,6 +26,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use input::{InputEvent, TextInput};
+use layer_assets::{AssetShape, LayerAssets};
 use model::*;
 use picture::{Picture, picture};
 use placement::Placement;
@@ -43,6 +48,7 @@ actions!(
         OpenCreate,
         OpenLibrary,
         OpenPacks,
+        OpenGallery,
         OpenSettings,
         UndoChange,
         RedoChange
@@ -55,8 +61,10 @@ enum Pick {
     AddDestinations,
     Import,
     ImportDirectory,
+    LocalPack,
     Cover,
     Sticker,
+    ReplaceSticker(usize),
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -101,6 +109,10 @@ enum Cmd {
     Filter(Filter),
     LibraryPage(usize),
     Section(symbols::Section),
+    GallerySource(Option<String>),
+    GalleryReset,
+    GalleryPage(usize),
+    SelectArtwork(String, String),
     SymbolFilters,
     SymbolCategory(Option<String>),
     ResetSymbols,
@@ -108,9 +120,28 @@ enum Cmd {
     SelectSymbol(String),
     SymbolInk(u32),
     Install(String),
+    BackPacks,
+    PackDestination(pack_hub::ImportDestination),
+    PackSkipDuplicates,
+    PackFavorites,
+    PackRefreshSame,
+    InstallReviewedPack,
+    PackState(String, bool, bool),
+    OpenPackGallery(String),
+    ReviewPackRemoval(String),
+    RemoveReviewedPack,
+    DetachPackIcon(String),
+    ReviewPackExport(pack_hub::ExportScope),
+    PackExportRights,
+    SaveReviewedPack,
+
     OfflineIcon(String, String),
     RemoveCover,
     RemoveSticker,
+    SelectSticker(usize),
+    ReorderSticker(bool),
+    UndoRemove,
+    FocusLabel,
     ToggleEmojiPicker,
     ToggleLargeCanvas,
     UndoPlacement,
@@ -203,7 +234,10 @@ struct Studio {
     emoji_focus: FocusHandle,
     placement_focus: FocusHandle,
     canvas_drag: Option<CanvasDrag>,
-    placement_undo: Option<(Layer, Placement)>,
+    placement_undo: Option<(Layer, Option<usize>, Placement)>,
+    active_sticker: Option<usize>,
+    layer_assets: LayerAssets,
+    removed_layer: Option<sticker_tools::RemovedLayer>,
     large_canvas: bool,
     placement_edit: Option<Channel>,
     placement_field: Entity<TextInput>,
@@ -222,6 +256,8 @@ struct Studio {
     badge: Entity<TextInput>,
     search: Entity<TextInput>,
     symbol_query: Entity<TextInput>,
+    gallery_query: Entity<TextInput>,
+    gallery: gallery_browse::Gallery,
     symbols: symbols::Symbols,
     target: Option<Target>,
     portable: bool,
@@ -229,6 +265,7 @@ struct Studio {
     sample: sample::Sample,
     library: Library,
     packs: Packs,
+    pack_hub: pack_hub::PackHub,
     notice: Notice,
     busy: Option<&'static str>,
     can_cancel: bool,
@@ -274,6 +311,14 @@ impl Studio {
         cx.observe_window_bounds(window, |this, w, cx| {
             this.finish_canvas_drag(false, w, cx);
             this.slider = None;
+        })
+        .detach();
+        let gallery_query = cx.new(|cx| TextInput::new("Search finished folder icons", "", cx));
+        gallery_query.update(cx, |input, cx| input.set_label("Search Folder Gallery", cx));
+        cx.subscribe(&gallery_query, |this, _, event: &InputEvent, cx| {
+            if this.page == Page::Gallery {
+                this.search_gallery(0, matches!(event, InputEvent::Changed), cx);
+            }
         })
         .detach();
         let symbol_query = cx.new(|cx| TextInput::new("Search symbols, e.g. camera", "", cx));
@@ -341,6 +386,9 @@ impl Studio {
             placement_focus: cx.focus_handle(),
             canvas_drag: None,
             placement_undo: None,
+            active_sticker: None,
+            layer_assets: LayerAssets::default(),
+            removed_layer: None,
             large_canvas: false,
             placement_edit: None,
             placement_field,
@@ -359,6 +407,8 @@ impl Studio {
             badge,
             search,
             symbol_query,
+            gallery_query,
+            gallery: gallery_browse::Gallery::default(),
             symbols: symbols::Symbols::default(),
             target: None,
             portable: false,
@@ -366,6 +416,7 @@ impl Studio {
             sample: sample::Sample::default(),
             library: Library::default(),
             packs: Packs::default(),
+            pack_hub: pack_hub::PackHub::default(),
             notice: Notice::Quiet,
             busy: None,
             can_cancel: false,
@@ -481,6 +532,8 @@ impl Studio {
 
     fn preview_ready(&self) -> bool {
         self.preview.is_some()
+            && (self.page != Page::Gallery || matches!(&self.choice, Choice::Artwork(_)))
+            && (self.page != Page::Packs || self.pack_hub.overview())
             && !self.preview_updates.waiting()
             && self.preview_problem.is_none()
             && self.canvas_drag.is_none()
@@ -495,7 +548,7 @@ impl Studio {
             return;
         }
         self.preview_job = Some(cx.spawn(async move |this, cx| {
-            let mut label_cache: Option<(String, String)> = None;
+            let mut label_cache: Option<(String, String, AssetShape)> = None;
             loop {
                 let Ok(Some((request, mut choice))) = this.update(cx, |this, cx| {
                     let request = this.preview_updates.next()?;
@@ -513,21 +566,26 @@ impl Studio {
                 let (result, returned_cache) = cx
                     .background_spawn(async move {
                         let result = (|| -> Result<_, String> {
+                            let mut text_shape = None;
                             if let Choice::Design(options, text) = &mut choice
                                 && !text.trim().is_empty()
                             {
-                                if label_cache
-                                    .as_ref()
-                                    .is_none_or(|(previous, _)| previous != text)
-                                {
-                                    label_cache = Some((text.clone(), label::render_label(text)?));
-                                }
-                                options.text_overlay_data_url =
-                                    label_cache.as_ref().map(|(_, png)| png.clone());
+                                    if label_cache.as_ref().is_none_or(|(previous, _, _)| previous != text) {
+                                        let png = label::render_label(text)?;
+                                        let shape = AssetShape::from_url(&png)?;
+                                        label_cache = Some((text.clone(), png, shape));
+                                    }
+                                    if let Some((_, png, shape)) = &label_cache {
+                                        options.text_overlay_data_url = Some(png.clone());
+                                        text_shape = Some(*shape);
+                                    }
                                 options.show_text = true;
                             }
-                            let surface = Picture::rgba(choice.pixels()?);
-                            Ok((choice, surface))
+                            let pixels = choice.pixels()?;
+                            let empty = matches!(&choice, Choice::Design(..))
+                                && !pixels.pixels().any(|p| p[3] != 0);
+                            let surface = Picture::rgba(pixels);
+                            Ok((choice, surface, text_shape, empty))
                         })();
                         (result, label_cache)
                     })
@@ -546,11 +604,21 @@ impl Studio {
                             }
                         }
                         match (disposition, result) {
-                            (Frame::Latest, Ok((choice, frame))) => {
+                            (Frame::Latest, Ok((choice, frame, shape, empty))) => {
+                                if let Choice::Design(d, text) = &choice
+                                    && (!text.is_empty() || d.text_overlay_data_url.is_none())
+                                {
+                                    this.layer_assets.label = shape;
+                                }
                                 this.choice = choice;
                                 this.preview = Some(frame);
+                                if empty {
+                                    let message = "Nothing is visible. Move a layer back onto the canvas or start over.".to_string();
+                                    this.preview_problem = Some(message.clone());
+                                    this.notice = Notice::Warn(message);
+                                }
                             }
-                            (Frame::Progress, Ok((_, frame))) => {
+                            (Frame::Progress, Ok((_, frame, _, _))) => {
                                 // Intermediate frames are visible but never actionable.
                                 this.preview = Some(frame);
                             }
@@ -577,24 +645,41 @@ impl Studio {
 
     fn edit(&mut self, raw: String, cx: &mut Context<Self>) {
         enum EditSource {
-            Local(Box<DesignOptions>, String),
+            Local(Box<(DesignOptions, LayerAssets)>, String),
             Catalog(Box<Symbol>),
+            Artwork(Box<gallery::GalleryItem>),
         }
         self.run(
             "Opening editable layers…",
             false,
             cx,
-            move |_| {
+            move |bridge| {
+                if let Some(item) = bridge.gallery_saved_selection(&raw)? {
+                    return Ok(EditSource::Artwork(Box::new(item)));
+                }
                 if let Some((icon, color, ink)) = catalog::saved_selection(&raw)? {
                     return Ok(EditSource::Catalog(Box::new(Symbol { icon, color, ink })));
                 }
+                let mut design = NativeBridge::load_design(&raw)?;
+                let layers = NativeBridge::editable_sticker_layers(&design)?;
+                if design.sticker_layers.is_some() || !layers.is_empty() {
+                    design.sticker_layers = Some(layers);
+                    design.sticker_path = None;
+                    design.sticker_data_url = None;
+                    design.selected_emoji = None;
+                }
+                let assets = LayerAssets::from_design(&design);
                 Ok(EditSource::Local(
-                    Box::new(NativeBridge::load_design(&raw)?),
+                    Box::new((design, assets)),
                     NativeBridge::badge_text(&raw).unwrap_or_default(),
                 ))
             },
             |this, source, cx| {
-                let (mut d, text) = match source {
+                let ((mut d, assets), text) = match source {
+                    EditSource::Artwork(item) => {
+                        this.show_gallery_item(*item, cx);
+                        return;
+                    }
                     EditSource::Catalog(symbol) => {
                         this.show_symbol(*symbol, cx);
                         return;
@@ -604,9 +689,13 @@ impl Studio {
                 if !text.is_empty() {
                     d.text_overlay_data_url = None;
                 }
-                this.layer = if !text.is_empty() {
+                this.active_sticker = d
+                    .sticker_layers
+                    .as_deref()
+                    .and_then(|layers| layers.len().checked_sub(1));
+                this.layer = if !text.is_empty() || d.text_overlay_data_url.is_some() {
                     Layer::Label
-                } else if d.sticker_data_url.is_some() {
+                } else if this.active_sticker.is_some() {
                     Layer::Sticker
                 } else if d.custom_cover_data_url.is_some() {
                     Layer::Photo
@@ -614,6 +703,8 @@ impl Studio {
                     Layer::Color
                 };
                 this.design = d;
+                this.layer_assets = assets;
+                this.removed_layer = None;
                 this.placement_undo = None;
                 this.placement_edit = None;
                 this.page = Page::Create;
@@ -679,20 +770,27 @@ impl Studio {
         if self.busy.is_some()
             || self.modal.is_some()
             || self.canvas_drag.is_some()
-            || ch.read_exact(&self.design) == value
+            || self.channel_value(ch) == value
         {
             return;
         }
         let before = if self.page == Page::Create && ch.is_placement() {
-            Placement::read(self.layer, &self.design)
+            self.active_placement(self.layer)
         } else {
             None
         };
-        ch.write_exact(&mut self.design, value);
+        if ch.is_sticker() {
+            let Some(sticker) = self.sticker_mut() else {
+                return;
+            };
+            ch.write_sticker(sticker, value);
+        } else {
+            ch.write_exact(&mut self.design, value);
+        }
         if let Some(previous) = before
-            && Placement::read(self.layer, &self.design) != Some(previous)
+            && self.active_placement(self.layer) != Some(previous)
         {
-            self.placement_undo = Some((self.layer, previous));
+            self.placement_undo = Some((self.layer, self.placement_sticker(self.layer), previous));
         }
         if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness) {
             self.sync_hex(cx);
@@ -710,7 +808,7 @@ impl Studio {
             return;
         }
         self.placement_edit = Some(ch);
-        let value = ch.read_exact(&self.design).to_string();
+        let value = self.channel_value(ch).to_string();
         self.placement_field.update(cx, |field, cx| {
             field.set_label(format!("{} in {}", ch.label(), ch.unit()), cx);
             field.set_value(&value, cx);
@@ -753,8 +851,10 @@ impl Studio {
             Pick::AddDestinations => "Add folders",
             Pick::Import => "Import into My Icons",
             Pick::ImportDirectory => "Import icons from folder",
+            Pick::LocalPack => "Open a local folder pack",
             Pick::Cover => "Choose cover image",
-            Pick::Sticker => "Choose sticker image",
+            Pick::Sticker => "Add a sticker image",
+            Pick::ReplaceSticker(_) => "Replace the selected sticker image",
         };
         self.busy = Some("Waiting for selection…");
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -851,32 +951,52 @@ impl Studio {
                     },
                 );
             }
-            Pick::Cover | Pick::Sticker => {
+            Pick::LocalPack => self.review_pack_file(path, cx),
+            Pick::Cover => {
                 let Some(p) = path.to_str().map(str::to_owned) else {
-                    self.notice = Notice::Warn("The image path isn't supported.".into());
+                    self.notice = Notice::Warn("The image path isn’t supported.".into());
                     return;
                 };
                 let mut d = self.design.clone();
-                if what == Pick::Cover {
-                    d.custom_cover_path = Some(p);
-                    d.show_cover = true;
-                } else {
-                    d.sticker_path = Some(p);
-                    d.selected_emoji = None;
-                    d.show_sticker = true;
-                }
+                d.custom_cover_path = Some(p);
+                d.show_cover = true;
                 self.run(
-                    "Preparing image…",
+                    "Preparing photo…",
                     false,
                     cx,
-                    move |_| NativeBridge::prepare_design(&d),
-                    move |this, d, cx| {
+                    move |_| {
+                        let d = NativeBridge::prepare_design(&d)?;
+                        let image = d
+                            .custom_cover_data_url
+                            .as_deref()
+                            .ok_or("No photo was loaded.")?;
+                        let shape = AssetShape::from_url(image)?;
+                        Ok((d, shape))
+                    },
+                    |this, (d, shape), cx| {
                         this.design = d;
+                        this.layer_assets.cover = Some(shape);
                         this.placement_undo = None;
-                        if what == Pick::Sticker {
-                            this.emoji_picker = None;
-                        }
                         this.choose_design(cx);
+                    },
+                );
+            }
+            Pick::Sticker | Pick::ReplaceSticker(_) => {
+                let replacing = match what {
+                    Pick::ReplaceSticker(index) => Some(index),
+                    _ => None,
+                };
+                self.run(
+                    "Preparing sticker…",
+                    false,
+                    cx,
+                    move |_| {
+                        let sticker = NativeBridge::sticker_layer_from_file(&path)?;
+                        let shape = AssetShape::from_url(&sticker.data_url)?;
+                        Ok((sticker, shape))
+                    },
+                    move |this, (sticker, shape), cx| {
+                        this.commit_sticker(sticker, shape, replacing, cx)
                     },
                 );
             }
@@ -890,7 +1010,14 @@ impl Studio {
             return;
         }
         let palette = self.theme.emoji_palette();
-        let selected = self.design.selected_emoji.as_deref();
+        if self.stickers().len() >= MAX_STICKER_LAYERS {
+            self.notice = Notice::Warn(format!(
+                "Remove a sticker before adding more than {MAX_STICKER_LAYERS}."
+            ));
+            cx.notify();
+            return;
+        }
+        let selected = None;
         let picker = cx.new(|cx| EmojiPicker::new(palette, selected, cx));
         let owner = window.window_handle();
         cx.subscribe(
@@ -912,19 +1039,22 @@ impl Studio {
                         "Drawing emoji sticker…",
                         false,
                         cx,
-                        move |_| emoji_picker::render_emoji(emoji),
-                        move |this, png, cx| {
-                            this.placement_undo = None;
-                            this.design.selected_emoji = Some(emoji.into());
-                            this.design.sticker_path = None;
-                            this.design.sticker_data_url = Some(format!(
-                                "data:image/png;base64,{}",
-                                base64::engine::general_purpose::STANDARD.encode(png)
-                            ));
-                            this.design.sticker_tint_hex = None;
-                            this.design.show_sticker = true;
-                            this.emoji_picker = None;
-                            this.choose_design(cx);
+                        move |_| {
+                            let png = emoji_picker::render_emoji(emoji)?;
+                            let shape = AssetShape::from_png(&png)?;
+                            let layer = StickerLayer {
+                                name: format!("Emoji {emoji}"),
+                                selected_emoji: Some(emoji.into()),
+                                data_url: format!(
+                                    "data:image/png;base64,{}",
+                                    base64::engine::general_purpose::STANDARD.encode(png)
+                                ),
+                                ..Default::default()
+                            };
+                            Ok((NativeBridge::prepare_sticker_layer(&layer)?, shape))
+                        },
+                        move |this, (sticker, shape), cx| {
+                            this.commit_sticker(sticker, shape, None, cx);
                             let focus = this.emoji_focus.clone();
                             cx.defer(move |cx| {
                                 owner
@@ -1007,6 +1137,7 @@ impl Studio {
                     this.page = match this.choice {
                         Choice::Color(_) => Page::Colors,
                         Choice::Symbol(_) => Page::Packs,
+                        Choice::Artwork(_) => Page::Gallery,
                         Choice::Design(..) => Page::Create,
                         Choice::Saved { .. } => Page::Library,
                     };
@@ -1178,6 +1309,15 @@ impl Studio {
                     this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
                 },
             ),
+            Choice::Artwork(item) => self.run(
+                "Saving folder artwork…",
+                false,
+                cx,
+                move |b| b.save_gallery_item(&item, None),
+                |this, icon, _| {
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                },
+            ),
             Choice::Saved { .. } => {}
         }
     }
@@ -1214,11 +1354,17 @@ impl Studio {
         self.emoji_picker = None;
         self.placement_edit = None;
         self.symbols.task = None;
+        self.gallery.task = None;
+        self.pack_hub.screen = pack_hub::Screen::Overview;
         self.slider = None;
         self.showing_before = false;
         match p {
             Page::Library => self.load_library(Filter::All, cx),
             Page::Packs => self.show_section(symbols::Section::Symbols, cx),
+            Page::Gallery => {
+                self.page = p;
+                self.search_gallery(self.gallery.page, false, cx);
+            }
             Page::History => self.run(
                 "Opening history…",
                 false,
@@ -1270,8 +1416,42 @@ impl Studio {
         }
         match cmd {
             Cmd::Go(page) => self.go(page, cx),
+            Cmd::GallerySource(source) => {
+                if self.page == Page::Gallery && self.gallery.source != source {
+                    self.gallery.source = source;
+                    self.search_gallery(0, false, cx);
+                }
+            }
+            Cmd::GalleryReset => {
+                self.gallery_query
+                    .update(cx, |field, cx| field.set_value("", cx));
+                self.gallery.source = None;
+                self.search_gallery(0, false, cx);
+            }
+            Cmd::GalleryPage(page) => {
+                if self.page == Page::Gallery {
+                    self.search_gallery(page, false, cx);
+                }
+            }
+            Cmd::SelectArtwork(source, id) => {
+                if self.page == Page::Gallery {
+                    self.choose_gallery_item(&source, &id, cx);
+                }
+            }
+
             Cmd::ToggleLargeCanvas => self.large_canvas = !self.large_canvas,
             Cmd::UndoPlacement => self.placement_undo(cx),
+            Cmd::UndoRemove => self.undo_remove(cx),
+            Cmd::SelectSticker(index) => {
+                self.select_sticker(index, cx);
+            }
+            Cmd::ReorderSticker(forward) => self.reorder_sticker(forward, cx),
+            Cmd::FocusLabel => {
+                if self.layer == Layer::Label {
+                    let focus = gpui::Focusable::focus_handle(&self.badge, cx);
+                    focus.focus(window, cx);
+                }
+            }
             Cmd::ResetPlacement => {
                 if let Some((layer, _)) = self.arrange_layer(cx) {
                     self.write_placement(layer, Placement::defaults(layer), true, cx);
@@ -1289,6 +1469,9 @@ impl Studio {
                     self.emoji_picker = None;
                 }
                 self.layer = layer;
+                if layer == Layer::Sticker && self.sticker().is_none() {
+                    self.active_sticker = self.stickers().len().checked_sub(1);
+                }
             }
             Cmd::Compare(before) => self.showing_before = before,
             Cmd::Pick(what) => self.pick(what, cx),
@@ -1405,6 +1588,84 @@ impl Studio {
             Cmd::Filter(f) => self.load_library(f, cx),
             Cmd::LibraryPage(n) => self.library.page = n,
             Cmd::Section(section) => self.show_section(section, cx),
+            Cmd::BackPacks => self.show_section(symbols::Section::Packs, cx),
+            Cmd::PackDestination(destination) => {
+                if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {
+                    draft.destination = destination;
+                }
+            }
+            Cmd::PackSkipDuplicates => {
+                if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {
+                    draft.skip_duplicates = !draft.skip_duplicates;
+                }
+            }
+            Cmd::PackFavorites => {
+                if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {
+                    draft.favorites = !draft.favorites;
+                }
+            }
+            Cmd::PackRefreshSame => {
+                if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {
+                    draft.refresh_same = !draft.refresh_same;
+                }
+            }
+            Cmd::InstallReviewedPack => self.install_reviewed_pack(cx),
+            Cmd::PackState(id, enabled, hidden) => self.run(
+                "Changing pack visibility…",
+                false,
+                cx,
+                move |b| b.set_local_pack_state(&id, enabled, hidden),
+                |this, _, cx| this.show_section(symbols::Section::Packs, cx),
+            ),
+            Cmd::OpenPackGallery(id) => {
+                if let Some(pack) = self
+                    .pack_hub
+                    .installed
+                    .iter()
+                    .find(|pack| pack.pack_id == id && gallery::is_gallery_pack(pack))
+                {
+                    let source = format!("local:{id}");
+                    self.gallery.source = Some(source.clone());
+                    self.gallery.local_source = Some((source, pack.name.clone()));
+                    self.gallery_query
+                        .update(cx, |field, cx| field.set_value("", cx));
+                    self.gallery.page = 0;
+                    self.go(Page::Gallery, cx);
+                }
+            }
+            Cmd::ReviewPackRemoval(id) => {
+                if let Some(pack) = self
+                    .pack_hub
+                    .installed
+                    .iter()
+                    .find(|pack| pack.pack_id == id)
+                {
+                    self.pack_hub.screen = pack_hub::Screen::Remove(Box::new(pack.clone()));
+                }
+            }
+            Cmd::RemoveReviewedPack => self.remove_reviewed_pack(cx),
+            Cmd::DetachPackIcon(id) => {
+                let filter = self.library.filter.clone();
+                self.run(
+                    "Keeping the icon independently…",
+                    false,
+                    cx,
+                    move |b| b.detach_local_pack_icon(&id),
+                    move |this, _, cx| {
+                        this.notice = Notice::Good(
+                            "The icon now stays in My Icons even if its pack is removed.".into(),
+                        );
+                        this.load_library(filter, cx);
+                    },
+                );
+            }
+            Cmd::ReviewPackExport(scope) => self.review_pack_export(scope, cx),
+            Cmd::PackExportRights => {
+                if let pack_hub::Screen::Export(draft) = &mut self.pack_hub.screen {
+                    draft.rights = !draft.rights;
+                }
+            }
+            Cmd::SaveReviewedPack => self.save_reviewed_pack(cx),
             Cmd::SymbolFilters => self.symbols.expanded = !self.symbols.expanded,
             Cmd::SymbolCategory(category) => {
                 self.symbols.category = category;
@@ -1456,23 +1717,13 @@ impl Studio {
                 move |b| b.save_offline_icon(&collection, &id),
                 Self::imported,
             ),
-            Cmd::RemoveCover => {
-                self.design.custom_cover_data_url = None;
-                self.design.custom_cover_path = None;
-                self.choose_design(cx);
-            }
+            Cmd::RemoveCover => self.remove_editor_layer(Layer::Photo, cx),
             Cmd::ToggleEmojiPicker => {
                 if self.page == Page::Create && self.layer == Layer::Sticker {
                     self.toggle_emoji_picker(window, cx);
                 }
             }
-            Cmd::RemoveSticker => {
-                self.design.selected_emoji = None;
-                self.emoji_picker = None;
-                self.design.sticker_data_url = None;
-                self.design.sticker_path = None;
-                self.choose_design(cx);
-            }
+            Cmd::RemoveSticker => self.remove_editor_layer(Layer::Sticker, cx),
             Cmd::ToggleFit => {
                 self.design.cover_fit_mode = Some(
                     if self.design.cover_fit_mode.as_deref() == Some("contain") {
@@ -1485,21 +1736,22 @@ impl Studio {
                 self.choose_design(cx);
             }
             Cmd::ToggleTint => {
-                self.design.sticker_tint_hex = if self.design.sticker_tint_hex.is_some() {
-                    None
-                } else {
-                    Some("#FFFFFF".into())
-                };
-                self.choose_design(cx);
+                if let Some(sticker) = self.sticker_mut() {
+                    sticker.tint_hex = if sticker.tint_hex.is_some() {
+                        None
+                    } else {
+                        Some("#FFFFFF".into())
+                    };
+                    self.choose_design(cx);
+                }
             }
-            Cmd::RemoveLabel => {
-                self.design.text_overlay_data_url = None;
-                self.badge.update(cx, |i, cx| i.set_value("", cx));
-                self.choose_design(cx);
-            }
+            Cmd::RemoveLabel => self.remove_editor_layer(Layer::Label, cx),
             Cmd::NewDesign => {
                 let c = color_for(&self.design);
                 self.design = Default::default();
+                self.active_sticker = None;
+                self.layer_assets = LayerAssets::default();
+                self.removed_layer = None;
                 self.emoji_picker = None;
                 self.placement_undo = None;
                 self.placement_edit = None;
@@ -1641,6 +1893,9 @@ impl Studio {
                 self.placement_edit = None;
                 self.focus.focus(window, cx);
             }
+            Cmd::CancelReview if self.page == Page::Packs && !self.pack_hub.overview() => {
+                self.show_section(symbols::Section::Packs, cx);
+            }
             Cmd::ConfirmReview | Cmd::CancelReview => {}
         }
         cx.notify();
@@ -1672,6 +1927,7 @@ fn main() {
             KeyBinding::new("ctrl-2", OpenCreate, None),
             KeyBinding::new("ctrl-3", OpenLibrary, None),
             KeyBinding::new("ctrl-4", OpenPacks, None),
+            KeyBinding::new("ctrl-5", OpenGallery, None),
             KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-z", UndoChange, None),
             KeyBinding::new("ctrl-y", RedoChange, None),

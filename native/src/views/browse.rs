@@ -91,6 +91,16 @@ impl Studio {
                     .rounded(px(10.))
                     .when(selected, |el| el.bg(rgb(t.soft)))
                     .child(entry)
+                    .when(selected && icon.provider_id.starts_with("pack:"), |el| {
+                        el.child(self.button(
+                            cx,
+                            ("detach-pack-icon", i),
+                            "Keep icon",
+                            Cmd::DetachPackIcon(icon.id.clone()),
+                            Style::Ghost,
+                            true,
+                        ))
+                    })
                     .when(icon.design_json.is_some(), |el| {
                         el.child(self.button(
                             cx,
@@ -155,6 +165,16 @@ impl Studio {
             )
             .child(self.search.clone())
             .child(filters)
+            .child(row().flex_wrap().justify_between()
+                .child(self.hint("Share finished icons as a .folderpack."))
+                .child(row().flex_wrap()
+                    .when_some(lib.icons.iter().find(|icon|matches!(&self.choice,Choice::Saved{id,..} if id==&icon.id)),|el,icon|el.child(self.button(
+                        cx,"export-selected-icon","Export selected…",Cmd::ReviewPackExport(pack_hub::ExportScope::Icon {id:icon.id.clone(), name:icon.display_name.clone()}),Style::Ghost,true
+                    )))
+                    .when_some(lib.collections.iter().find(|c|matches!(&lib.filter,Filter::Collection(id) if id==&c.id)),|el,c|el.child(self.button(
+                        cx,"export-collection","Export collection…",Cmd::ReviewPackExport(pack_hub::ExportScope::Collection {id:c.id.clone(),name:c.name.clone()}),Style::Ghost,c.icon_count>0
+                    )))
+                    .child(self.button(cx,"export-entire-library","Export library…",Cmd::ReviewPackExport(pack_hub::ExportScope::Everything),Style::Ghost,!lib.icons.is_empty()))))
             .child(self.divider())
             .when(items.is_empty(), |el| {
                 el.child(
@@ -211,6 +231,8 @@ impl Studio {
         let mut body = column()
             .flex_none()
             .gap(px(16.))
+            .child(self.local_pack_controls(cx))
+            .child(label("Built-in packs").font_weight(FontWeight::SEMIBOLD))
             .child(self.hint("Included with FolderPainter. Install a pack to use it in My Icons."));
         for (i, p) in self.packs.items.iter().enumerate() {
             let installed = p.installed_version.is_some() && !p.update_available;

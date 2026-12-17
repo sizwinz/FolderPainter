@@ -21,6 +21,7 @@ pub enum Glyph {
     Arrow,
     Save,
     Close,
+    Trash,
     Photo,
     Sticker,
     Label,
@@ -61,6 +62,9 @@ impl Glyph {
                 r#"<path d="M7.2 4.1h9.6c.9 0 1.6.7 1.6 1.6v13.9l-6.4-4.1-6.4 4.1V5.7c0-.9.7-1.6 1.6-1.6Z"/>"#
             }
             Self::Close => r#"<path d="m6.5 6.5 11 11m0-11-11 11"/>"#,
+            Self::Trash => {
+                r#"<path d="M4.8 7.2h14.4M9 7.2V4.4h6v2.8m2.9 0-.8 11.1a1.7 1.7 0 0 1-1.7 1.6H8.6a1.7 1.7 0 0 1-1.7-1.6L6.1 7.2m4.3 3.5v5.6m3.2-5.6v5.6"/>"#
+            }
             Self::Photo => {
                 r#"<rect x="3.3" y="4.6" width="17.4" height="14.8" rx="2.7"/><circle cx="8.7" cy="9.2" r="1.3"/><path d="m4 16.7 4.6-4 3.1 2.6 4.2-4.5 4.6 4.2"/>"#
             }
