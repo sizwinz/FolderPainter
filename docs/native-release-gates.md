@@ -15,7 +15,7 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - Test on actual Windows with disposable folders: apply, restart the app and reopen Explorer, undo, redo, and restore. Include nested folders, Unicode paths, locked paths and portable mode.
 - Preserve editable designer state and legacy presets; verify icon and pack imports and exports with fixtures from the current release.
 - Use isolated data for preview builds; do not replace stable Explorer handlers or pin registrations. Verify interruption and recovery before sharing stable data.
-- With Offline Lock enabled, verify metadata, preview, single and bulk save all block online requests. Existing offline packs must stay available. Preserve attribution.
+- With online collections hidden or Windows offline, verify no new network fetches, and check that saved icons, installed packs, and cached Community artwork stay usable. Preserve attribution.
 - Verify keyboard navigation, screen-reader behavior and high-DPI rendering on Windows. Track startup and gallery performance on modest hardware.
 - Do not change the stable installer, package update path or releases until the native launch and Explorer tests pass on Windows.
 
@@ -61,6 +61,10 @@ and observed result separately for each of these on clean disposable VMs:
 
 - [ ] Launch normally offline, verify first paint and usable keyboard/pointer input, then restart.
 - [ ] Test display scaling, selection handles and layered editing; save and reopen a test design.
+- [ ] In My Icons, confirm only designs the user saved, created, or imported are listed. Find starter artwork and installed pack artwork under Icons & Packs instead.
+- [ ] Open Icons & Packs → Community with a fresh test profile. At desktop size and at 150% display scale, confirm the grid fills the space available and visible reviewed thumbnails appear without clicking. Scroll and switch filters during loading; verify the visible tiles and selected preview do not jump back to a stale result.
+- [ ] With a disposable folder selected, apply a Community icon without saving it first. Check History's icon change, then Undo. On a tile, confirm Save to My Icons and View original are keyboard-reachable and do not apply an icon. Go offline and verify the cached artwork still works.
+- [ ] In the isolated personal test build only, check both Folder11 and Minecraft11 appear after their separate opt-ins. Verify each can fetch a user-selected icon. Neither source should appear in the ordinary Windows ZIP.
 - [ ] Exercise the Explorer and recovery checks above on disposable folders.
 - [ ] Independently rehearse installed and portable upgrade, rollback and future update handling.
       Do not substitute a green CI job for any unchecked row.
