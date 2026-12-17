@@ -1,5 +1,8 @@
 use super::*;
-use crate::symbols::{DARK_INK, LIGHT_INK, PER_PAGE, Section};
+use crate::{
+    layout::{SYMBOL_GAP, SYMBOL_HEIGHT},
+    symbols::{DARK_INK, LIGHT_INK, Section},
+};
 
 struct Caption(String, Theme);
 impl Render for Caption {
@@ -122,22 +125,28 @@ impl Studio {
         if let Choice::Symbol(selected) = &self.choice {
             body = body.child(self.symbol_options(cx, selected));
         }
-        if s.task.is_some() {
+        let visible = s.visible_tiles();
+        if s.task.is_some() && visible.is_empty() {
             return body.child(self.hint("Finding offline symbols…").py(px(21.)));
         }
         if let Some(err) = &s.error {
-            return body
-                .child(self.hint(err).text_color(rgb(t.warning)))
-                .child(self.button(
-                    cx,
-                    "retry-symbols",
-                    "Try again",
-                    Cmd::SymbolPage(0),
-                    Style::Normal,
-                    true,
-                ));
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(self.hint(err).text_color(rgb(t.warning)))
+                    .child(self.symbol_range_button(
+                        cx,
+                        "retry-symbols",
+                        "Try again",
+                        s.offset,
+                        true,
+                    )),
+            );
+            if visible.is_empty() {
+                return body;
+            }
         }
-        if s.tiles.is_empty() {
+        if visible.is_empty() {
             return body.child(
                 column()
                     .py(px(26.))
@@ -153,9 +162,8 @@ impl Studio {
                     )),
             );
         }
-        let pages = s.total.div_ceil(PER_PAGE);
-        let start = s.page * PER_PAGE + 1;
-        let end = start + s.tiles.len() - 1;
+        let start = s.offset + 1;
+        let end = s.offset + visible.len();
         body = body.child(
             row()
                 .justify_between()
@@ -164,37 +172,31 @@ impl Studio {
                 .child(
                     row()
                         .gap(px(5.))
-                        .child(
-                            self.button(
-                                cx,
-                                "prev-symbols",
-                                "Previous",
-                                Cmd::SymbolPage(s.page.saturating_sub(1)),
-                                Style::Normal,
-                                s.page > 0,
-                            )
-                            .h(px(29.)),
-                        )
-                        .child(
-                            self.button(
-                                cx,
-                                "next-symbols",
-                                "Next",
-                                Cmd::SymbolPage(s.page + 1),
-                                Style::Normal,
-                                s.page + 1 < pages,
-                            )
-                            .h(px(29.)),
-                        ),
+                        .child(self.symbol_range_button(
+                            cx,
+                            "prev-symbols",
+                            "Previous",
+                            s.offset.saturating_sub(s.grid.capacity),
+                            s.offset > 0 && s.task.is_none(),
+                        ))
+                        .child(self.symbol_range_button(
+                            cx,
+                            "next-symbols",
+                            "Next",
+                            end,
+                            end < s.total && s.task.is_none(),
+                        )),
                 ),
         );
-        let tiles =
-            row()
-                .gap(px(6.))
-                .flex_wrap()
-                .children(s.tiles.iter().map(|(icon, graphic)| {
+        let tiles = div()
+            .grid()
+            .grid_cols(s.grid.columns)
+            .gap(px(SYMBOL_GAP))
+            .w_full()
+            .children(visible.iter().map(|(icon, graphic)| {
                 let active =
                     matches!(&self.choice,Choice::Symbol(selected) if selected.icon.id==icon.id);
+                let id = icon.id.clone();
                 self.action(
                     cx,
                     format!("sym-{}", icon.id),
@@ -208,11 +210,19 @@ impl Studio {
                 .justify_center()
                 .gap(px(5.))
                 .tooltip(caption(format!("{} · {}", icon.name, icon.source), t))
-                .flex_grow(1.)
+                .min_w_0()
+                .w_full()
                 .rounded(px(9.))
-                .w(px(78.))
-                .max_w(px(102.))
-                .h(px(66.))
+                .h(px(SYMBOL_HEIGHT))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if !event.is_held
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        this.command(Cmd::SelectSymbol(id.clone()), window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .bg(rgb(t.surface))
                 .when(active, |el| el.bg(rgb(t.tint)).border_color(rgb(t.accent)))
                 .aria_selected(active)
@@ -228,6 +238,36 @@ impl Studio {
                 )
             }));
         body.child(tiles)
+    }
+
+    fn symbol_range_button(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        offset: usize,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        self.button(
+            cx,
+            id,
+            label,
+            Cmd::SymbolOffset(offset),
+            Style::Normal,
+            enabled,
+        )
+        .h(px(29.))
+        .when(enabled, |el| {
+            el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if !event.is_held
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    this.command(Cmd::SymbolOffset(offset), w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+        })
     }
 
     fn symbol_options(&self, cx: &Context<Self>, selected: &Symbol) -> Div {

@@ -2,7 +2,7 @@
 //! unparsed until Symbols is opened. The UI never builds the entire grid.
 use super::*;
 
-pub(super) const PER_PAGE: usize = 24;
+use crate::layout::SymbolGrid;
 pub(super) const LIGHT_INK: u32 = 0xffffff;
 pub(super) const DARK_INK: u32 = 0x16222d;
 
@@ -17,7 +17,8 @@ pub(super) enum Section {
 #[derive(Default)]
 pub(super) struct Symbols {
     pub section: Section,
-    pub page: usize,
+    pub offset: usize,
+    pub grid: SymbolGrid,
     pub total: usize,
     pub category: Option<String>,
     pub categories: Vec<String>,
@@ -25,6 +26,31 @@ pub(super) struct Symbols {
     pub tiles: Vec<(catalog::Icon, Picture)>,
     pub task: Option<Task<()>>,
     pub error: Option<String>,
+    query: Option<Query>,
+    loaded_limit: usize,
+    pending_limit: usize,
+    generation: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Query {
+    text: String,
+    category: Option<String>,
+    offset: usize,
+    ink: u32,
+}
+
+impl Symbols {
+    pub(super) fn for_grid(grid: SymbolGrid) -> Self {
+        Self {
+            grid,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn visible_tiles(&self) -> &[(catalog::Icon, Picture)] {
+        &self.tiles[..self.tiles.len().min(self.grid.capacity)]
+    }
 }
 
 struct ResultsPage {
@@ -34,16 +60,25 @@ struct ResultsPage {
 }
 
 impl ResultsPage {
-    fn fetch(query: &str, category: Option<&str>, page: usize, ink: u32) -> Result<Self, String> {
-        let offset = page
-            .checked_mul(PER_PAGE)
-            .ok_or("This page is unavailable.")?;
-        let (total, items) = catalog::search_category(query, category, offset, PER_PAGE)?;
+    fn fetch(
+        query: &str,
+        category: Option<&str>,
+        offset: usize,
+        limit: usize,
+        ink: u32,
+    ) -> Result<Self, String> {
+        offset
+            .checked_add(limit)
+            .ok_or("This range is unavailable.")?;
+        let (total, items) = catalog::search_category(query, category, offset, limit)?;
         let tiles = items
             .into_iter()
             .map(|icon| {
-                let image = picture(catalog::render(&icon.id, ink, 60)?);
-                Ok((icon, image))
+                let png = catalog::render(&icon.id, ink, 60)?;
+                let rgba = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                    .map_err(|err| format!("Could not read this symbol: {err}"))?
+                    .into_rgba8();
+                Ok((icon, Picture::rgba(rgba)))
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
@@ -61,7 +96,7 @@ impl Studio {
         self.symbols.section = section;
         self.symbols.task = None;
         match section {
-            Section::Symbols => self.search_symbols(self.symbols.page, false, cx),
+            Section::Symbols => self.search_symbols(self.symbols.offset, false, cx),
             Section::Packs => self.run(
                 "Loading offline packs…",
                 false,
@@ -84,16 +119,57 @@ impl Studio {
         }
     }
 
-    pub(super) fn search_symbols(&mut self, page: usize, debounce: bool, cx: &mut Context<Self>) {
-        let query = self.symbol_query.read(cx).value().trim().to_string();
-        let category = self.symbols.category.clone();
-        let ink = self.theme.ink;
-        self.symbols.page = page;
-        self.symbols.error = None;
-        self.symbols.tiles.clear();
-        // Dropping this task cancels stale delivery. CPU work runs outside
-        // the UI thread even for first access to the lazily parsed catalog.
-        self.symbols.task = Some(cx.spawn(async move |this, cx| {
+    pub(super) fn resize_symbols(&mut self, width: f32, height: f32, cx: &mut Context<Self>) {
+        let grid = SymbolGrid::for_viewport(width, height);
+        if grid == self.symbols.grid {
+            return;
+        }
+        self.symbols.grid = grid;
+        if self.page == Page::Packs
+            && self.symbols.section == Section::Symbols
+            && self.pack_hub.overview()
+        {
+            self.search_symbols(self.symbols.offset, true, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn search_symbols(&mut self, offset: usize, debounce: bool, cx: &mut Context<Self>) {
+        let query = Query {
+            text: self.symbol_query.read(cx).value().trim().to_string(),
+            category: self.symbols.category.clone(),
+            offset,
+            ink: self.theme.ink,
+        };
+        let s = &mut self.symbols;
+        let limit = s.grid.capacity;
+        let same = s.query.as_ref() == Some(&query);
+        if same
+            && ((s.task.is_some() && s.pending_limit >= limit)
+                || (s.error.is_none() && s.loaded_limit >= limit))
+        {
+            return;
+        }
+        if !same {
+            s.offset = offset;
+            s.total = 0;
+            s.loaded_limit = 0;
+            s.tiles.clear();
+        }
+        // On resize the first result and the already rendered prefix remain
+        // stable. Only fetch/render the additional tiles this window can show.
+        let retained = s.tiles.len().min(limit);
+        if retained >= limit {
+            s.error = None;
+            s.loaded_limit = s.loaded_limit.max(limit);
+            return;
+        }
+        s.error = None;
+        s.query = Some(query.clone());
+        s.pending_limit = limit;
+        s.generation = s.generation.wrapping_add(1);
+        let generation = s.generation;
+        s.task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor()
                     .timer(Duration::from_millis(115))
@@ -101,20 +177,36 @@ impl Studio {
             }
             let result = cx
                 .background_spawn(async move {
-                    ResultsPage::fetch(&query, category.as_deref(), page, ink)
+                    let start = query
+                        .offset
+                        .checked_add(retained)
+                        .ok_or("This range is unavailable.")?;
+                    ResultsPage::fetch(
+                        &query.text,
+                        query.category.as_deref(),
+                        start,
+                        limit - retained,
+                        query.ink,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.symbols.task = None;
+                let s = &mut this.symbols;
+                if s.generation != generation {
+                    return;
+                }
+                s.task = None;
+                s.pending_limit = 0;
                 match result {
                     Ok(found) => {
-                        this.symbols.total = found.total;
-                        this.symbols.categories = found.categories;
-                        this.symbols.tiles = found.tiles;
+                        s.total = found.total;
+                        s.categories = found.categories;
+                        s.tiles.truncate(retained);
+                        s.tiles.extend(found.tiles);
+                        s.loaded_limit = limit;
                     }
                     Err(message) => {
-                        this.symbols.total = 0;
-                        this.symbols.error = Some(message);
+                        s.error = Some(message);
                     }
                 }
                 cx.notify();
@@ -146,7 +238,7 @@ impl Studio {
         self.symbol_query
             .update(cx, |f, cx| f.set_value(&selection.icon.name, cx));
         self.symbols.category = None;
-        self.symbols.page = 0;
+        self.symbols.offset = 0;
         self.symbols.expanded = false;
         self.choice = Choice::Symbol(Box::new(selection));
         self.show_section(Section::Symbols, cx);
@@ -161,21 +253,33 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
-    fn only_the_requested_symbol_page_is_rendered() {
-        let entries = ResultsPage::fetch("", None, 0, LIGHT_INK).unwrap();
+    fn only_the_visible_dense_range_is_rendered_with_a_stable_anchor() {
+        let dense = SymbolGrid::for_viewport(1920., 1032.);
+        let mut entries = ResultsPage::fetch("", None, 312, dense.capacity, LIGHT_INK).unwrap();
         assert_eq!(entries.total, 8088);
-        assert_eq!(entries.tiles.len(), PER_PAGE);
+        assert_eq!(entries.tiles.len(), 117);
         assert!(!entries.categories.is_empty());
-        let next = ResultsPage::fetch("", None, 1, LIGHT_INK).unwrap();
-        assert_ne!(entries.tiles[0].0.id, next.tiles[0].0.id);
-        assert!(entries.tiles.iter().all(
-            |(_, image)| matches!(image, Picture::Encoded(png) if png.bytes.starts_with(b"\x89PNG"))
+        let first = entries.tiles[0].0.id.clone();
+        let compact = SymbolGrid::for_viewport(700., 520.);
+        let mut symbols = Symbols::for_grid(dense);
+        symbols.offset = 312;
+        symbols.tiles.append(&mut entries.tiles);
+        symbols.grid = compact;
+        assert_eq!(symbols.offset, 312);
+        assert_eq!(symbols.visible_tiles()[0].0.id, first);
+        assert_eq!(symbols.visible_tiles().len(), compact.capacity);
+        assert!(symbols.visible_tiles().iter().all(
+            |(_, image)| matches!(image, Picture::Ready(render) if render.size(0).width.0 == 60)
         ));
-        assert!(ResultsPage::fetch("", None, usize::MAX, LIGHT_INK).is_err());
+        let next =
+            ResultsPage::fetch("", None, 312 + dense.capacity, dense.capacity, LIGHT_INK).unwrap();
+        assert_ne!(first, next.tiles[0].0.id);
+        assert!(ResultsPage::fetch("", None, usize::MAX, 8, LIGHT_INK).is_err());
     }
     #[test]
     fn symbols_filter_by_category_and_query_without_network_access() {
-        let entries = ResultsPage::fetch("folder", Some("Files & Folders"), 0, DARK_INK).unwrap();
+        let entries =
+            ResultsPage::fetch("folder", Some("Files & Folders"), 0, 24, DARK_INK).unwrap();
         assert!(!entries.tiles.is_empty());
         assert!(
             entries
@@ -184,7 +288,7 @@ mod tests {
                 .all(|(i, _)| i.category == "Files & Folders")
         );
         let none =
-            ResultsPage::fetch("no-matching-built-in-icon-224126", None, 0, DARK_INK).unwrap();
+            ResultsPage::fetch("no-matching-built-in-icon-224126", None, 0, 24, DARK_INK).unwrap();
         assert!(none.tiles.is_empty());
         assert_eq!(none.total, 0);
     }

@@ -458,34 +458,62 @@ impl Studio {
                     .justify_between()
                     .flex_wrap()
                     .child(
-                        self.action(
-                            cx,
-                            "portable",
-                            "Copy icon into destination",
-                            Cmd::TogglePortable,
-                            true,
-                        )
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .h(px(30.))
-                        .role(Role::CheckBox)
-                        .aria_toggled(self.portable.into())
-                        .child(
-                            div()
-                                .size(px(16.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(rgb(t.hover))
-                                .when(self.portable, |e| {
-                                    e.bg(rgb(t.primary)).child(glyph(
-                                        Glyph::Check,
-                                        t.primary_text,
-                                        14.,
+                        div()
+                            .id("portable")
+                            .role(Role::CheckBox)
+                            .aria_label("Copy icon into folder")
+                            .aria_toggled(self.portable.into())
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .h(px(30.))
+                            .pl(px(5.))
+                            .pr(px(8.))
+                            .rounded(px(6.))
+                            .when(self.busy.is_none(), |el| {
+                                el.focusable()
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(t.surface)))
+                                    .focus_visible(move |style| {
+                                        style
+                                            .bg(rgb(t.surface))
+                                            .shadow(vec![review::modal_focus_ring(t)])
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.command(Cmd::TogglePortable, window, cx)
+                                    }))
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, window, cx| {
+                                            if !event.is_held
+                                                && !event.keystroke.modifiers.modified()
+                                                && matches!(
+                                                    event.keystroke.key.as_str(),
+                                                    "enter" | "space"
+                                                )
+                                            {
+                                                this.command(Cmd::TogglePortable, window, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
                                     ))
-                                }),
-                        )
-                        .child(self.hint("Copy icon into folder")),
+                            })
+                            .when(self.busy.is_some(), |el| el.opacity(0.55))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(t.hover))
+                                    .when(self.portable, |e| {
+                                        e.bg(rgb(t.primary)).child(glyph(
+                                            Glyph::Check,
+                                            t.primary_text,
+                                            14.,
+                                        ))
+                                    }),
+                            )
+                            .child(self.hint("Copy icon into folder")),
                     )
                     .child(self.hint(target.scope())),
             )

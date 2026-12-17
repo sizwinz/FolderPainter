@@ -68,7 +68,7 @@ impl Theme {
                 ink: 0xf5f8f7,
                 dim: 0xacb8b5,
                 edge: 0x303634,
-                hover: 0x596461,
+                hover: 0x42514c,
                 focus: if contrast { 0xffdc76 } else { 0x9adbc4 },
                 primary: 0x85e1be,
                 primary_text: 0x0d251d,
@@ -86,7 +86,7 @@ impl Theme {
                 ink: 0x182520,
                 dim: 0x506459,
                 edge: 0xd5dfda,
-                hover: 0x91a49d,
+                hover: 0xaac0b5,
                 focus: if contrast { 0x071914 } else { 0x146649 },
                 primary: 0x12664e,
                 primary_text: 0xffffff,
@@ -184,9 +184,11 @@ impl Studio {
                 el.focusable()
                     .tab_index(0)
                     .cursor_pointer()
-                    .hover(move |s| s.border_color(rgb(t.hover)).opacity(0.93))
-                    .focus_visible(move |s| s.border_2().border_color(rgb(t.focus)))
-                    .active(|s| s.opacity(0.75))
+                    .hover(move |s| s.border_color(rgb(t.hover)))
+                    // Transparent controls keep a reserved focus border.
+                    // A spread shadow beneath them fills the whole button.
+                    .focus_visible(move |s| s.border_color(rgb(t.focus)))
+                    .active(move |s| s.border_color(rgb(t.focus)))
                     .on_click(cx.listener(move |this, _, w, cx| this.command(cmd.clone(), w, cx)))
             })
             .when(!enabled, |el| el.opacity(0.53))
@@ -391,7 +393,21 @@ impl Render for Studio {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
         );
+        let new_ink = dark != self.theme.dark;
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
+        if new_ink && self.page == Page::Packs && self.symbols.section == symbols::Section::Symbols
+        {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| {
+                    if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols
+                    {
+                        this.search_symbols(this.symbols.offset, false, cx);
+                    }
+                })
+                .ok();
+            });
+        }
         let t = self.theme;
         self.pack_hub.theme_fields(t.dark, cx);
         self.library_admin.theme_fields(t.dark, cx);
@@ -411,7 +427,7 @@ impl Render for Studio {
         }
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
-        let compact = width < 880. || height < 540.;
+        let compact = layout::compact(width, height);
         if compact {
             // The comparison strip always shows both icons. Never strand
             // the user in Before mode when the standalone switch disappears.
@@ -482,7 +498,7 @@ impl Render for Studio {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(((width - 88.) * 0.395).clamp(357., 475.)))
+                        .w(px(layout::browse_preview_width(width)))
                         .h_full()
                         .child(
                             row()
@@ -527,7 +543,7 @@ impl Render for Studio {
             .border_1()
             .border_color(rgb(t.edge));
         if !compact && (painting || browsing) {
-            workspace = workspace.child(scene::landscape(t.dark));
+            workspace = workspace.child(scene::landscape(self.design.hue, t.dark));
         }
         workspace = workspace
             .child(self.toolbar(cx, width, compact))

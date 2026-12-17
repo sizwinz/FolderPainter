@@ -1,11 +1,19 @@
-//! Original paper-cut horizon. Its fixed palette provides a stable field\n//! against which to judge small color changes.
+//! Original paper-cut horizon reacting to the current folder hue.
 //! The neutral center keeps the swatch readable; the curves are decorative
 //! and are never composited into the saved folder image.
 use super::*;
 use gpui::{PathBuilder, linear_color_stop, linear_gradient};
 
-pub(super) fn landscape(dark: bool) -> Div {
-    let h = 208. / 360.;
+fn scene_hue(hue: f32) -> f32 {
+    if hue.is_finite() {
+        hue.rem_euclid(360.) / 360.
+    } else {
+        208. / 360.
+    }
+}
+
+pub(super) fn landscape(hue: f32, dark: bool) -> Div {
+    let h = scene_hue(hue);
     let tint = move |offset: f32, sat: f32, light: f32, alpha: f32| {
         hsla((h + offset).rem_euclid(1.), sat, light, alpha)
     };
@@ -35,18 +43,16 @@ pub(super) fn landscape(dark: bool) -> Div {
                     let width = f32::from(b.size.width);
                     let height = f32::from(b.size.height);
                     // Restrained halftone near the top, fading before the silhouette.
-                    let columns = (width / 20.) as i32;
-                    for n in 1..columns {
-                        for m in 1..(height * 0.48 / 20.) as i32 {
-                            let a = (1. - (m as f32 * 20. / height) / 0.48).max(0.)
-                                * if dark { 0.14 } else { 0.11 };
-                            let color = if dark { rgb(0xddeae4) } else { rgb(0x295043) };
-                            let origin =
-                                point(b.left() + px(20. * n as f32), b.top() + px(20. * m as f32));
-                            w.paint_quad(fill(
-                                Bounds::new(origin, size(px(1.4), px(1.4))),
-                                color.alpha(a),
-                            ));
+                    let spacing = 20_f32.max(width / 100.).max(height / 50.);
+                    let columns = (width / spacing) as i32;
+                    let dot = if dark { rgb(0xddeae4) } else { rgb(0x295043) };
+                    for m in 1..(height * 0.48 / spacing) as i32 {
+                        let y = spacing * m as f32;
+                        let a = (1. - (y / height) / 0.48).max(0.) * if dark { 0.14 } else { 0.11 };
+                        let color = dot.alpha(a);
+                        for n in 1..columns {
+                            let origin = point(b.left() + px(spacing * n as f32), b.top() + px(y));
+                            w.paint_quad(fill(Bounds::new(origin, size(px(1.4), px(1.4))), color));
                         }
                     }
                     // Folded layers, indexed from the distant pale rim to the foreground.
@@ -101,4 +107,17 @@ pub(super) fn landscape(dark: bool) -> Div {
             )
             .size_full(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scene_hue;
+
+    #[test]
+    fn backdrop_tracks_hue_and_wraps_without_invalid_colors() {
+        assert_ne!(scene_hue(40.), scene_hue(220.));
+        assert_eq!(scene_hue(360.), scene_hue(0.));
+        assert_eq!(scene_hue(-5.), scene_hue(355.));
+        assert_eq!(scene_hue(f32::NAN), scene_hue(208.));
+    }
 }

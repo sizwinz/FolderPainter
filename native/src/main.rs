@@ -8,6 +8,7 @@ mod label;
 mod launch;
 mod launch_ui;
 mod layer_assets;
+mod layout;
 mod legacy_ui;
 mod library_admin;
 mod model;
@@ -126,7 +127,7 @@ enum Cmd {
     SymbolFilters,
     SymbolCategory(Option<String>),
     ResetSymbols,
-    SymbolPage(usize),
+    SymbolOffset(usize),
     SelectSymbol(String),
     SymbolInk(u32),
     Install(String),
@@ -297,6 +298,14 @@ impl Studio {
         cx: &mut Context<Self>,
         profile: Option<launch_ui::Profile>,
     ) -> Self {
+        let viewport = window.viewport_size();
+        let symbol_grid =
+            layout::SymbolGrid::for_viewport(f32::from(viewport.width), f32::from(viewport.height));
+        cx.observe_window_bounds(window, |this, w, cx| {
+            let viewport = w.viewport_size();
+            this.resize_symbols(f32::from(viewport.width), f32::from(viewport.height), cx);
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let presets = NativeBridge::presets();
@@ -425,7 +434,7 @@ impl Studio {
             symbol_query,
             gallery_query,
             gallery: gallery_browse::Gallery::default(),
-            symbols: symbols::Symbols::default(),
+            symbols: symbols::Symbols::for_grid(symbol_grid),
             target: None,
             portable: false,
             prior: None,
@@ -1851,7 +1860,7 @@ impl Studio {
                 self.symbols.expanded = false;
                 self.search_symbols(0, false, cx);
             }
-            Cmd::SymbolPage(n) => self.search_symbols(n, false, cx),
+            Cmd::SymbolOffset(n) => self.search_symbols(n, false, cx),
             Cmd::SelectSymbol(id) => self.choose_symbol(&id, cx),
             Cmd::SymbolInk(ink) => {
                 if let Choice::Symbol(s) = &mut self.choice
