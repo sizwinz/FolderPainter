@@ -304,6 +304,10 @@ fn entry(id: &str) -> Result<Entry, String> {
         .ok_or_else(|| "That icon is not in the reviewed Community Gallery.".into())
 }
 
+pub fn reviewed_icon_id(id: &str) -> Result<&'static str, String> {
+    entry(id).map(|asset| asset.id)
+}
+
 fn asset_url(asset: Entry) -> String {
     format!(
         "https://{}/{}/{}/{}",
@@ -435,19 +439,36 @@ fn ensure_cached(
     allow_network: bool,
     fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<u8>, bool), String> {
+    ensure_cached_with(store, asset, allow_network, false, fetch)
+}
+
+fn ensure_cached_with(
+    store: &StorageStore,
+    asset: Entry,
+    allow_network: bool,
+    automatic_reviewed: bool,
+    fetch: impl FnOnce(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+) -> Result<(Vec<u8>, bool), String> {
+    let eligible = |state: Access| {
+        if automatic_reviewed && asset.source.id == SAMEERA.id {
+            !state.hidden
+        } else {
+            state.can_fetch()
+        }
+    };
     let root = cache_root(store, asset.source)?;
     let cached = read_cache(&cache_file(&root, asset), asset)?;
     if let Cached::Valid(bytes) = cached {
         return Ok((bytes, false));
     }
     let state = access(store, asset.source)?;
-    if !allow_network || !state.can_fetch() {
+    if !allow_network || !eligible(state) {
         return Err(if matches!(cached, Cached::Damaged) {
             "The cached icon no longer matches its reviewed source. Download a fresh copy to repair it."
         } else if !allow_network {
             "Download this icon for offline use before saving it here."
         } else {
-            state.blocked_reason()
+            if automatic_reviewed { "Online collections are hidden." } else { state.blocked_reason() }
         }.into());
     }
     let policy = DownloadPolicy {
@@ -470,8 +491,13 @@ fn ensure_cached(
     // Recheck after the network request, including settings changed by
     // another instance. A disabled source must not finish a pending cache write.
     let state = access(store, asset.source)?;
-    if !state.can_fetch() {
-        return Err(state.blocked_reason().into());
+    if !eligible(state) {
+        return Err(if automatic_reviewed {
+            "Online collections are hidden."
+        } else {
+            state.blocked_reason()
+        }
+        .into());
     }
     fs::create_dir_all(&root)
         .map_err(|e| format!("Couldn’t create the Community Gallery cache: {e}"))?;
@@ -498,6 +524,47 @@ fn ensure_cached(
 /// Only this allowlisted source is addressed. Setting consent does not turn
 /// off Offline Lock, modify other provider preferences, or call GitHub.
 impl NativeBridge {
+    /// Preview a single reviewed asset, using its verified copy first. This
+    /// normal Gallery route never accepts a URL or a pending provider.
+    pub fn select_community_artwork(
+        &self,
+        id: &str,
+    ) -> Result<super::gallery::GalleryItem, String> {
+        let _guard = self.lock()?;
+        let asset = entry(id)?;
+        ensure_cached_with(self.store(), asset, true, true, download_remote_bytes)
+            .map_err(|e| format!("{e} Cached icons are still available offline."))?;
+        self.cached_community_artwork(id)
+            .map(|(item, _, _, _)| item)
+    }
+
+    pub(super) fn cached_community_artwork(
+        &self,
+        id: &str,
+    ) -> Result<(super::gallery::GalleryItem, Vec<u8>, u32, u32), String> {
+        let asset = entry(id)?;
+        let (bytes, _) = ensure_cached(self.store(), asset, false, |_, _| unreachable!())?;
+        let (count, dimension, pixels) = validate_ico_container(&bytes)?;
+        let item = super::gallery::GalleryItem {
+            source_id: asset.source.id.into(),
+            id: asset.id.into(),
+            name: asset.name.into(),
+            collection_name: asset.source.title.into(),
+            author: asset.source.credit.into(),
+            license: asset.source.license_note.into(),
+            attribution: format!(
+                "{} · {} · {}",
+                asset.source.credit,
+                source_url(asset),
+                asset.source.license_url
+            ),
+            preview_data_url: encode_png_data_url(&pixels)?,
+            sha256: asset.sha.into(),
+            editable: false,
+        };
+        Ok((item, bytes, count, dimension))
+    }
+
     pub fn community_access(&self) -> Result<Access, String> {
         access(self.store(), &SAMEERA)
     }
@@ -629,7 +696,7 @@ impl NativeBridge {
             .into_iter()
             .map(entry)
             .collect::<Result<Vec<_>, _>>()?;
-        self.download_community_assets(&assets, download_remote_bytes)
+        self.download_community_assets(&assets, false, download_remote_bytes)
     }
 
     /// Save a reviewed community category for offline browsing. No library
@@ -640,12 +707,23 @@ impl NativeBridge {
             .copied()
             .filter(|e| e.source.id == SAMEERA.id && e.group == group)
             .collect::<Vec<_>>();
-        self.download_community_assets(&assets, download_remote_bytes)
+        self.download_community_assets(&assets, false, download_remote_bytes)
+    }
+
+    /// An explicit category save; opening or searching never calls this.
+    pub fn cache_community_group(&self, group: Group) -> Result<DownloadReport, String> {
+        let assets = catalog()?
+            .iter()
+            .copied()
+            .filter(|e| e.source.id == SAMEERA.id && e.group == group)
+            .collect::<Vec<_>>();
+        self.download_community_assets(&assets, true, download_remote_bytes)
     }
 
     fn download_community_assets(
         &self,
         assets: &[Entry],
+        automatic_reviewed: bool,
         fetch: impl Fn(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
     ) -> Result<DownloadReport, String> {
         let _guard = self.lock()?;
@@ -656,7 +734,10 @@ impl NativeBridge {
             return Err("Download one reviewed source at a time.".into());
         }
         let state = access(self.store(), source)?;
-        if !state.can_fetch() {
+        if automatic_reviewed && state.hidden {
+            return Err("Online collections are hidden.".into());
+        }
+        if !automatic_reviewed && !state.can_fetch() {
             return Err(state.blocked_reason().into());
         }
         let cancel = self.cancellation.reset();
@@ -666,7 +747,7 @@ impl NativeBridge {
                 report.cancelled = true;
                 break;
             }
-            match ensure_cached(self.store(), asset, true, &fetch) {
+            match ensure_cached_with(self.store(), asset, true, automatic_reviewed, &fetch) {
                 Ok((_, true)) => report.downloaded += 1,
                 Ok((_, false)) => report.already_downloaded += 1,
                 Err(error) => report.failures.push(format!("{}: {error}", asset.name)),
@@ -883,13 +964,47 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_selection_uses_cache_first_without_requiring_offline_unlock() {
+        let (_dir, bridge) = fixture();
+        let (asset, bytes) = synthetic(30, "fixture-auto", "ICO/fixture-auto.ico");
+        let state = bridge.community_access().unwrap();
+        assert!(state.offline_lock && !state.opted_in);
+        assert!(
+            ensure_cached_with(bridge.store(), asset, true, true, |url, policy| {
+                assert_eq!(url, asset_url(asset));
+                assert_eq!(policy.max_redirects, 0);
+                Ok(bytes.clone())
+            })
+            .unwrap()
+            .1
+        );
+        bridge
+            .set_community_global_setting(GlobalSetting::HideOnline(true))
+            .unwrap();
+        assert_eq!(
+            ensure_cached_with(bridge.store(), asset, true, true, |_, _| panic!(
+                "Cached icon must not connect"
+            ))
+            .unwrap(),
+            (bytes, false)
+        );
+        let (missing, _) = synthetic(20, "fixture-missing", "ICO/fixture-missing.ico");
+        assert!(
+            ensure_cached_with(bridge.store(), missing, true, true, |_, _| panic!(
+                "Hidden online source must not connect"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn download_cancel_preserves_verified_progress_without_fetching_next() {
         let (_dir, bridge) = fixture();
         opt_in(&bridge);
         let (first, a) = synthetic(20, "fixture-a", "ICO/fixture-a.ico");
         let (second, _) = synthetic(30, "fixture-b", "ICO/fixture-b.ico");
         let report = bridge
-            .download_community_assets(&[first, second], |url, _| {
+            .download_community_assets(&[first, second], false, |url, _| {
                 assert_eq!(url, asset_url(first));
                 bridge.cancel();
                 Ok(a.clone())

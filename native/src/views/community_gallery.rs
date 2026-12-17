@@ -40,25 +40,27 @@ impl Studio {
 
     fn community_review(&self, cx: &Context<Self>, review: Review) -> Div {
         let (title, explanation, confirm) = match review {
-            Review::Enable => (
-                "Enable Sameera’s reviewed source?",
-                "FolderPainter can download icons from raw.githubusercontent.com. No account is needed. Search text stays on this device, and nothing downloads until you request it.".into(),
-                "Enable this source",
-            ),
-            Review::Unlock => (
-                "Turn off Offline Lock?",
-                "This changes the profile-wide setting. It doesn’t enable any source or start a download. You can turn Offline Lock back on here.".into(),
-                "Turn off Offline Lock",
-            ),
-            Review::Show => (
-                "Show online provider collections?",
-                "This changes the profile-wide visibility setting. Your per-source download consent stays separate.".into(),
-                "Show collections",
+            Review::LearnMore => (
+                "About Community icons",
+                format!(
+                    "{} reviewed Sameera icons. {} {} Selected Sameera icons are downloaded from GitHub and cached for offline reuse.",
+                    self.community.page.as_ref().map_or(0, |p| p.reviewed_total),
+                    source::SAMEERA_CREDIT,
+                    if cfg!(feature = "personal-community-testing") {
+                        "Folder11 and Minecraft11 are available only under Personal test sources; their artwork is not bundled and cannot be exported."
+                    } else {
+                        "Folder11 and Minecraft11 aren’t included in this build."
+                    }
+                ),
+                "Done",
             ),
             Review::SaveOffline(group, icons, bytes) => (
                 "Save this collection offline?",
-                format!("{icons} reviewed icons from {} · up to {}. Already downloaded icons are kept. Nothing is added to My Icons or applied to a folder.",
-                    group.title(), bytes_label(bytes)),
+                format!(
+                    "{icons} reviewed icons from {} · up to {}. Already downloaded icons are kept. Nothing is added to My Icons or applied to a folder.",
+                    group.title(),
+                    bytes_label(bytes)
+                ),
                 "Download collection",
             ),
         };
@@ -76,28 +78,38 @@ impl Studio {
                         cx,
                         "community-confirm",
                         confirm,
-                        Action::Confirm,
+                        if matches!(review, Review::LearnMore) {
+                            Action::Dismiss
+                        } else {
+                            Action::Confirm
+                        },
                         Style::Primary,
                         true,
                     ))
-                    .child(self.community_button(
-                        cx,
-                        "community-cancel",
-                        "Cancel",
-                        Action::Dismiss,
-                        Style::Normal,
-                        true,
-                    )),
+                    .when(!matches!(review, Review::LearnMore), |el| {
+                        el.child(self.community_button(
+                            cx,
+                            "community-cancel",
+                            "Cancel",
+                            Action::Dismiss,
+                            Style::Normal,
+                            true,
+                        ))
+                    }),
             )
     }
 
     pub(super) fn community_view(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let state = &self.community;
-        let mut main = column().gap(px(13.)).flex_none().p(px(20.))
-            .child(column().gap(px(4.))
-                .child(heading("Community Gallery"))
-                .child(self.hint("Folder icons from approved community sources, separate from Offline Icons and Starter Packs.")));
+        let mut main = column().gap(px(13.)).flex_none().p(px(20.)).child(
+            column()
+                .gap(px(4.))
+                .child(heading("Community icons"))
+                .child(self.hint(
+                    "Choose an icon to preview it. Apply it directly or save it to My Icons.",
+                )),
+        );
         #[cfg(feature = "personal-community-testing")]
         {
             main = main.child(self.personal_community_view(cx));
@@ -123,88 +135,59 @@ impl Studio {
                     ))
                 });
         };
-        let online = page.access.can_fetch();
+        let online = !page.access.hidden;
         let loading = state.load.is_some();
-        let status = if page.access.offline_lock {
-            "Offline Lock is on"
-        } else if page.access.hidden {
-            "Online collections are hidden"
-        } else if !page.access.opted_in {
-            "Downloads are off for this source"
-        } else {
-            "GitHub downloads enabled"
-        };
-        let mut access = row().flex_wrap().gap(px(6.));
-        if page.access.offline_lock {
-            access = access.child(self.community_button(
-                cx,
-                "community-unlock",
-                "Turn off Offline Lock…",
-                Action::ReviewUnlock,
-                Style::Normal,
-                true,
-            ));
-        } else {
-            if page.access.hidden {
-                access = access.child(self.community_button(
+        main = main.child(
+            row()
+                .justify_between()
+                .flex_wrap()
+                .child(self.hint(format!(
+                    "Sameera’s Folder Icons · {} icons",
+                    page.reviewed_total
+                )))
+                .child(self.community_button(
                     cx,
-                    "community-show",
-                    "Show online collections…",
-                    Action::ReviewShow,
-                    Style::Normal,
+                    "community-learn-more",
+                    "Learn more",
+                    Action::LearnMore,
+                    Style::Ghost,
                     true,
-                ));
-            }
-            access = access.child(self.community_button(
-                cx,
-                "community-lock",
-                "Turn on Offline Lock",
-                Action::Lock,
-                Style::Ghost,
-                true,
-            ));
-        }
-        if page.access.opted_in {
-            access = access.child(self.community_button(
-                cx,
-                "community-off",
-                "Disable this source",
-                Action::Disable,
-                Style::Ghost,
-                true,
-            ));
-        } else {
-            access = access.child(self.community_button(
-                cx,
-                "community-on",
-                "Enable this source…",
-                Action::ReviewEnable,
-                if page.access.offline_lock {
-                    Style::Normal
-                } else {
-                    Style::Primary
-                },
-                true,
-            ));
-        }
-        main = main.child(column().gap(px(7.)).px(px(13.)).py(px(11.)).rounded(px(12.)).bg(rgb(t.surface))
-            .child(row().justify_between().flex_wrap()
-                .child(label("Sameera’s Folder Icons"))
-                .child(self.hint(status).text_color(rgb(if online { t.accent } else { t.dim }))))
-            .child(self.hint(format!("{} reviewed icons from {} upstream candidates · Sameera and contributors",
-                page.reviewed_total, source::SAMEERA_UPSTREAM_COUNT)))
-            .child(self.hint("CC0-1.0 applies to the upstream publisher’s rights. Branded and unreviewed art is not included."))
-            .child(
-                column().gap(px(2.)).children(
-                    source::HELD_SOURCES.into_iter().map(|(title, reason)| self.hint(format!("{title} not available: {reason}")))
-                )
-            )
-            .child(access)
-            .child(row().flex_wrap()
-                .child(self.community_button(cx, "community-source", "GitHub source", Action::Source, Style::Ghost, true))
-                .child(self.community_button(cx, "community-license", "CC0 notice", Action::License, Style::Ghost, true))));
+                )),
+        );
         if let Some(review) = state.review {
             main = main.child(self.community_review(cx, review));
+            if matches!(review, Review::LearnMore) {
+                main = main.child(
+                    row()
+                        .flex_wrap()
+                        .child(self.community_button(
+                            cx,
+                            "community-source",
+                            "GitHub source",
+                            Action::Source,
+                            Style::Ghost,
+                            true,
+                        ))
+                        .child(self.community_button(
+                            cx,
+                            "community-license",
+                            "CC0 notice",
+                            Action::License,
+                            Style::Ghost,
+                            true,
+                        ))
+                        .when(page.access.hidden, |e| {
+                            e.child(self.community_button(
+                                cx,
+                                "community-unhide",
+                                "Show online icons",
+                                Action::ShowOnline,
+                                Style::Normal,
+                                true,
+                            ))
+                        }),
+                );
+            }
         }
         let mut groups = row().gap(px(5.)).flex_wrap().child(
             self.community_button(
@@ -256,22 +239,6 @@ impl Studio {
                 )
                 .child(self.community_button(
                     cx,
-                    "community-refresh",
-                    if online && !state.downloaded_only {
-                        "Refresh previews"
-                    } else {
-                        "Refresh local list"
-                    },
-                    if online && !state.downloaded_only {
-                        Action::RefreshPreviews
-                    } else {
-                        Action::ReloadLocal
-                    },
-                    Style::Normal,
-                    !loading,
-                ))
-                .child(self.community_button(
-                    cx,
                     "community-save-offline",
                     "Save Offline…",
                     Action::SaveOffline,
@@ -302,7 +269,7 @@ impl Studio {
                     "No community icons match"
                 }))
                 .child(self.hint(if state.downloaded_only {
-                    "Download a preview or save a category offline first."
+                    "Choose an icon while online or save a category for offline use."
                 } else {
                     "Try another name or switch categories."
                 }))
@@ -382,7 +349,7 @@ impl Studio {
                                     "community-save-icon",
                                     "Save to My Icons",
                                     Action::SaveToLibrary,
-                                    Style::Primary,
+                                    Style::Normal,
                                     true,
                                 ))
                             })
@@ -390,8 +357,8 @@ impl Studio {
                                 el.child(self.community_button(
                                     cx,
                                     "community-download-icon",
-                                    "Download preview",
-                                    Action::DownloadSelected,
+                                    "Try download again",
+                                    Action::RetrySelected,
                                     Style::Primary,
                                     online,
                                 ))

@@ -2,7 +2,7 @@
 //! A pinned index/tree is metadata, not artwork clearance. All asset requests
 //! require a fresh deliberate one-item selection and a private preview profile.
 
-use super::{Access, check_local_directory};
+use super::check_local_directory;
 use crate::{
     commands::{
         color_icons::encode_png_data_url,
@@ -38,6 +38,12 @@ const MAX_ICO: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
 const FOLDER11_INDEX_SIZE: u64 = 1_308_613;
 const FOLDER11_INDEX_BLOB: &str = "aa142bd0b55060bef31cb3f984bcabc59011f0d6";
+
+/// Access in the isolated lab is controlled per source and pinned revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonalAccess {
+    pub opted_in: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
@@ -524,12 +530,9 @@ impl NativeBridge {
         check_local_directory(&self.store().paths.data_root)
     }
 
-    pub fn personal_community_access(&self, provider: Provider) -> Result<Access, String> {
+    pub fn personal_community_access(&self, provider: Provider) -> Result<PersonalAccess, String> {
         self.check_personal_lab()?;
-        let prefs = self.store().get_library_settings()?;
-        Ok(Access {
-            offline_lock: prefs.disable_all_online_providers,
-            hidden: prefs.hide_online_collections,
+        Ok(PersonalAccess {
             opted_in: self.store().get_meta(provider.consent_key())?.as_deref()
                 == Some(provider.revision()),
         })
@@ -539,7 +542,7 @@ impl NativeBridge {
         &self,
         provider: Provider,
         enabled: bool,
-    ) -> Result<Access, String> {
+    ) -> Result<PersonalAccess, String> {
         let _guard = self.lock()?;
         self.check_personal_lab()?;
         self.store().set_meta(
@@ -551,14 +554,6 @@ impl NativeBridge {
 
     fn require_personal_network(&self, provider: Provider) -> Result<(), String> {
         let access = self.personal_community_access(provider)?;
-        if access.offline_lock {
-            return Err(
-                "Offline Lock is on. Existing personal library copies remain usable.".into(),
-            );
-        }
-        if access.hidden {
-            return Err("Online collections are hidden in this test profile.".into());
-        }
         if !access.opted_in {
             return Err(format!(
                 "Review the personal-use notice and enable {} first.",
@@ -748,9 +743,6 @@ mod tests {
 
     fn unlock(bridge: &NativeBridge, provider: Provider) {
         bridge
-            .set_community_global_setting(super::super::GlobalSetting::OfflineLock(false))
-            .unwrap();
-        bridge
             .set_personal_community_enabled(provider, true)
             .unwrap();
     }
@@ -799,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_fetch_needs_the_private_preview_lock_and_exact_source_consent() {
+    fn catalog_fetch_needs_the_private_preview_and_exact_source_consent() {
         let (dir, bridge) = fixture();
         let stable = NativeBridge::open_with_paths(AppPaths::with_roots(
             dir.path().join("stable"),
@@ -807,7 +799,7 @@ mod tests {
         ))
         .unwrap();
         let unused = |_: &str, _: &'static str, _: u64| -> Result<Vec<u8>, String> {
-            panic!("held, unconsented or offline provider must not fetch anything")
+            panic!("held or unconsented provider must not fetch anything")
         };
         assert!(
             stable
@@ -819,15 +811,8 @@ mod tests {
                 .load_personal_catalog_with(Provider::Folder11, unused)
                 .is_err()
         );
-        bridge
-            .set_personal_community_enabled(Provider::Folder11, true)
-            .unwrap();
-        assert!(
-            bridge
-                .load_personal_catalog_with(Provider::Folder11, unused)
-                .is_err()
-        );
         unlock(&bridge, Provider::Folder11);
+        assert!(bridge.require_personal_network(Provider::Folder11).is_ok());
         assert!(
             bridge
                 .load_personal_catalog_with(Provider::Minecraft11, unused)
@@ -835,7 +820,7 @@ mod tests {
         );
         assert!(!bridge.community_access().unwrap().opted_in);
         bridge
-            .set_community_global_setting(super::super::GlobalSetting::HideOnline(true))
+            .set_personal_community_enabled(Provider::Folder11, false)
             .unwrap();
         assert!(
             bridge

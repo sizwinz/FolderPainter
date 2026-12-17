@@ -25,9 +25,15 @@ mod tests;
 
 #[cfg(feature = "installed-shell")]
 pub const APP_ID: &str = "com.folderpainter.app";
-#[cfg(all(not(feature = "installed-shell"), feature = "personal-community-testing"))]
+#[cfg(all(
+    not(feature = "installed-shell"),
+    feature = "personal-community-testing"
+))]
 pub const APP_ID: &str = "FolderPainter.PersonalCommunityLab";
-#[cfg(all(not(feature = "installed-shell"), not(feature = "personal-community-testing")))]
+#[cfg(all(
+    not(feature = "installed-shell"),
+    not(feature = "personal-community-testing")
+))]
 pub const APP_ID: &str = "FolderPainter.NativePreview";
 
 #[derive(Clone, Debug, Eq, PartialEq)]

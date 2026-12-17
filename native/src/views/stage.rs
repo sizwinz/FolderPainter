@@ -90,12 +90,13 @@ impl Studio {
             (Page::Create, Glyph::Create),
             (Page::Library, Glyph::Library),
             (Page::Packs, Glyph::Packs),
-            (Page::Gallery, Glyph::Folder),
         ];
         self.segmented()
             .flex_none()
             .children(pages.map(|(page, icon)| {
-                let selected = page == self.page;
+                let selected = page == self.page
+                    || (page == Page::Library
+                        && matches!(self.page, Page::Community | Page::Gallery));
                 self.action(
                     cx,
                     page.name(),
@@ -307,7 +308,7 @@ impl Studio {
     }
 
     fn hero_image(&self, side: f32, cx: &Context<Self>, controls: bool) -> Div {
-        let image = if self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_)) {
+        let image = if !self.browse_selection_ready() {
             None
         } else if self.showing_before {
             Some(self.before_image().clone())
@@ -333,15 +334,13 @@ impl Studio {
                 |el| el.child(self.placement_overlay(cx, side)),
             )
             .when(image.is_none(), |el| {
-                el.child(self.hint(
-                    if self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_)) {
-                        "Choose a folder icon"
-                    } else if self.preview_job.is_some() {
-                        "Updating…"
-                    } else {
-                        "Preview unavailable"
-                    },
-                ))
+                el.child(self.hint(if !self.browse_selection_ready() {
+                    "Choose a folder icon"
+                } else if self.preview_job.is_some() {
+                    "Updating…"
+                } else {
+                    "Preview unavailable"
+                }))
             })
     }
 
@@ -567,7 +566,7 @@ impl Studio {
     }
 
     pub(super) fn stage(&self, cx: &Context<Self>, side: f32, narrow: bool) -> Div {
-        let choose_art = self.page == Page::Gallery && !matches!(&self.choice, Choice::Artwork(_));
+        let choose_art = !self.browse_selection_ready();
         let before = if self.target.as_ref().is_some_and(Target::multiple) {
             "Current icon · first folder"
         } else if self.target.is_some() {
@@ -637,7 +636,9 @@ impl Studio {
     }
 
     fn compact_gallery_stage(&self, cx: &Context<Self>) -> Div {
-        let selected = if let Choice::Artwork(item) = &self.choice {
+        let selected = if self.browse_selection_ready()
+            && let Choice::Artwork(item) = &self.choice
+        {
             Some(item)
         } else {
             None
@@ -673,7 +674,7 @@ impl Studio {
             .child(self.primary_action(cx))
     }
     pub(super) fn compact_stage(&self, cx: &Context<Self>) -> Div {
-        if self.page == Page::Gallery {
+        if matches!(self.page, Page::Gallery | Page::Community) {
             return self.compact_gallery_stage(cx);
         }
         let t = self.theme;

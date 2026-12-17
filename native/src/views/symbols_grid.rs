@@ -36,7 +36,6 @@ impl Studio {
             [
                 (Section::Symbols, "Symbols"),
                 (Section::Packs, "Packs"),
-                (Section::Community, "Community Gallery"),
                 (Section::Notices, "Credits"),
             ]
             .map(|(section, title)| {
@@ -63,7 +62,6 @@ impl Studio {
         body = body.child(match selected {
             Section::Packs => self.packs_view(cx),
             Section::Symbols => self.symbol_browser(cx),
-            Section::Community => self.community_view(cx),
             Section::Notices => self.catalog_notices(),
         });
         body

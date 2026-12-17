@@ -30,7 +30,7 @@ fn inside(p: Point<Pixels>, at: Point<Pixels>, side: f32) -> bool {
 
 struct SceneHit {
     outer: Hitbox,
-    active: Option<(Layer, SelectionFrame, Hitbox, [Hitbox; 4])>,
+    active: Option<(Layer, SelectionFrame, Hitbox, [Option<Hitbox>; 4])>,
 }
 
 impl Studio {
@@ -49,7 +49,11 @@ impl Studio {
         let toolbar = local_frame
             .as_ref()
             .filter(|f| f.toolbar_fits && !drag)
-            .and_then(|f| active.map(|(layer, _)| (f.toolbar_anchor, layer)));
+            .and_then(|f| {
+                active
+                    .filter(|(layer, _)| *layer != Layer::Photo)
+                    .map(|(layer, _)| (f.toolbar_anchor, layer))
+            });
         let surface = canvas(
             move |bounds, w, _| {
                 let outer = w.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -59,15 +63,22 @@ impl Studio {
                         centered(frame.rotate, ROTATE_HIT_SIDE),
                         HitboxBehavior::Normal,
                     );
-                    let corners = frame.corners.map(|p| {
-                        w.insert_hitbox(centered(p, CORNER_HIT_SIDE), HitboxBehavior::Normal)
-                    });
+                    let corners = frame
+                        .resize_grips(frame.compact_cover(layer == Layer::Photo))
+                        .map(|grip| {
+                            grip.map(|p| {
+                                w.insert_hitbox(
+                                    centered(p, CORNER_HIT_SIDE),
+                                    HitboxBehavior::Normal,
+                                )
+                            })
+                        });
                     (layer, frame, rotate, corners)
                 });
                 SceneHit { outer, active }
             },
             move |b, hit, w, _| {
-                if let Some((_, guide, rotate, corners)) = &hit.active {
+                if let Some((layer, guide, rotate, corners)) = &hit.active {
                     w.set_cursor_style(
                         if drag {
                             CursorStyle::ClosedHand
@@ -77,6 +88,9 @@ impl Studio {
                         &hit.outer,
                     );
                     for (i, corner) in corners.iter().enumerate() {
+                        let Some(corner) = corner else {
+                            continue;
+                        };
                         let cursor = if i % 2 == 0 {
                             CursorStyle::ResizeUpLeftDownRight
                         } else {
@@ -85,7 +99,7 @@ impl Studio {
                         w.set_cursor_style(cursor, corner);
                     }
                     w.set_cursor_style(CursorStyle::Crosshair, rotate);
-                    guide.paint(w, theme, drag);
+                    guide.paint(w, theme, drag, guide.compact_cover(*layer == Layer::Photo));
                 } else {
                     w.set_cursor_style(CursorStyle::PointingHand, &hit.outer);
                 }
@@ -103,9 +117,9 @@ impl Studio {
                             return Some((*layer, Handle::Rotate));
                         }
                         guide
-                            .corners
-                            .iter()
-                            .copied()
+                            .resize_grips(guide.compact_cover(*layer == Layer::Photo))
+                            .into_iter()
+                            .flatten()
                             .filter(|at| inside(point, *at, CORNER_HIT_SIDE))
                             .min_by(|a, b| distance(point, *a).total_cmp(&distance(point, *b)))
                             .map(|_| (*layer, Handle::Scale))
@@ -203,7 +217,7 @@ impl Studio {
             .absolute().inset_0()
             .role(Role::Group)
             .aria_label("Arrange layer on preview")
-            .aria_description("Click the artwork to select. Drag to move. A corner resizes; the round handle rotates. Arrows move. Plus and minus resize. Q and E rotate. Escape cancels a drag.")
+            .aria_description("Click the artwork to select. Drag to move. The square handle resizes; the round handle rotates. Arrows move. Plus and minus resize. Q and E rotate. Escape cancels a drag.")
             .track_focus(&self.placement_focus)
             .tab_index(0)
             .rounded(px(13.))
@@ -225,7 +239,7 @@ impl Studio {
 
     fn layer_toolbar(&self, at: Point<Pixels>, layer: Layer, cx: &Context<Self>) -> Stateful<Div> {
         let (edit_label, edit_icon, edit) = match layer {
-            Layer::Photo => ("Replace photo", Glyph::Folder, Cmd::Pick(Pick::Cover)),
+            Layer::Photo => unreachable!("photo actions live in the inspector"),
             Layer::Sticker => (
                 "Replace selected sticker",
                 Glyph::Folder,
@@ -237,7 +251,7 @@ impl Studio {
             Layer::Color => unreachable!("the base is not an editable overlay"),
         };
         let (remove_label, remove) = match layer {
-            Layer::Photo => ("Remove photo", Cmd::RemoveCover),
+            Layer::Photo => unreachable!("photo actions live in the inspector"),
             Layer::Sticker => ("Remove selected sticker", Cmd::RemoveSticker),
             Layer::Label => ("Remove text label", Cmd::RemoveLabel),
             Layer::Color => unreachable!("the base is not an editable overlay"),
@@ -280,7 +294,7 @@ impl Studio {
             .flex_wrap()
             .gap(px(6.))
             .child(
-                self.hint("Drag to move · Corners resize · Round handle rotates")
+                self.hint("Drag to move · Square handle resizes · Round handle rotates")
                     .text_size(px(12.)),
             )
             .when(self.can_undo_placement(), |e| {

@@ -15,6 +15,7 @@ pub enum Page {
     Colors,
     Create,
     Library,
+    Community,
     Packs,
     Gallery,
     History,
@@ -26,9 +27,8 @@ impl Page {
         match self {
             Self::Colors => "Colors",
             Self::Create => "Create",
-            Self::Library => "My Icons",
+            Self::Library | Self::Community | Self::Gallery => "My Icons",
             Self::Packs => "Icons & Packs",
-            Self::Gallery => "Gallery",
             Self::History => "History",
             Self::Settings => "Settings",
         }

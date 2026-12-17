@@ -11,16 +11,12 @@ pub(super) enum Action {
     ToggleDownloaded,
     ClearSearch,
     ReloadLocal,
-    ReviewEnable,
-    ReviewUnlock,
-    ReviewShow,
-    Disable,
-    Lock,
+    LearnMore,
+    ShowOnline,
     Confirm,
     Dismiss,
-    RefreshPreviews,
     Select(&'static str),
-    DownloadSelected,
+    RetrySelected,
     SaveOffline,
     SaveToLibrary,
     Source,
@@ -30,9 +26,7 @@ pub(super) enum Action {
 
 #[derive(Clone, Copy)]
 pub(super) enum Review {
-    Enable,
-    Unlock,
-    Show,
+    LearnMore,
     SaveOffline(source::Group, usize, u64),
 }
 
@@ -87,7 +81,7 @@ impl CommunityGallery {
 
 impl Studio {
     fn in_community(&self) -> bool {
-        self.page == Page::Packs && self.symbols.section == symbols::Section::Community
+        self.page == Page::Community
     }
 
     pub(super) fn open_community(&mut self, cx: &mut Context<Self>) {
@@ -157,62 +151,42 @@ impl Studio {
         self.community.page.as_ref().map_or(0, |page| page.offset)
     }
 
-    fn change_community_source(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.run(
-            if enabled {
-                "Enabling this community source…"
-            } else {
-                "Going offline…"
-            },
-            false,
-            cx,
-            move |bridge| bridge.set_community_source_enabled(enabled),
-            move |this, _, cx| {
-                this.notice = Notice::Good(if enabled {
-                    "Sameera’s reviewed source is enabled. No download has started.".into()
-                } else {
-                    "Community downloads are off. Previously downloaded icons still work.".into()
-                });
-                this.load_community_page(this.community_offset(), false, cx);
-            },
-        );
+    pub(super) fn browse_selection_ready(&self) -> bool {
+        match self.page {
+            Page::Gallery => {
+                matches!(&self.choice, Choice::Artwork(item) if item.source_id != source::SAMEERA_PROVIDER_ID)
+            }
+            Page::Community => matches!(&self.choice, Choice::Artwork(item)
+                if item.source_id == source::SAMEERA_PROVIDER_ID
+                    && self.community.selected == Some(item.id.as_str())),
+            _ => true,
+        }
     }
 
-    fn change_community_global(&mut self, setting: source::GlobalSetting, cx: &mut Context<Self>) {
+    fn choose_community(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.run(
-            "Updating online settings…",
+            "Preparing community icon…",
             false,
             cx,
-            move |bridge| bridge.set_community_global_setting(setting),
-            move |this, settings, cx| {
-                this.settings = settings;
-                if matches!(setting, source::GlobalSetting::OfflineLock(true)) {
-                    this.notice =
-                        Notice::Good("Offline Lock is on. Saved icons still work.".into());
+            move |bridge| bridge.select_community_artwork(id),
+            move |this, item, cx| {
+                if !this.in_community() || this.community.selected != Some(id) {
+                    return;
                 }
+                this.choice = Choice::Artwork(std::sync::Arc::new(item));
+                this.refresh_preview(cx);
+                this.notice = Notice::Quiet;
                 this.load_community_page(this.community_offset(), false, cx);
             },
         );
     }
 
-    fn download_community(
-        &mut self,
-        group: Option<source::Group>,
-        ids: Vec<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
+    fn download_community_group(&mut self, group: source::Group, cx: &mut Context<Self>) {
         self.run(
-            if group.is_some() {
-                "Saving collection for offline use…"
-            } else {
-                "Downloading community icons…"
-            },
+            "Saving collection for offline use…",
             true,
             cx,
-            move |bridge| match group {
-                Some(group) => bridge.download_community_group(group),
-                None => bridge.download_community_previews(&ids),
-            },
+            move |bridge| bridge.cache_community_group(group),
             |this, report, cx| {
                 let summary = format!(
                     "{} downloaded · {} available offline · {} failed",
@@ -246,7 +220,7 @@ impl Studio {
             .community
             .page
             .as_ref()
-            .is_some_and(|p| p.access.can_fetch());
+            .is_some_and(|p| !p.access.hidden);
         match action {
             Action::SelectGroup(group) => {
                 self.community.group = group;
@@ -266,44 +240,25 @@ impl Studio {
                 self.load_community_page(0, false, cx);
             }
             Action::ReloadLocal => self.load_community_page(self.community_offset(), false, cx),
-            Action::ReviewEnable => self.community.review = Some(Review::Enable),
-            Action::ReviewUnlock => self.community.review = Some(Review::Unlock),
-            Action::ReviewShow => self.community.review = Some(Review::Show),
-            Action::Disable => self.change_community_source(false, cx),
-            Action::Lock => {
-                self.change_community_global(source::GlobalSetting::OfflineLock(true), cx)
-            }
+            Action::LearnMore => self.community.review = Some(Review::LearnMore),
+            Action::ShowOnline if !online => self.run(
+                "Showing online icons…",
+                false,
+                cx,
+                |bridge| {
+                    bridge.set_community_global_setting(source::GlobalSetting::HideOnline(false))
+                },
+                |this, settings, cx| {
+                    this.settings = settings;
+                    this.load_community_page(this.community_offset(), false, cx);
+                },
+            ),
             Action::Dismiss => self.community.review = None,
-            Action::Confirm => match self.community.review.take() {
-                Some(Review::Enable) => self.change_community_source(true, cx),
-                Some(Review::Unlock) => {
-                    self.change_community_global(source::GlobalSetting::OfflineLock(false), cx)
-                }
-                Some(Review::Show) => {
-                    self.change_community_global(source::GlobalSetting::HideOnline(false), cx)
-                }
-                Some(Review::SaveOffline(group, _, _)) if online => {
-                    self.download_community(Some(group), Vec::new(), cx)
-                }
-                _ => {}
-            },
-            Action::RefreshPreviews if online && !loading => {
-                let missing = self
-                    .community
-                    .page
-                    .as_ref()
-                    .map(|page| {
-                        page.items
-                            .iter()
-                            .filter(|item| !self.community.images.contains_key(item.id))
-                            .map(|item| item.id)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if missing.is_empty() {
-                    self.load_community_page(self.community_offset(), false, cx);
-                } else {
-                    self.download_community(None, missing, cx);
+            Action::Confirm => {
+                if let Some(Review::SaveOffline(group, _, _)) = self.community.review.take()
+                    && online
+                {
+                    self.download_community_group(group, cx);
                 }
             }
             Action::Select(id) if !loading => {
@@ -313,12 +268,16 @@ impl Studio {
                     .as_ref()
                     .is_some_and(|page| page.items.iter().any(|item| item.id == id))
                 {
+                    let new_selection = self.community.selected != Some(id);
                     self.community.selected = Some(id);
+                    if new_selection || !self.browse_selection_ready() {
+                        self.choose_community(id, cx);
+                    }
                 }
             }
-            Action::DownloadSelected if online && !loading => {
+            Action::RetrySelected if online && !loading => {
                 if let Some(item) = self.community.selection() {
-                    self.download_community(None, vec![item.id], cx);
+                    self.choose_community(item.id, cx);
                 }
             }
             Action::SaveOffline if online && !loading => {

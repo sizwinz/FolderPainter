@@ -443,19 +443,18 @@ impl Render for Studio {
             self.showing_before = false;
         }
         let painting = matches!(self.page, Page::Colors | Page::Create);
-        let browsing = self.page == Page::Gallery
+        let browsing = matches!(self.page, Page::Gallery | Page::Community)
             || (self.page == Page::Library && self.library_admin.review.is_none())
             || (self.page == Page::Packs && self.pack_hub.overview());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
-            self.page.name().to_string()
+            format!("{:?}", self.page)
         };
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
-            Page::Library => self.library_view(cx),
+            Page::Library | Page::Community | Page::Gallery => self.my_icons_view(cx),
             Page::Packs => self.collections_view(cx),
-            Page::Gallery => self.gallery_view(cx),
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -600,7 +599,7 @@ impl Render for Studio {
                 this.command(Cmd::Go(Page::Library), w, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
-                this.command(Cmd::Go(Page::Gallery), w, cx)
+                this.command(Cmd::Go(Page::Community), w, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),

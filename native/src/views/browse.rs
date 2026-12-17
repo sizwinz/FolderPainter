@@ -1,6 +1,44 @@
 use super::*;
 
 impl Studio {
+    pub(super) fn my_icons_view(&self, cx: &Context<Self>) -> Div {
+        if self.page == Page::Library && self.library_admin.review.is_some() {
+            return self.library_view(cx);
+        }
+        let tabs = self.segmented().children(
+            [
+                (Page::Library, "Saved"),
+                (Page::Community, "Community"),
+                (Page::Gallery, "Starter & Pack Artwork"),
+            ]
+            .map(|(page, title)| {
+                let selected = page == self.page;
+                self.button(
+                    cx,
+                    title,
+                    title,
+                    Cmd::Go(page),
+                    if selected {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .role(Role::Tab)
+                .aria_selected(selected)
+            }),
+        );
+        column()
+            .flex_none()
+            .child(row().px(px(20.)).pt(px(16.)).child(tabs))
+            .child(match self.page {
+                Page::Community => self.community_view(cx),
+                Page::Gallery => self.gallery_view(cx),
+                _ => self.library_view(cx),
+            })
+    }
+
     pub(super) fn library_view(&self, cx: &Context<Self>) -> Div {
         if let Some(review) = self.library_review_view(cx) {
             return review;
@@ -258,77 +296,6 @@ impl Studio {
                 )
             })
             .child(list)
-    }
-
-    pub(super) fn packs_view(&self, cx: &Context<Self>) -> Div {
-        let mut body = column()
-            .flex_none()
-            .gap(px(16.))
-            .child(self.local_pack_controls(cx))
-            .child(label("Built-in packs").font_weight(FontWeight::SEMIBOLD))
-            .child(self.hint("Included with FolderPainter. Install a pack to use it in My Icons."));
-        for (i, p) in self.packs.items.iter().enumerate() {
-            let installed = p.installed_version.is_some() && !p.update_available;
-            body = body.child(self.divider()).child(
-                row()
-                    .items_start()
-                    .gap(px(14.))
-                    .when_some(from_url(&p.preview_data_url), |el, pic| {
-                        el.child(img(pic).w(px(107.)).h(px(76.)).flex_none())
-                    })
-                    .child(
-                        column()
-                            .flex_1()
-                            .gap(px(5.))
-                            .child(label(&p.name))
-                            .child(self.hint(&p.description))
-                            .child(self.hint(format!(
-                                "{} icons · {} · {}",
-                                p.icon_count, p.author_name, p.license_id
-                            )))
-                            .child(row().child(self.button(
-                                cx,
-                                ("pack", i),
-                                if installed {
-                                    "Open My Icons"
-                                } else if p.update_available {
-                                    "Update pack"
-                                } else {
-                                    "Install pack"
-                                },
-                                if installed {
-                                    Cmd::Go(Page::Library)
-                                } else {
-                                    Cmd::Install(p.id.clone())
-                                },
-                                Style::Normal,
-                                true,
-                            ))),
-                    ),
-            );
-        }
-        for (i, collection) in self.packs.offline.iter().enumerate() {
-            body = body.child(self.divider()).child(label(&collection.title));
-            for (j, icon) in collection.icons.iter().enumerate() {
-                body = body.child(
-                    row()
-                        .when_some(
-                            icon.preview_data_url.as_deref().and_then(from_url),
-                            |el, pic| el.child(img(pic).size(px(38.))),
-                        )
-                        .child(label(&icon.name).flex_1().truncate())
-                        .child(self.button(
-                            cx,
-                            format!("offline-{i}-{j}"),
-                            "Save",
-                            Cmd::OfflineIcon(collection.collection_id.clone(), icon.id.clone()),
-                            Style::Normal,
-                            true,
-                        )),
-                );
-            }
-        }
-        body.child(self.hint("Offline only. No provider or update requests are sent."))
     }
 
     pub(super) fn history_view(&self, cx: &Context<Self>) -> Div {

@@ -621,7 +621,7 @@ impl Studio {
 
     fn preview_ready(&self) -> bool {
         self.preview.is_some()
-            && (self.page != Page::Gallery || matches!(&self.choice, Choice::Artwork(_)))
+            && self.browse_selection_ready()
             && (self.page != Page::Packs || self.pack_hub.overview())
             && (self.page != Page::Library || !self.library_admin.management_active())
             && !self.preview_updates.waiting()
@@ -1350,6 +1350,7 @@ impl Studio {
                     this.page = match this.choice {
                         Choice::Color(_) => Page::Colors,
                         Choice::Symbol(_) => Page::Packs,
+                        Choice::Artwork(ref item) if item.source_id == folderpainter_lib::native_bridge::community_gallery::SAMEERA_PROVIDER_ID => Page::Community,
                         Choice::Artwork(_) => Page::Gallery,
                         Choice::Design(..) => Page::Create,
                         Choice::Saved { .. } => Page::Library,
@@ -1600,6 +1601,10 @@ impl Studio {
         match p {
             Page::Library => self.load_library(Filter::All, cx),
             Page::Packs => self.show_section(symbols::Section::Symbols, cx),
+            Page::Community => {
+                self.page = p;
+                self.open_community(cx);
+            }
             Page::Gallery => {
                 self.page = p;
                 self.search_gallery(self.gallery.page, false, cx);

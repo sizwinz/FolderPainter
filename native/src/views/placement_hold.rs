@@ -250,7 +250,31 @@ impl SelectionFrame {
             && (in_convex_quad(p, self.artwork) || in_convex_quad(p, self.guide))
     }
 
-    pub(super) fn paint(&self, window: &mut Window, theme: Theme, active: bool) {
+    /// A fitted guide is only a proxy for a clipped or otherwise displaced photo.
+    /// Do not present its four corners as actual edges of that photo.
+    pub(super) fn compact_cover(&self, photo: bool) -> bool {
+        photo
+            && self.visible
+            && self
+                .artwork
+                .iter()
+                .zip(self.guide)
+                .any(|(art, guide)| art.minus(guide).length() > 0.5)
+    }
+
+    pub(super) fn resize_grips(&self, compact_cover: bool) -> [Option<Point<Pixels>>; 4] {
+        std::array::from_fn(|index| {
+            (self.visible && (!compact_cover || index == 2)).then_some(self.corners[index])
+        })
+    }
+
+    pub(super) fn paint(
+        &self,
+        window: &mut Window,
+        theme: Theme,
+        active: bool,
+        compact_cover: bool,
+    ) {
         if !self.visible {
             return;
         }
@@ -263,21 +287,23 @@ impl SelectionFrame {
             (0x1b63db, 0xf6f9ff, 0xffffff, 0x17458e)
         };
         let rotate = Pt::from(self.rotate);
-        for (width, color) in [(3.4, keyline), (if active { 1.9 } else { 1.45 }, accent)] {
-            let mut frame = PathBuilder::stroke(px(width)).dash_array(&[px(4.7), px(2.9)]);
-            frame.add_polygon(&self.corners, true);
-            if let Ok(path) = frame.build() {
-                window.paint_path(path, rgb(color));
-            }
-            let mut stem = PathBuilder::stroke(px(width));
-            stem.move_to(self.rotation_stem.screen());
-            stem.line_to(rotate.screen());
-            if let Ok(path) = stem.build() {
-                window.paint_path(path, rgb(color));
+        if !compact_cover {
+            for (width, color) in [(3.4, keyline), (if active { 1.9 } else { 1.45 }, accent)] {
+                let mut frame = PathBuilder::stroke(px(width)).dash_array(&[px(4.7), px(2.9)]);
+                frame.add_polygon(&self.corners, true);
+                if let Ok(path) = frame.build() {
+                    window.paint_path(path, rgb(color));
+                }
+                let mut stem = PathBuilder::stroke(px(width));
+                stem.move_to(self.rotation_stem.screen());
+                stem.line_to(rotate.screen());
+                if let Ok(path) = stem.build() {
+                    window.paint_path(path, rgb(color));
+                }
             }
         }
 
-        for corner in self.corners {
+        for corner in self.resize_grips(compact_cover).into_iter().flatten() {
             let at = Pt::from(corner);
             window.paint_quad(
                 fill(centered(at, GRIP_SIDE + 3.0), rgb(keyline)).corner_radii(px(2.0)),
@@ -558,6 +584,39 @@ mod tests {
         );
         assert!(!frame.toolbar_fits);
         verify_safe(&frame);
+    }
+
+    #[test]
+    fn an_oversized_cover_uses_one_reachable_grip_instead_of_proxy_corners() {
+        for rotation in [0.0, 45.0, 90.0, 220.0] {
+            let frame = SelectionFrame::from_rect(
+                point(px(110.0), px(110.0)),
+                bounds(-220.0, -160.0, 440.0, 320.0),
+                rotation,
+                bounds(0.0, 0.0, 220.0, 220.0),
+            );
+            verify_safe(&frame);
+            assert!(!frame.compact_cover(false));
+            assert!(frame.compact_cover(true));
+            assert_eq!(
+                frame.resize_grips(true),
+                [None, None, Some(frame.corners[2]), None]
+            );
+            assert_eq!(frame.resize_grips(false).into_iter().flatten().count(), 4);
+            assert!(frame.contains(point(px(110.0), px(110.0))));
+        }
+    }
+
+    #[test]
+    fn a_fitting_cover_keeps_true_corners() {
+        let frame = SelectionFrame::from_rect(
+            point(px(115.0), px(115.0)),
+            bounds(-50.0, -35.0, 100.0, 70.0),
+            15.0,
+            bounds(0.0, 0.0, 230.0, 230.0),
+        );
+        assert!(!frame.compact_cover(true));
+        assert_eq!(frame.resize_grips(false).into_iter().flatten().count(), 4);
     }
 
     #[test]

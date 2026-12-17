@@ -18,82 +18,189 @@ impl Studio {
     fn pack_back(&self, cx: &Context<Self>, id: &'static str) -> Stateful<Div> {
         self.button(cx, id, "Cancel", Cmd::BackPacks, Style::Ghost, true)
     }
-    pub(super) fn local_pack_controls(&self, cx: &Context<Self>) -> Div {
-        let t = self.theme;
-        let mut body=column().gap(px(10.))
-            .child(row().justify_between().flex_wrap()
-                .child(label("Local pack files").font_weight(FontWeight::SEMIBOLD))
-                .child(self.button(cx,"open-pack","Open .folderpack…",Cmd::Pick(Pick::LocalPack),Style::Normal,true)))
-            .child(self.hint("Review a local pack before installing. Export your own icons from My Icons. No connection is needed."))
-            .child(self.divider())
-            .child(label("Installed packs").font_weight(FontWeight::SEMIBOLD));
-        if self.pack_hub.installed.is_empty() {
-            return body
-                .child(self.hint("No built-in or local file packs installed yet."))
-                .child(self.divider());
+    fn pack_card(
+        &self,
+        title: impl Into<String>,
+        status: &str,
+        details: String,
+        actions: Div,
+    ) -> Div {
+        self.group()
+            .gap(px(5.))
+            .p(px(12.))
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(label(title).font_weight(FontWeight::SEMIBOLD))
+                    .child(self.hint(status)),
+            )
+            .child(self.hint(details))
+            .child(actions.flex_wrap().gap(px(5.)))
+    }
+
+    pub(super) fn packs_view(&self, cx: &Context<Self>) -> Div {
+        let mut body = column()
+            .gap(px(12.))
+            .flex_none()
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(heading("Packs"))
+                    .child(self.button(
+                        cx,
+                        "open-pack",
+                        "Open .folderpack…",
+                        Cmd::Pick(Pick::LocalPack),
+                        Style::Normal,
+                        true,
+                    )),
+            )
+            .child(label("Installed").font_weight(FontWeight::SEMIBOLD));
+        if self.pack_hub.installed.is_empty() && self.packs.offline.is_empty() {
+            body = body.child(self.hint("No packs installed yet."));
         }
         for (i, pack) in self.pack_hub.installed.iter().enumerate() {
-            let row_state = if !pack.enabled {
+            let update = self
+                .packs
+                .items
+                .iter()
+                .find(|p| p.id == pack.pack_id && p.update_available);
+            let state = if !pack.enabled {
                 "Disabled"
             } else if pack.hidden {
                 "Hidden"
             } else {
-                "Visible"
+                "Installed"
+            };
+            let actions = row()
+                .when_some(update, |row, p| {
+                    row.child(self.button(
+                        cx,
+                        ("update-pack", i),
+                        "Update",
+                        Cmd::Install(p.id.clone()),
+                        Style::Normal,
+                        true,
+                    ))
+                })
+                .child(self.button(
+                    cx,
+                    ("enable-pack", i),
+                    if pack.enabled { "Disable" } else { "Enable" },
+                    Cmd::PackState(pack.pack_id.clone(), !pack.enabled, pack.hidden),
+                    Style::Ghost,
+                    true,
+                ))
+                .child(self.button(
+                    cx,
+                    ("hide-pack", i),
+                    if pack.hidden { "Show" } else { "Hide" },
+                    Cmd::PackState(pack.pack_id.clone(), pack.enabled, !pack.hidden),
+                    Style::Ghost,
+                    true,
+                ))
+                .when(gallery::is_gallery_pack(pack), |row| {
+                    row.child(self.button(
+                        cx,
+                        ("pack-gallery", i),
+                        "Browse icons",
+                        Cmd::OpenPackGallery(pack.pack_id.clone()),
+                        Style::Ghost,
+                        true,
+                    ))
+                })
+                .child(self.button(
+                    cx,
+                    ("uninstall-pack", i),
+                    "Review removal…",
+                    Cmd::ReviewPackRemoval(pack.pack_id.clone()),
+                    Style::Ghost,
+                    true,
+                ));
+            body = body.child(self.pack_card(
+                pack.name.clone(),
+                state,
+                format!(
+                    "{} · {} · v{}",
+                    icons(pack.installed_icon_count),
+                    pack.author_name,
+                    pack.version
+                ),
+                actions,
+            ));
+        }
+        for (i, collection) in self.packs.offline.iter().enumerate() {
+            let items =
+                column()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .children(collection.icons.iter().enumerate().map(|(j, icon)| {
+                        row()
+                            .gap(px(8.))
+                            .when_some(
+                                icon.preview_data_url.as_deref().and_then(from_url),
+                                |row, pic| row.child(img(pic).size(px(32.)).flex_none()),
+                            )
+                            .child(label(&icon.name).flex_1().truncate())
+                            .child(self.button(
+                                cx,
+                                format!("offline-{i}-{j}"),
+                                "Save to My Icons",
+                                Cmd::OfflineIcon(collection.collection_id.clone(), icon.id.clone()),
+                                Style::Ghost,
+                                true,
+                            ))
+                    }));
+            body = body.child(self.pack_card(
+                collection.title.clone(),
+                "Available offline",
+                icons(collection.icon_count),
+                row().child(items.flex_1()),
+            ));
+        }
+        body = body.child(label("Available").font_weight(FontWeight::SEMIBOLD));
+        let mut available = 0;
+        for (i, p) in self.packs.items.iter().enumerate() {
+            if self
+                .pack_hub
+                .installed
+                .iter()
+                .any(|installed| installed.pack_id == p.id)
+            {
+                continue;
+            }
+            available += 1;
+            let (status, action, command) = if p.update_available {
+                ("Update available", "Update", Cmd::Install(p.id.clone()))
+            } else if p.installed_version.is_some() {
+                ("Installed", "Open My Icons", Cmd::Go(Page::Library))
+            } else {
+                ("Not installed", "Install", Cmd::Install(p.id.clone()))
             };
             body = body.child(
-                column()
-                    .gap(px(5.))
-                    .px(px(10.))
-                    .py(px(9.))
-                    .bg(rgb(t.surface))
-                    .rounded(px(9.))
-                    .child(label(format!("{} · v{}", pack.name, pack.version)))
-                    .child(self.hint(format!(
-                        "{} · {} · {row_state}",
-                        icons(pack.installed_icon_count),
-                        pack.author_name
-                    )))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(self.button(
-                                cx,
-                                ("enable-pack", i),
-                                if pack.enabled { "Disable" } else { "Enable" },
-                                Cmd::PackState(pack.pack_id.clone(), !pack.enabled, pack.hidden),
-                                Style::Ghost,
-                                true,
-                            ))
-                            .child(self.button(
-                                cx,
-                                ("hide-pack", i),
-                                if pack.hidden { "Show" } else { "Hide" },
-                                Cmd::PackState(pack.pack_id.clone(), pack.enabled, !pack.hidden),
-                                Style::Ghost,
-                                true,
-                            ))
-                            .when(gallery::is_gallery_pack(pack), |row| {
-                                row.child(self.button(
-                                    cx,
-                                    ("pack-gallery", i),
-                                    "Open in Gallery",
-                                    Cmd::OpenPackGallery(pack.pack_id.clone()),
-                                    Style::Ghost,
-                                    true,
-                                ))
-                            })
-                            .child(self.button(
-                                cx,
-                                ("uninstall-pack", i),
-                                "Review removal…",
-                                Cmd::ReviewPackRemoval(pack.pack_id.clone()),
-                                Style::Ghost,
-                                true,
-                            )),
+                self.pack_card(
+                    p.name.clone(),
+                    status,
+                    format!(
+                        "{} · {} · {}",
+                        icons(p.icon_count),
+                        p.author_name,
+                        p.license_id
                     ),
+                    row().child(self.button(cx, ("pack", i), action, command, Style::Normal, true)),
+                )
+                .child(self.hint(&p.description))
+                .when_some(from_url(&p.preview_data_url), |card, pic| {
+                    card.child(img(pic).w(px(107.)).h(px(76.)).flex_none())
+                }),
             );
         }
-        body.child(self.divider())
+        if available == 0 {
+            body = body.child(self.hint("No additional built-in packs available."));
+        }
+        body
     }
 
     fn pack_import_review(&self, draft: &ImportDraft, cx: &Context<Self>) -> Div {

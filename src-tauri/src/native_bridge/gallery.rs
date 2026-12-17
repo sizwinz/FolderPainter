@@ -344,6 +344,17 @@ impl NativeBridge {
     }
 
     fn gallery_asset(&self, source: &str, id: &str) -> Result<Asset, String> {
+        if source == super::community_gallery::SAMEERA_PROVIDER_ID {
+            let (row, bytes, variant_count, max_dimension) = self.cached_community_artwork(id)?;
+            return Ok(Asset {
+                row,
+                bytes,
+                variant_count,
+                max_dimension,
+                local_library_id: None,
+                local_recorded_path: None,
+            });
+        }
         if let Some(pack_id) = source.strip_prefix(LOCAL) {
             let pack = self.gallery_local_pack(pack_id)?;
             let item = self
@@ -449,6 +460,10 @@ impl NativeBridge {
         chosen: &GalleryItem,
         collection_id: Option<&str>,
     ) -> Result<LibraryIconView, String> {
+        if chosen.source_id == super::community_gallery::SAMEERA_PROVIDER_ID {
+            self.checked_gallery_item(chosen)?;
+            return self.save_community_icon(&chosen.id);
+        }
         let _guard = self.lock()?;
         let asset = self.checked_gallery_item(chosen)?;
         if let Some(id) = asset.local_library_id.as_ref() {

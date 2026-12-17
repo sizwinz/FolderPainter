@@ -120,6 +120,22 @@ impl Studio {
     }
 
     pub(super) fn show_gallery_item(&mut self, item: gallery::GalleryItem, cx: &mut Context<Self>) {
+        use folderpainter_lib::native_bridge::community_gallery as community;
+        if item.source_id == community::SAMEERA_PROVIDER_ID {
+            let Ok(id) = community::reviewed_icon_id(&item.id) else {
+                return;
+            };
+            self.page = Page::Community;
+            self.community.selected = Some(id);
+            self.community.group = None;
+            self.community
+                .query
+                .update(cx, |field, cx| field.set_value(&item.name, cx));
+            self.choice = Choice::Artwork(Arc::new(item));
+            self.open_community(cx);
+            self.refresh_preview(cx);
+            return;
+        }
         self.gallery.source = item
             .source_id
             .starts_with("local:")

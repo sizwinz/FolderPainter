@@ -6,9 +6,15 @@ use launch::{Inbox, Intent, Startup};
 
 #[cfg(feature = "installed-shell")]
 pub(super) const TITLE: &str = "FolderPainter";
-#[cfg(all(not(feature = "installed-shell"), feature = "personal-community-testing"))]
+#[cfg(all(
+    not(feature = "installed-shell"),
+    feature = "personal-community-testing"
+))]
 pub(super) const TITLE: &str = "FolderPainter · Personal Community Lab";
-#[cfg(all(not(feature = "installed-shell"), not(feature = "personal-community-testing")))]
+#[cfg(all(
+    not(feature = "installed-shell"),
+    not(feature = "personal-community-testing")
+))]
 pub(super) const TITLE: &str = "FolderPainter · Native Preview";
 
 #[derive(Clone)]
