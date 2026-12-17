@@ -1683,16 +1683,15 @@ impl Studio {
             Cmd::ConfirmExplorer if self.explorer_controls_available() => {
                 if let Some((action, shown)) =
                     self.explorer_review.take().zip(self.explorer_status.take())
+                    && shown.permits(action)
                 {
-                    if shown.permits(action) {
-                        self.run(
-                            "Updating Explorer menu",
-                            false,
-                            cx,
-                            move |b| b.change_explorer_menu(&shown, action),
-                            |s, status, _| s.explorer_status = Some(status),
-                        );
-                    }
+                    self.run(
+                        "Updating Explorer menu",
+                        false,
+                        cx,
+                        move |b| b.change_explorer_menu(&shown, action),
+                        |s, status, _| s.explorer_status = Some(status),
+                    );
                 }
                 cx.notify();
             }
