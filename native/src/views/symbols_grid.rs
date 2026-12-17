@@ -22,49 +22,97 @@ impl Render for Caption {
             .child(self.0.clone())
     }
 }
-fn caption(text: String, theme: Theme) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+pub(super) fn caption(
+    text: String,
+    theme: Theme,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
     move |_, cx| cx.new(|_| Caption(text.clone(), theme)).into()
 }
 
 impl Studio {
     pub(super) fn collections_view(&self, cx: &Context<Self>) -> Div {
-        if let Some(review) = self.pack_workspace(cx) {
+        if self.page == Page::Packs
+            && let Some(review) = self.pack_workspace(cx)
+        {
             return review;
         }
-        let selected = self.symbols.section;
-        let tabs = self.segmented().children(
+        let section = self.symbols.section;
+        let tabs = self.segmented().role(Role::TabList).flex_wrap().children(
             [
-                (Section::Symbols, "Symbols"),
-                (Section::Packs, "Packs"),
-                (Section::Notices, "Credits"),
+                (
+                    "Community",
+                    Cmd::Go(Page::Community),
+                    self.page == Page::Community,
+                ),
+                (
+                    "Starter & Pack Artwork",
+                    Cmd::Go(Page::Gallery),
+                    self.page == Page::Gallery,
+                ),
+                (
+                    "Symbols",
+                    Cmd::Section(Section::Symbols),
+                    self.page == Page::Packs && section == Section::Symbols,
+                ),
+                (
+                    "Packs",
+                    Cmd::Section(Section::Packs),
+                    self.page == Page::Packs && section == Section::Packs,
+                ),
+                (
+                    "Credits",
+                    Cmd::Section(Section::Notices),
+                    self.page == Page::Packs && section == Section::Notices,
+                ),
             ]
-            .map(|(section, title)| {
-                let on = section == selected;
+            .map(|(title, cmd, on)| {
+                let keyboard_cmd = cmd.clone();
                 self.button(
                     cx,
                     title,
                     title,
-                    Cmd::Section(section),
+                    cmd,
                     if on { Style::Active } else { Style::Ghost },
                     true,
                 )
+                .role(Role::Tab)
                 .aria_selected(on)
                 .h(px(29.))
+                .on_key_down(cx.listener(
+                    move |this, event: &KeyDownEvent, w, cx| {
+                        if !event.is_held
+                            && !event.keystroke.modifiers.modified()
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            this.command(keyboard_cmd.clone(), w, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
             }),
         );
-        let mut body = column().flex_none().gap(px(12.)).p(px(19.)).child(
-            row()
-                .justify_between()
-                .flex_wrap()
-                .child(heading("Icons & Packs"))
-                .child(tabs),
-        );
-        body = body.child(match selected {
-            Section::Packs => self.packs_view(cx),
-            Section::Symbols => self.symbol_browser(cx),
-            Section::Notices => self.catalog_notices(),
-        });
-        body
+        let header = row()
+            .flex_wrap()
+            .gap(px(10.))
+            .justify_between()
+            .px(px(19.))
+            .pt(px(14.))
+            .child(heading("Icons & Packs"))
+            .child(tabs);
+        let content = match self.page {
+            Page::Community => self.community_view(cx),
+            Page::Gallery => self.gallery_view(cx),
+            _ => column()
+                .flex_none()
+                .gap(px(12.))
+                .p(px(19.))
+                .child(match section {
+                    Section::Packs => self.packs_view(cx),
+                    Section::Symbols => self.symbol_browser(cx),
+                    Section::Notices => self.catalog_notices(),
+                }),
+        };
+        column().flex_none().child(header).child(content)
     }
     fn catalog_notices(&self) -> Div {
         let mut list=column().gap(px(13.)).flex_none()

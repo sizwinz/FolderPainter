@@ -17,6 +17,17 @@ fn bytes_label(bytes: u64) -> String {
 }
 
 impl Studio {
+    pub(crate) fn viewing_sameera(&self) -> bool {
+        #[cfg(feature = "personal-community-testing")]
+        {
+            self.personal_community.provider.is_none()
+        }
+        #[cfg(not(feature = "personal-community-testing"))]
+        {
+            true
+        }
+    }
+
     fn community_button(
         &self,
         cx: &Context<Self>,
@@ -43,11 +54,11 @@ impl Studio {
             Review::LearnMore => (
                 "About Community icons",
                 format!(
-                    "{} reviewed Sameera icons. {} {} Selected Sameera icons are downloaded from GitHub and cached for offline reuse.",
+                    "{} reviewed Sameera icons. {} {} Visible Sameera previews load automatically from GitHub and are cached for offline use.",
                     self.community.page.as_ref().map_or(0, |p| p.reviewed_total),
                     source::SAMEERA_CREDIT,
                     if cfg!(feature = "personal-community-testing") {
-                        "Folder11 and Minecraft11 are available only under Personal test sources; their artwork is not bundled and cannot be exported."
+                        "Use the source selector to browse Folder11 or Minecraft11 for personal testing. Their artwork is not bundled or exportable."
                     } else {
                         "Folder11 and Minecraft11 aren’t included in this build."
                     }
@@ -106,13 +117,18 @@ impl Studio {
             column()
                 .gap(px(4.))
                 .child(heading("Community icons"))
-                .child(self.hint(
-                    "Choose an icon to preview it. Apply it directly or save it to My Icons.",
-                )),
+                .child(self.hint(if self.viewing_sameera() {
+                    "Select an icon to apply it. Save or view the original from its tile."
+                } else {
+                    "Select an icon to preview it, save it to My Icons, or view the original."
+                })),
         );
         #[cfg(feature = "personal-community-testing")]
         {
-            main = main.child(self.personal_community_view(cx));
+            main = main.child(self.community_sources(cx));
+            if !self.viewing_sameera() {
+                return main.child(self.personal_community_view(cx));
+            }
         }
         let Some(page) = state.page.as_ref() else {
             return main
@@ -258,7 +274,7 @@ impl Studio {
                     true,
                 ));
         }
-        if loading {
+        if loading && page.items.is_empty() {
             return main.child(self.hint("Checking local previews…"));
         }
         if page.items.is_empty() {
@@ -283,7 +299,7 @@ impl Studio {
                 ));
         }
 
-        let next = page.offset.saturating_add(source::PAGE_SIZE);
+        let next = page.offset.saturating_add(state.grid.capacity);
         main = main.child(
             row()
                 .justify_between()
@@ -301,7 +317,7 @@ impl Studio {
                                 cx,
                                 "community-page-prev",
                                 "Previous",
-                                Action::Page(page.offset.saturating_sub(source::PAGE_SIZE)),
+                                Action::Page(page.offset.saturating_sub(state.grid.capacity)),
                                 Style::Ghost,
                                 page.offset > 0,
                             ))
@@ -316,81 +332,31 @@ impl Studio {
                     )
                 }),
         );
-        if let Some(item) = state.selection() {
-            let cached = state.images.contains_key(item.id);
-            main = main.child(
-                column()
-                    .gap(px(5.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(11.))
-                    .bg(rgb(t.surface))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .justify_between()
-                            .child(label(item.name))
-                            .child(self.hint(if cached {
-                                "Available offline".into()
-                            } else {
-                                format!("{} from GitHub", bytes_label(item.download_bytes))
-                            })),
-                    )
-                    .child(self.hint(format!("{} · Sameera and contributors", item.group.title())))
-                    .when_some(item.cache_note.as_deref(), |el, note| {
-                        el.child(self.hint(note).text_color(rgb(t.warning)))
-                    })
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .when(cached, |el| {
-                                el.child(self.community_button(
-                                    cx,
-                                    "community-save-icon",
-                                    "Save to My Icons",
-                                    Action::SaveToLibrary,
-                                    Style::Normal,
-                                    true,
-                                ))
-                            })
-                            .when(!cached, |el| {
-                                el.child(self.community_button(
-                                    cx,
-                                    "community-download-icon",
-                                    "Try download again",
-                                    Action::RetrySelected,
-                                    Style::Primary,
-                                    online,
-                                ))
-                            })
-                            .child(self.community_button(
-                                cx,
-                                "community-art-source",
-                                "View original",
-                                Action::ArtworkSource,
-                                Style::Ghost,
-                                true,
-                            )),
-                    ),
-            );
-        }
-        main.child(
-            row()
-                .gap(px(8.))
-                .flex_wrap()
-                .children(page.items.iter().map(|item| {
-                    let selected = Some(item.id) == state.selected;
-                    let action = Action::Select(item.id);
-                    let cached = state.images.get(item.id).cloned();
-                    let ready = cached.is_some();
-                    self.action(
+        let tiles = div()
+            .grid()
+            .grid_cols(state.grid.columns)
+            .gap(px(layout::COMMUNITY_GAP))
+            .w_full()
+            .children(page.items.iter().map(|item| {
+                let selected = Some(item.id) == state.selected;
+                let action = Action::Select(item.id);
+                let cached = state.images.get(item.id).cloned();
+                let ready = cached.is_some();
+                let status = state.thumbnail_status(item.id);
+                let name = format!(
+                    "{} · {} · Sameera and contributors · {status}",
+                    item.name,
+                    item.group.title()
+                );
+                let preview = self
+                    .action(
                         cx,
                         format!("community-item-{}", item.id),
-                        format!("Select {}", item.name),
+                        format!("Select {name}"),
                         Cmd::Community(action),
-                        true,
+                        !loading,
                     )
-                    .when(self.busy.is_none(), |el| {
+                    .when(self.busy.is_none() && !loading, |el| {
                         el.on_key_down(cx.listener(move |this, event, w, cx| {
                             if activated(event) {
                                 this.command(Cmd::Community(action), w, cx);
@@ -398,41 +364,124 @@ impl Studio {
                             }
                         }))
                     })
+                    .tooltip(super::symbols_grid::caption(name, t))
                     .aria_selected(selected)
-                    .flex_none()
-                    .w(px(119.))
-                    .h(px(140.))
-                    .p(px(7.))
+                    .w_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex_1()
+                    .p(px(3.))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(5.))
-                    .bg(rgb(if selected { t.tint } else { t.surface }))
-                    .when(selected, |el| el.border_color(rgb(t.accent)))
+                    .gap(px(2.))
                     .child(
                         div()
-                            .size(px(67.))
+                            .size(px(60.))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when_some(cached, |el, picture| el.child(img(picture).size(px(67.))))
-                            .when(!ready, |el| el.child(glyph(Glyph::Folder, t.dim, 31.))),
+                            .when_some(cached, |el, p| el.child(img(p).size(px(60.))))
+                            .when(!ready, |el| el.child(glyph(Glyph::Folder, t.dim, 29.))),
                     )
                     .child(
                         label(item.name)
                             .text_size(px(13.))
-                            .line_height(px(16.))
+                            .line_height(px(15.))
                             .text_center()
                             .line_clamp(2),
-                    )
-                    .child(
-                        self.hint(if ready { "Offline" } else { "Not downloaded" })
+                    );
+                let details = item.cache_note.as_deref().unwrap_or(status);
+                let mut card = column()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(layout::COMMUNITY_TILE_HEIGHT))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if selected {
+                        rgb(t.accent)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(rgb(if selected { t.tint } else { t.surface }))
+                    .items_center()
+                    .gap(px(0.))
+                    .pb(px(4.))
+                    .child(preview);
+                if selected {
+                    // Sibling buttons, not clickable children of a button. Tab,
+                    // screen readers, and direct Apply all retain their own targets.
+                    let quick =
+                        |suffix: &'static str, title: &'static str, icon, action, enabled| {
+                            let enabled = enabled && self.busy.is_none() && !loading;
+                            self.action(
+                                cx,
+                                format!("community-{suffix}-{}", item.id),
+                                format!("{title}: {}", item.name),
+                                Cmd::Community(action),
+                                enabled,
+                            )
+                            .size(px(30.))
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .tooltip(super::symbols_grid::caption(title.into(), t))
+                            .when(enabled, |el| {
+                                el.on_key_down(cx.listener(move |this, event, w, cx| {
+                                    if activated(event) {
+                                        this.command(Cmd::Community(action), w, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                            })
+                            .child(glyph(icon, t.ink, 16.))
+                        };
+                    card = card.child(
+                        row()
+                            .gap(px(6.))
+                            .h(px(30.))
+                            .justify_center()
+                            .child(if ready {
+                                quick(
+                                    "save",
+                                    "Save to My Icons",
+                                    Glyph::Save,
+                                    Action::SaveToLibrary,
+                                    true,
+                                )
+                            } else {
+                                quick(
+                                    "retry",
+                                    "Retry preview",
+                                    Glyph::Redo,
+                                    Action::RetrySelected,
+                                    online,
+                                )
+                            })
+                            .child(quick(
+                                "original",
+                                "View original",
+                                Glyph::External,
+                                Action::ArtworkSource,
+                                true,
+                            )),
+                    );
+                } else {
+                    card = card.child(
+                        self.hint(details)
                             .text_size(px(10.))
-                            .line_height(px(13.)),
-                    )
-                })),
-        )
+                            .line_height(px(14.))
+                            .px(px(3.))
+                            .w_full()
+                            .text_center()
+                            .truncate(),
+                    );
+                }
+                card
+            }));
+        main.child(self.observe_community_tiles(tiles, cx))
     }
 }
 

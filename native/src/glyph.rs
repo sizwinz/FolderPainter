@@ -27,6 +27,7 @@ pub enum Glyph {
     Label,
     Star,
     Chevron,
+    External,
 }
 
 impl Glyph {
@@ -74,6 +75,9 @@ impl Glyph {
             Self::Label => r#"<path d="M5.5 6.3V4.9h13v1.4M12 5v14.1m-3.4 0h6.8"/>"#,
             Self::Star => {
                 r#"<path d="m12 3.9 2.5 5 5.6.8-4.1 3.9 1 5.7-5-2.7-5 2.7 1-5.7-4.1-3.9 5.6-.8L12 3.9Z"/>"#
+            }
+            Self::External => {
+                r#"<path d="M13.3 4.5h6.2v6.2m-.3-5.9-8.4 8.4M9.5 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3.5"/>"#
             }
             Self::Chevron => r#"<path d="m9 6.4 5.7 5.6L9 17.6"/>"#,
         }

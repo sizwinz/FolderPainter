@@ -47,9 +47,58 @@ impl Default for SymbolGrid {
     }
 }
 
+/// One page fills the available pane with whole artwork rows, including a
+/// final partially visible row. Fetching covers visible tiles only.
+pub(super) const COMMUNITY_TILE_HEIGHT: f32 = 140.;
+pub(super) const COMMUNITY_GAP: f32 = 8.;
+const COMMUNITY_LIMIT: usize = 72;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CommunityGrid {
+    pub columns: u16,
+    pub capacity: usize,
+}
+impl Default for CommunityGrid {
+    fn default() -> Self {
+        Self::for_viewport(1120., 746.)
+    }
+}
+impl CommunityGrid {
+    pub(super) fn for_viewport(width: f32, height: f32) -> Self {
+        let compact = compact(width, height);
+        let room = if compact {
+            width - 56.
+        } else {
+            width - 143. - browse_preview_width(width)
+        };
+        let columns =
+            (((room + COMMUNITY_GAP) / (119. + COMMUNITY_GAP)).floor() as usize).clamp(1, 16);
+        let height = height - if compact { 418. } else { 344. };
+        let rows = ((height / (COMMUNITY_TILE_HEIGHT + COMMUNITY_GAP)).ceil() as usize)
+            .clamp(2, COMMUNITY_LIMIT / columns);
+        Self {
+            columns: columns as u16,
+            capacity: rows * columns,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn community_artwork_uses_the_rest_of_the_pane() {
+        let desktop = CommunityGrid::for_viewport(1919., 1032.);
+        assert_eq!(desktop.columns, 10);
+        assert_eq!(desktop.capacity, 50);
+        for (w, h) in [(700., 520.), (900., 600.), (1120., 750.), (3840., 2160.)] {
+            let grid = CommunityGrid::for_viewport(w, h);
+            assert!(grid.capacity <= COMMUNITY_LIMIT);
+            assert_eq!(grid.capacity % usize::from(grid.columns), 0);
+        }
+        assert!(CommunityGrid::for_viewport(1919., 620.).capacity < desktop.capacity);
+    }
 
     #[test]
     fn wide_windows_use_the_available_height_with_a_bounded_full_row_count() {

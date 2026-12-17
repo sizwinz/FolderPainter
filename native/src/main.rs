@@ -208,6 +208,7 @@ enum Cmd {
 #[derive(Default)]
 struct Library {
     icons: Vec<LibraryIconView>,
+    starter_mask: saved_workspace::StarterMask,
     collections: Vec<LibraryCollection>,
     filter: Filter,
     page: usize,
@@ -330,8 +331,19 @@ impl Studio {
         let viewport = window.viewport_size();
         let symbol_grid =
             layout::SymbolGrid::for_viewport(f32::from(viewport.width), f32::from(viewport.height));
+        let community_grid = layout::CommunityGrid::for_viewport(
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        );
         cx.observe_window_bounds(window, |this, w, cx| {
             let viewport = w.viewport_size();
+            this.resize_community(
+                layout::CommunityGrid::for_viewport(
+                    f32::from(viewport.width),
+                    f32::from(viewport.height),
+                ),
+                cx,
+            );
             this.resize_symbols(f32::from(viewport.width), f32::from(viewport.height), cx);
         })
         .detach();
@@ -481,7 +493,7 @@ impl Studio {
             symbol_query,
             gallery_query,
             gallery: gallery_browse::Gallery::default(),
-            community: community_gallery::CommunityGallery::new(cx),
+            community: community_gallery::CommunityGallery::new(cx, community_grid),
             #[cfg(feature = "personal-community-testing")]
             personal_community: Default::default(),
             symbols: symbols::Symbols::for_grid(symbol_grid),
@@ -1570,10 +1582,16 @@ impl Studio {
             "Opening My Icons…",
             false,
             cx,
-            move |b| Ok((b.library(&q)?, b.collections()?)),
-            move |this, (items, collections), _| {
+            move |b| {
+                let mask = b.saved_workspace_mask()?;
+                let mut items = b.library(&q)?;
+                items.retain(|icon| !mask.hides(&icon.id));
+                Ok((items, b.collections()?, mask))
+            },
+            move |this, (items, collections, starter_mask), _| {
                 this.library = Library {
                     icons: items,
+                    starter_mask,
                     collections,
                     filter,
                     page: 0,

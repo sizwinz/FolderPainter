@@ -125,6 +125,10 @@ impl Studio {
             let Ok(id) = community::reviewed_icon_id(&item.id) else {
                 return;
             };
+            #[cfg(feature = "personal-community-testing")]
+            {
+                self.personal_community = Default::default();
+            }
             self.page = Page::Community;
             self.community.selected = Some(id);
             self.community.group = None;

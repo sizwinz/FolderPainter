@@ -453,8 +453,8 @@ impl Render for Studio {
         };
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
-            Page::Library | Page::Community | Page::Gallery => self.my_icons_view(cx),
-            Page::Packs => self.collections_view(cx),
+            Page::Library => self.library_view(cx),
+            Page::Community | Page::Gallery | Page::Packs => self.collections_view(cx),
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -601,9 +601,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
                 this.command(Cmd::Go(Page::Community), w, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &OpenPacks, w, cx| {
+                this.command(Cmd::Go(Page::Community), w, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
                 this.command(Cmd::Go(Page::Settings), w, cx)
             }))

@@ -22,4 +22,4 @@ Evidence for this patch is synthetic for binary downloads, applying to a disposa
 
 ## Native test entry point
 
-Build from the repository root with `cargo build --manifest-path native/Cargo.toml --locked --features personal-community-testing`. Open **My Icons → Community → Personal test sources**. Choose Folder11 or Minecraft11, read its notice, then opt in. Load the metadata index separately, use Previous and Next to browse, and select one item for preview. The undistributed lab build owns its own app identity and profile; stay on a disposable folder for Apply/Undo tests.
+Build from the repository root with `cargo build --manifest-path native/Cargo.toml --locked --features personal-community-testing`. Open **Icons & Packs → Community**. Use the source switcher for Sameera, Folder11, or Minecraft11. For Folder11 or Minecraft11, read its notice, then opt in. Load the metadata index separately, use Previous and Next to browse, and select one item for preview. The unsigned rewrite-branch test build uses its own app identity and profile; stay on a disposable folder for Apply/Undo tests.

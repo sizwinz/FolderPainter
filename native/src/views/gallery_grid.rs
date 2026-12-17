@@ -5,7 +5,7 @@ impl Studio {
         let t = self.theme;
         let state = &self.gallery;
         let heading = column().gap(px(5.))
-            .child(heading("Folder Gallery"))
+            .child(heading("Starter & Pack Artwork"))
             .child(self.hint("Ready-to-use, full-color folder icons. For artwork you can recolor and layer, open Icons & Packs → Symbols."))
             .child(row().flex_wrap().children(
                 std::iter::once((None, "All artwork".to_owned())).chain(

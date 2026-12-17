@@ -95,13 +95,17 @@ impl Studio {
             .flex_none()
             .children(pages.map(|(page, icon)| {
                 let selected = page == self.page
-                    || (page == Page::Library
+                    || (page == Page::Packs
                         && matches!(self.page, Page::Community | Page::Gallery));
                 self.action(
                     cx,
                     page.name(),
                     page.name(),
-                    Cmd::Go(page),
+                    Cmd::Go(if page == Page::Packs {
+                        Page::Community
+                    } else {
+                        page
+                    }),
                     self.bridge.is_some() || matches!(page, Page::Colors | Page::Create),
                 )
                 .role(Role::Tab)

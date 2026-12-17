@@ -175,7 +175,7 @@ impl Studio {
             let (status, action, command) = if p.update_available {
                 ("Update available", "Update", Cmd::Install(p.id.clone()))
             } else if p.installed_version.is_some() {
-                ("Installed", "Open My Icons", Cmd::Go(Page::Library))
+                ("Installed", "Browse artwork", Cmd::Go(Page::Gallery))
             } else {
                 ("Not installed", "Install", Cmd::Install(p.id.clone()))
             };

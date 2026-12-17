@@ -27,8 +27,8 @@ impl Page {
         match self {
             Self::Colors => "Colors",
             Self::Create => "Create",
-            Self::Library | Self::Community | Self::Gallery => "My Icons",
-            Self::Packs => "Icons & Packs",
+            Self::Library => "My Icons",
+            Self::Packs | Self::Community | Self::Gallery => "Icons & Packs",
             Self::History => "History",
             Self::Settings => "Settings",
         }

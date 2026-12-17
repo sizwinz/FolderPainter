@@ -8,6 +8,7 @@ pub mod history_preview;
 pub mod legacy_design;
 pub mod library_edits;
 pub mod local_packs;
+pub mod saved_workspace;
 
 #[cfg(feature = "bundled-catalog")]
 pub mod catalog;

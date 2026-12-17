@@ -1,44 +1,6 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn my_icons_view(&self, cx: &Context<Self>) -> Div {
-        if self.page == Page::Library && self.library_admin.review.is_some() {
-            return self.library_view(cx);
-        }
-        let tabs = self.segmented().children(
-            [
-                (Page::Library, "Saved"),
-                (Page::Community, "Community"),
-                (Page::Gallery, "Starter & Pack Artwork"),
-            ]
-            .map(|(page, title)| {
-                let selected = page == self.page;
-                self.button(
-                    cx,
-                    title,
-                    title,
-                    Cmd::Go(page),
-                    if selected {
-                        Style::Active
-                    } else {
-                        Style::Ghost
-                    },
-                    true,
-                )
-                .role(Role::Tab)
-                .aria_selected(selected)
-            }),
-        );
-        column()
-            .flex_none()
-            .child(row().px(px(20.)).pt(px(16.)).child(tabs))
-            .child(match self.page {
-                Page::Community => self.community_view(cx),
-                Page::Gallery => self.gallery_view(cx),
-                _ => self.library_view(cx),
-            })
-    }
-
     pub(super) fn library_view(&self, cx: &Context<Self>) -> Div {
         if let Some(review) = self.library_review_view(cx) {
             return review;
@@ -77,12 +39,15 @@ impl Studio {
             );
         }
         for (i, c) in lib.collections.iter().enumerate() {
+            let Some(count) = lib.starter_mask.visible_count(c) else {
+                continue;
+            };
             let f = Filter::Collection(c.id.clone());
             filters = filters.child(
                 self.button(
                     cx,
                     ("collection", i),
-                    format!("{} · {}", c.name, c.icon_count),
+                    format!("{} · {count}", c.name),
                     Cmd::Filter(f.clone()),
                     if lib.filter == f {
                         Style::Active
@@ -266,7 +231,7 @@ impl Studio {
                             cx,
                             "packs",
                             "Browse packs",
-                            Cmd::Go(Page::Packs),
+                            Cmd::Section(symbols::Section::Packs),
                             Style::Normal,
                             true,
                         )),
