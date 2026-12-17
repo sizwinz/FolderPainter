@@ -3,7 +3,7 @@ use super::*;
 impl Studio {
     fn slider(&self, cx: &Context<Self>, ch: Channel) -> Div {
         let t = self.theme;
-        let value = ch.read(&self.design);
+        let value = ch.read_exact(&self.design);
         let (min, max) = ch.limits();
         let original = hsla(
             self.design.hue / 360.,
@@ -19,7 +19,7 @@ impl Studio {
                 let width = (f32::from(b.size.width) - 16.).max(1.);
                 let origin = b.origin.x + px(8.);
                 let y = b.origin.y + b.size.height * 0.5;
-                let progress = ((value - min) as f32 / (max - min) as f32).clamp(0., 1.);
+                let progress = ((value - min as f32) / (max - min) as f32).clamp(0., 1.);
                 let x = origin + px(width * progress);
                 let steps = if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness)
                 {
@@ -94,16 +94,16 @@ impl Studio {
                 }),
             )
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                let step = if e.keystroke.modifiers.shift { 10 } else { 1 };
-                let value = ch.read(&this.design);
+                let step = if e.keystroke.modifiers.shift { 10. } else { 1. };
+                let value = ch.read_exact(&this.design);
                 let v = match e.keystroke.key.as_str() {
                     "left" | "down" => value - step,
                     "right" | "up" => value + step,
-                    "home" => min,
-                    "end" => max,
+                    "home" => min as f32,
+                    "end" => max as f32,
                     _ => return,
                 };
-                this.set_channel(ch, v, cx);
+                this.set_exact_channel(ch, v.clamp(min as f32, max as f32), cx);
                 cx.stop_propagation();
             }))
             .child(bar);
@@ -114,8 +114,56 @@ impl Studio {
                 row()
                     .justify_between()
                     .child(label(ch.label()))
-                    .child(self.hint(format!("{value}{}", ch.unit()))),
+                    .when(ch.is_placement(), |row| {
+                        row.child(
+                            self.button(
+                                cx,
+                                format!("edit-{ch:?}"),
+                                format!("{}{}", (value * 100.).round() / 100., ch.unit()),
+                                Cmd::EditPlacement(ch),
+                                Style::Ghost,
+                                true,
+                            )
+                            .h(px(29.))
+                            .aria_label(format!(
+                                "Enter exact {} ({})",
+                                ch.label(),
+                                ch.unit()
+                            )),
+                        )
+                    })
+                    .when(!ch.is_placement(), |row| {
+                        row.child(self.hint(format!("{}{}", value.round(), ch.unit())))
+                    }),
             )
+            .when(self.placement_edit == Some(ch), |el| {
+                el.child(
+                    column()
+                        .gap(px(5.))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .child(div().w(px(112.)).child(self.placement_field.clone()))
+                                .child(self.button(
+                                    cx,
+                                    "commit",
+                                    "Use value",
+                                    Cmd::CommitPlacementValue,
+                                    Style::Normal,
+                                    true,
+                                ))
+                                .child(self.button(
+                                    cx,
+                                    "cancel-entry",
+                                    "Cancel",
+                                    Cmd::ClosePlacementValue,
+                                    Style::Ghost,
+                                    true,
+                                )),
+                        )
+                        .child(self.hint(format!("{min}–{max} {}", ch.unit()))),
+                )
+            })
             .child(row().child(track))
     }
 
@@ -495,6 +543,22 @@ impl Studio {
                     Layer::Label => self.label_fields(cx),
                     Layer::Photo => self.image_fields(cx, true),
                     Layer::Sticker => self.image_fields(cx, false),
+                })
+                .when(self.arrange_layer(cx).is_some(), |body| {
+                    body.child(
+                        row()
+                            .flex_wrap()
+                            .justify_between()
+                            .child(self.hint("Select a value to enter exact numbers."))
+                            .child(self.button(
+                                cx,
+                                "reset-placement",
+                                "Reset placement",
+                                Cmd::ResetPlacement,
+                                Style::Ghost,
+                                true,
+                            )),
+                    )
                 })
                 .child(self.divider())
                 .child(self.layers(cx));

@@ -6,6 +6,8 @@ mod input;
 mod label;
 mod model;
 mod picture;
+mod placement;
+mod placement_ctl;
 mod preview;
 mod sample;
 mod symbols;
@@ -22,6 +24,8 @@ use gpui_platform::application;
 use input::{InputEvent, TextInput};
 use model::*;
 use picture::{Picture, picture};
+use placement::Placement;
+use placement_ctl::CanvasDrag;
 use preview::{Frame, Latest, Mode, Source};
 use std::{path::PathBuf, time::Duration};
 use views::Theme;
@@ -108,6 +112,12 @@ enum Cmd {
     RemoveCover,
     RemoveSticker,
     ToggleEmojiPicker,
+    ToggleLargeCanvas,
+    UndoPlacement,
+    ResetPlacement,
+    EditPlacement(Channel),
+    CommitPlacementValue,
+    ClosePlacementValue,
     ToggleFit,
     ToggleTint,
     RemoveLabel,
@@ -191,6 +201,12 @@ struct Studio {
     layer: Layer,
     emoji_picker: Option<Entity<EmojiPicker>>,
     emoji_focus: FocusHandle,
+    placement_focus: FocusHandle,
+    canvas_drag: Option<CanvasDrag>,
+    placement_undo: Option<(Layer, Placement)>,
+    large_canvas: bool,
+    placement_edit: Option<Channel>,
+    placement_field: Entity<TextInput>,
     showing_before: bool,
     presets: Vec<PresetColor>,
     swatches: Vec<Picture>,
@@ -241,6 +257,25 @@ impl Studio {
         hex.update(cx, |input, cx| input.set_label("Folder color hex", cx));
         let badge = cx.new(|cx| TextInput::new("Text or emoji", "", cx));
         let search = cx.new(|cx| TextInput::new("Search your icons", "", cx));
+        let placement_field = cx.new(|cx| TextInput::new("Exact value", "", cx));
+        cx.subscribe(&placement_field, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submitted) {
+                this.commit_placement_value(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, w, cx| {
+            if !w.is_window_active() {
+                this.finish_canvas_drag(false, w, cx);
+                this.slider = None;
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this, w, cx| {
+            this.finish_canvas_drag(false, w, cx);
+            this.slider = None;
+        })
+        .detach();
         let symbol_query = cx.new(|cx| TextInput::new("Search symbols, e.g. camera", "", cx));
         cx.subscribe(&symbol_query, |this, _, event: &InputEvent, cx| {
             if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols {
@@ -303,6 +338,12 @@ impl Studio {
             layer: Layer::Label,
             emoji_picker: None,
             emoji_focus: cx.focus_handle(),
+            placement_focus: cx.focus_handle(),
+            canvas_drag: None,
+            placement_undo: None,
+            large_canvas: false,
+            placement_edit: None,
+            placement_field,
             showing_before: false,
             default_icon: picture(
                 include_bytes!("../../src-tauri/assets/windows_default_folder.png").to_vec(),
@@ -439,7 +480,11 @@ impl Studio {
     }
 
     fn preview_ready(&self) -> bool {
-        self.preview.is_some() && !self.preview_updates.waiting() && self.preview_problem.is_none()
+        self.preview.is_some()
+            && !self.preview_updates.waiting()
+            && self.preview_problem.is_none()
+            && self.canvas_drag.is_none()
+            && self.placement_edit.is_none()
     }
 
     fn request_preview(&mut self, source: Source, mode: Mode, cx: &mut Context<Self>) {
@@ -569,6 +614,8 @@ impl Studio {
                     Layer::Color
                 };
                 this.design = d;
+                this.placement_undo = None;
+                this.placement_edit = None;
                 this.page = Page::Create;
                 this.badge
                     .update(cx, |input, cx| input.set_value(&text, cx));
@@ -624,10 +671,29 @@ impl Studio {
         }
     }
     fn set_channel(&mut self, ch: Channel, value: i32, cx: &mut Context<Self>) {
-        if self.busy.is_some() || ch.read(&self.design) == ch.clamp(value) {
+        let value = ch.clamp(value) as f32;
+        self.set_exact_channel(ch, value, cx);
+    }
+
+    fn set_exact_channel(&mut self, ch: Channel, value: f32, cx: &mut Context<Self>) {
+        if self.busy.is_some()
+            || self.modal.is_some()
+            || self.canvas_drag.is_some()
+            || ch.read_exact(&self.design) == value
+        {
             return;
         }
-        ch.write(&mut self.design, value);
+        let before = if self.page == Page::Create && ch.is_placement() {
+            Placement::read(self.layer, &self.design)
+        } else {
+            None
+        };
+        ch.write_exact(&mut self.design, value);
+        if let Some(previous) = before
+            && Placement::read(self.layer, &self.design) != Some(previous)
+        {
+            self.placement_undo = Some((self.layer, previous));
+        }
         if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness) {
             self.sync_hex(cx);
         }
@@ -639,6 +705,44 @@ impl Studio {
         }
     }
 
+    fn edit_placement_value(&mut self, ch: Channel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Create || !ch.is_placement() {
+            return;
+        }
+        self.placement_edit = Some(ch);
+        let value = ch.read_exact(&self.design).to_string();
+        self.placement_field.update(cx, |field, cx| {
+            field.set_label(format!("{} in {}", ch.label(), ch.unit()), cx);
+            field.set_value(&value, cx);
+        });
+        let handle = self.placement_field.clone();
+        window.on_next_frame(move |window, cx| {
+            let focus = gpui::Focusable::focus_handle(&handle, cx);
+            focus.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_placement_value(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.modal.is_some() || self.page != Page::Create {
+            return;
+        }
+        let Some(channel) = self.placement_edit else {
+            return;
+        };
+        let text = self.placement_field.read(cx).value();
+        match channel.parse_exact(text) {
+            Ok(value) => {
+                self.placement_edit = None;
+                self.set_exact_channel(channel, value, cx);
+                cx.notify();
+            }
+            Err(e) => {
+                self.notice = Notice::Warn(e);
+                cx.notify();
+            }
+        }
+    }
     fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
         let folders = matches!(
             what,
@@ -768,6 +872,7 @@ impl Studio {
                     move |_| NativeBridge::prepare_design(&d),
                     move |this, d, cx| {
                         this.design = d;
+                        this.placement_undo = None;
                         if what == Pick::Sticker {
                             this.emoji_picker = None;
                         }
@@ -809,6 +914,7 @@ impl Studio {
                         cx,
                         move |_| emoji_picker::render_emoji(emoji),
                         move |this, png, cx| {
+                            this.placement_undo = None;
                             this.design.selected_emoji = Some(emoji.into());
                             this.design.sticker_path = None;
                             this.design.sticker_data_url = Some(format!(
@@ -1106,6 +1212,7 @@ impl Studio {
         self.selection_page = None;
         self.results = None;
         self.emoji_picker = None;
+        self.placement_edit = None;
         self.symbols.task = None;
         self.slider = None;
         self.showing_before = false;
@@ -1136,6 +1243,12 @@ impl Studio {
         }
     }
     fn command(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas_drag.is_some() {
+            if matches!(cmd, Cmd::CancelReview) {
+                self.finish_canvas_drag(true, window, cx);
+            }
+            return;
+        }
         if self.modal.is_some() {
             match cmd {
                 Cmd::CancelReview => {
@@ -1157,7 +1270,21 @@ impl Studio {
         }
         match cmd {
             Cmd::Go(page) => self.go(page, cx),
+            Cmd::ToggleLargeCanvas => self.large_canvas = !self.large_canvas,
+            Cmd::UndoPlacement => self.placement_undo(cx),
+            Cmd::ResetPlacement => {
+                if let Some((layer, _)) = self.arrange_layer(cx) {
+                    self.write_placement(layer, Placement::defaults(layer), true, cx);
+                }
+            }
+            Cmd::EditPlacement(ch) => self.edit_placement_value(ch, window, cx),
+            Cmd::CommitPlacementValue => self.commit_placement_value(cx),
+            Cmd::ClosePlacementValue => {
+                self.placement_edit = None;
+                self.focus.focus(window, cx);
+            }
             Cmd::Layer(layer) => {
+                self.placement_edit = None;
                 if layer != Layer::Sticker {
                     self.emoji_picker = None;
                 }
@@ -1374,6 +1501,8 @@ impl Studio {
                 let c = color_for(&self.design);
                 self.design = Default::default();
                 self.emoji_picker = None;
+                self.placement_undo = None;
+                self.placement_edit = None;
                 tint(&mut self.design, &c);
                 self.badge.update(cx, |i, cx| i.set_value("", cx));
                 self.choose_design(cx);
@@ -1507,6 +1636,10 @@ impl Studio {
             Cmd::DismissNotice => self.notice = Notice::Quiet,
             Cmd::ShowNotice => {
                 self.open_modal(Modal::Notice(self.notice.text().to_owned()), window, cx)
+            }
+            Cmd::CancelReview if self.placement_edit.is_some() => {
+                self.placement_edit = None;
+                self.focus.focus(window, cx);
             }
             Cmd::ConfirmReview | Cmd::CancelReview => {}
         }

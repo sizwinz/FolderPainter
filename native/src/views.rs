@@ -12,6 +12,7 @@ use std::{cell::Cell, rc::Rc};
 mod browse;
 mod folder_list;
 mod inspector;
+mod placement_overlay;
 mod review;
 mod scene;
 mod stage;
@@ -326,12 +327,17 @@ impl Studio {
 
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
         self.emoji_picker.is_some()
+            || self.placement_edit.is_some()
             || [&self.hex, &self.badge, &self.search, &self.symbol_query]
                 .iter()
                 .any(|f| f.focus_handle(cx).is_focused(w))
     }
 
     fn undo_shortcut(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.placement_focus.is_focused(w) {
+            self.command(Cmd::UndoPlacement, w, cx);
+            return;
+        }
         if self.text_has_focus(w, cx) || self.selection_page.is_some() || self.results.is_some() {
             return;
         }
@@ -360,6 +366,8 @@ impl Render for Studio {
         };
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
+        self.placement_field
+            .update(cx, |field, cx| field.set_dark(t.dark, cx));
         if let Some(picker) = &self.emoji_picker {
             picker.update(cx, |p, cx| p.set_palette(t.emoji_palette(), cx));
         }
@@ -537,6 +545,7 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &UndoChange, w, cx| this.undo_shortcut(w, cx)))
             .on_action(cx.listener(|this, _: &RedoChange, w, cx| {
                 if !this.text_has_focus(w, cx)
+                    && !this.placement_focus.is_focused(w)
                     && this.selection_page.is_none()
                     && this.results.is_none()
                     && (this.target.is_some() || this.page == Page::History)

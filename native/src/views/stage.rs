@@ -285,19 +285,28 @@ impl Studio {
             )
     }
 
-    fn hero_image(&self, side: f32) -> Div {
+    fn hero_image(&self, side: f32, cx: &Context<Self>, controls: bool) -> Div {
         let image = if self.showing_before {
             Some(self.before_image().clone())
         } else {
             self.preview.clone()
         };
         div()
+            .relative()
             .size(px(side))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .when_some(image.clone(), |el, p| el.child(img(p).size_full()))
+            .when_some(
+                if controls {
+                    self.arrange_layer(cx)
+                } else {
+                    None
+                },
+                |el, (layer, p)| el.child(self.placement_overlay(cx, layer, p)),
+            )
             .when(image.is_none(), |el| {
                 el.child(self.hint(if self.preview_job.is_some() {
                     "Updating…"
@@ -520,7 +529,10 @@ impl Studio {
             .items_center()
             .justify_center()
             .child(self.comparison(cx))
-            .child(self.hero_image(side))
+            .child(self.hero_image(side, cx, true))
+            .when(self.arrange_layer(cx).is_some(), |el| {
+                el.child(self.placement_help(cx))
+            })
             .child(
                 heading(title)
                     .text_size(px(if narrow { 23. } else { 33. }))
@@ -575,7 +587,7 @@ impl Studio {
                     .gap(px(12.))
                     .child(img(self.before_image().clone()).size(px(38.)).flex_none())
                     .child(glyph(Glyph::Arrow, t.dim, 15.))
-                    .child(self.hero_image(78.))
+                    .child(self.hero_image(78., cx, false))
                     .child(
                         column()
                             .flex_1()
@@ -585,6 +597,34 @@ impl Studio {
                     )
                     .child(self.primary_action(cx)),
             );
+        if self.arrange_layer(cx).is_some() {
+            banner = banner.child(
+                row().justify_end().child(
+                    self.button(
+                        cx,
+                        "large-canvas",
+                        if self.large_canvas {
+                            "Close large preview"
+                        } else {
+                            "Arrange on preview"
+                        },
+                        Cmd::ToggleLargeCanvas,
+                        Style::Normal,
+                        true,
+                    )
+                    .aria_selected(self.large_canvas),
+                ),
+            );
+            if self.large_canvas {
+                banner = banner.child(
+                    column()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(self.hero_image(204., cx, true))
+                        .child(self.placement_help(cx)),
+                );
+            }
+        }
         if let Some(target) = &self.target {
             banner = banner.child(self.scope_controls(cx, target));
         } else {

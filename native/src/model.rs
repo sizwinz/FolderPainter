@@ -67,13 +67,17 @@ impl Channel {
     pub fn limits(self) -> (i32, i32) {
         match self {
             Self::Hue => (0, 359),
-            Self::CoverSize => (20, 300),
+            Self::CoverSize => (20, 500),
             Self::StickerSize => (15, 100),
             Self::TextSize => (35, 270),
             Self::CoverRotation | Self::StickerRotation | Self::TextRotation => (-180, 180),
-            Self::TextX => (-110, 110),
-            Self::TextY => (-90, 90),
-            Self::CoverX | Self::CoverY | Self::StickerX | Self::StickerY => (-100, 100),
+
+            Self::CoverX
+            | Self::CoverY
+            | Self::StickerX
+            | Self::StickerY
+            | Self::TextX
+            | Self::TextY => (-256, 256),
             _ => (0, 100),
         }
     }
@@ -83,7 +87,7 @@ impl Channel {
         v.clamp(min, max)
     }
 
-    pub fn read(self, d: &DesignOptions) -> i32 {
+    pub fn read_exact(self, d: &DesignOptions) -> f32 {
         match self {
             Self::Hue => d.hue,
             Self::Saturation => d.saturation * 100.,
@@ -102,11 +106,11 @@ impl Channel {
             Self::TextY => d.text_offset_y.unwrap_or_default(),
             Self::TextRotation => d.text_rotation_deg.unwrap_or_default(),
         }
-        .round() as i32
     }
 
-    pub fn write(self, d: &mut DesignOptions, value: i32) {
-        let v = self.clamp(value) as f32;
+    pub fn write_exact(self, d: &mut DesignOptions, value: f32) {
+        let (min, max) = self.limits();
+        let v = value.clamp(min as f32, max as f32);
         match self {
             Self::Hue => d.hue = v,
             Self::Saturation => d.saturation = v / 100.,
@@ -125,6 +129,27 @@ impl Channel {
             Self::TextY => d.text_offset_y = Some(v),
             Self::TextRotation => d.text_rotation_deg = Some(v),
         }
+    }
+
+    pub fn is_placement(self) -> bool {
+        !matches!(self, Self::Hue | Self::Saturation | Self::Lightness)
+    }
+
+    pub fn parse_exact(self, text: &str) -> Result<f32, String> {
+        let (min, max) = self.limits();
+        let value = text.trim();
+        let value = value.strip_suffix(self.unit()).unwrap_or(value).trim();
+        value
+            .parse::<f32>()
+            .ok()
+            .filter(|v| (min as f32..=max as f32).contains(v))
+            .ok_or_else(|| {
+                format!(
+                    "Enter {} between {min} and {max} {}.",
+                    self.label().to_lowercase(),
+                    self.unit()
+                )
+            })
     }
 
     pub fn unit(self) -> &'static str {
@@ -581,8 +606,8 @@ mod tests {
     #[test]
     fn color_values_stay_in_bounds() {
         let mut d = DesignOptions::default();
-        Channel::Hue.write(&mut d, 900);
-        Channel::Opacity.write(&mut d, -4);
+        Channel::Hue.write_exact(&mut d, 900.);
+        Channel::Opacity.write_exact(&mut d, -4.);
         assert_eq!(d.hue, 359.);
         assert_eq!(d.sticker_opacity, 0.);
         assert!(from_hex("12").is_err());
@@ -623,6 +648,20 @@ mod tests {
             stored
         );
     }
+    #[test]
+    fn manual_placement_retains_fractional_values_and_rejects_invalid_input() {
+        let mut d = DesignOptions::default();
+        let v = Channel::TextX.parse_exact("12.25 px").unwrap();
+        Channel::TextX.write_exact(&mut d, v);
+        let v = Channel::CoverRotation.parse_exact("-45°").unwrap();
+        Channel::CoverRotation.write_exact(&mut d, v);
+        assert_eq!(d.text_offset_x, Some(12.25));
+        assert_eq!(d.cover_rotation_deg, Some(-45.));
+        assert!(Channel::CoverRotation.parse_exact("NaN").is_err());
+        assert!(Channel::CoverRotation.parse_exact("181").is_err());
+        assert!(Channel::TextY.parse_exact("-257").is_err());
+    }
+
     #[test]
     fn recursive_review_names_root_and_scope() {
         let t = Target {
