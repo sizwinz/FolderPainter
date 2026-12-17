@@ -27,6 +27,9 @@ mod views;
 
 use base64::Engine as _;
 use emoji_picker::{EmojiPicker, EmojiPickerEvent};
+use folderpainter_lib::commands::context_menu::native::{
+    NativeExplorerAction, NativeExplorerStatus,
+};
 use folderpainter_lib::native_bridge::*;
 use gpui::{
     Bounds, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, Task,
@@ -98,6 +101,10 @@ enum Cmd {
     Layer(Layer),
     Compare(bool),
     Go(Page),
+    InspectExplorer,
+    ReviewExplorer(NativeExplorerAction),
+    ConfirmExplorer,
+    CancelExplorer,
     Pick(Pick),
     ClearTarget,
     Manage(usize),
@@ -241,6 +248,8 @@ enum Modal {
 }
 
 struct Studio {
+    explorer_status: Option<NativeExplorerStatus>,
+    explorer_review: Option<NativeExplorerAction>,
     profile: Option<launch_ui::Profile>,
     focus: FocusHandle,
     modal: Option<Modal>,
@@ -420,6 +429,8 @@ impl Studio {
             cancel_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
             return_focus: None,
+            explorer_status: None,
+            explorer_review: None,
             bridge: None,
             active: None,
             settings: LibrarySettings::default(),
@@ -1562,6 +1573,8 @@ impl Studio {
         );
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        self.explorer_status = None;
+        self.explorer_review = None;
         if p != Page::History {
             self.history_cards.task = None;
         }
@@ -1646,6 +1659,50 @@ impl Studio {
         }
         match cmd {
             Cmd::Go(page) => self.go(page, cx),
+            Cmd::InspectExplorer if self.explorer_controls_available() => {
+                self.explorer_status = None;
+                self.explorer_review = None;
+                self.run(
+                    "Checking Explorer setup",
+                    false,
+                    cx,
+                    |b| b.explorer_status(),
+                    |s, status, _| s.explorer_status = Some(status),
+                );
+            }
+            Cmd::ReviewExplorer(action) if self.explorer_controls_available() => {
+                if self
+                    .explorer_status
+                    .as_ref()
+                    .is_some_and(|status| status.permits(action))
+                {
+                    self.explorer_review = Some(action);
+                    cx.notify();
+                }
+            }
+            Cmd::ConfirmExplorer if self.explorer_controls_available() => {
+                if let Some((action, shown)) =
+                    self.explorer_review.take().zip(self.explorer_status.take())
+                    && shown.permits(action)
+                {
+                    self.run(
+                        "Updating Explorer menu",
+                        false,
+                        cx,
+                        move |b| b.change_explorer_menu(&shown, action),
+                        |s, status, _| s.explorer_status = Some(status),
+                    );
+                }
+                cx.notify();
+            }
+            Cmd::CancelExplorer if self.explorer_controls_available() => {
+                self.explorer_review = None;
+                cx.notify();
+            }
+            Cmd::InspectExplorer
+            | Cmd::ReviewExplorer(_)
+            | Cmd::ConfirmExplorer
+            | Cmd::CancelExplorer => {}
             Cmd::GallerySource(source) => {
                 if self.page == Page::Gallery && self.gallery.source != source {
                     self.gallery.source = source;
