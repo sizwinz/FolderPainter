@@ -12,7 +12,9 @@ use std::{cell::Cell, rc::Rc};
 mod browse;
 mod folder_list;
 mod gallery_grid;
+pub(crate) mod history_conflict;
 mod inspector;
+mod library_admin;
 mod packs_local;
 mod placement_hold;
 mod placement_overlay;
@@ -257,7 +259,7 @@ impl Studio {
 
     fn notice_bar(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let problem = matches!(self.notice, Notice::Warn(_));
+        let problem = matches!(self.notice, Notice::Warn(_) | Notice::Conflict(_));
         let ink = if self.busy.is_some() {
             t.dim
         } else if problem {
@@ -310,7 +312,11 @@ impl Studio {
                 el.child(self.button(
                     cx,
                     "details",
-                    "Details",
+                    if matches!(self.notice, Notice::Conflict(_)) {
+                        "Review"
+                    } else {
+                        "Details"
+                    },
                     Cmd::ShowNotice,
                     Style::Ghost,
                     true,
@@ -331,6 +337,7 @@ impl Studio {
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
         self.emoji_picker.is_some()
             || self.pack_hub.has_focus(w, cx)
+            || self.library_admin.has_focus(w, cx)
             || self.placement_edit.is_some()
             || [
                 &self.hex,
@@ -348,6 +355,7 @@ impl Studio {
             || self.selection_page.is_some()
             || self.results.is_some()
             || !self.pack_hub.overview()
+            || self.library_admin.management_active()
         {
             return;
         }
@@ -386,6 +394,7 @@ impl Render for Studio {
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
         self.pack_hub.theme_fields(t.dark, cx);
+        self.library_admin.theme_fields(t.dark, cx);
         self.placement_field
             .update(cx, |field, cx| field.set_dark(t.dark, cx));
         if let Some(picker) = &self.emoji_picker {
@@ -409,7 +418,8 @@ impl Render for Studio {
             self.showing_before = false;
         }
         let painting = matches!(self.page, Page::Colors | Page::Create);
-        let browsing = matches!(self.page, Page::Library | Page::Gallery)
+        let browsing = self.page == Page::Gallery
+            || (self.page == Page::Library && self.library_admin.review.is_none())
             || (self.page == Page::Packs && self.pack_hub.overview());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
@@ -580,6 +590,7 @@ impl Render for Studio {
                     && this.selection_page.is_none()
                     && this.results.is_none()
                     && this.pack_hub.overview()
+                    && !this.library_admin.management_active()
                     && this.page != Page::Create
                     && (this.target.is_some() || this.page == Page::History)
                 {
@@ -610,6 +621,7 @@ impl Render for Studio {
                 if this.busy.is_some()
                     || this.modal.is_some()
                     || this.canvas_drag.is_some()
+                    || this.library_admin.review.is_some()
                     || (this.page == Page::Packs && !this.pack_hub.overview())
                 {
                     return;
@@ -639,14 +651,25 @@ impl Render for Studio {
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)
             .when_some(self.modal.as_ref(), |el, modal| match modal {
-                Modal::Change(change) => el.child(review::dialog(
+                Modal::Import(request) => el.child(review::dialog(
                     cx,
                     self,
-                    change,
+                    review::Review::Import(request),
                     compact,
                     &self.cancel_focus,
                     &self.confirm_focus,
                 )),
+                Modal::Change(change) => el.child(review::dialog(
+                    cx,
+                    self,
+                    review::Review::Change(change),
+                    compact,
+                    &self.cancel_focus,
+                    &self.confirm_focus,
+                )),
+                Modal::Conflict(state) => {
+                    el.child(history_conflict::dialog(cx, self, state, compact))
+                }
                 Modal::Notice(text) => el.child(review::notice_dialog(
                     cx,
                     self,

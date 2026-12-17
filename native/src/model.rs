@@ -1,4 +1,5 @@
 //! Editor and review state. No path is a target until it passes the native validator.
+use crate::views::history_conflict::HistoryConflict;
 use folderpainter_lib::native_bridge::{
     BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor, StickerLayer,
     UndoActionOutcome, catalog, gallery,
@@ -457,12 +458,14 @@ pub enum Notice {
     Hint(String),
     Good(String),
     Warn(String),
+    Conflict(HistoryConflict),
 }
 
 impl Notice {
     pub fn text(&self) -> &str {
         match self {
             Self::Quiet => "",
+            Self::Conflict(c) => c.summary(),
             Self::Good(s) | Self::Hint(s) | Self::Warn(s) => s,
         }
     }
@@ -493,7 +496,16 @@ impl Notice {
             r.rolled_back
         ))
     }
+    pub fn append_warning(&mut self, warning: String) {
+        match self {
+            Self::Conflict(c) => c.append_warning(&warning),
+            _ => *self = Self::Warn(format!("{} · {warning}", self.text())),
+        }
+    }
     pub fn history(r: &UndoActionOutcome, action: &str, root: &str) -> Self {
+        if let Some(c) = HistoryConflict::from_outcome(r, action, root) {
+            return Self::Conflict(c);
+        }
         if r.status == "completed" && r.conflicts.is_empty() {
             return Self::Good(format!("{action} · {root}"));
         }

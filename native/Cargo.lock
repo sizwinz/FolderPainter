@@ -1455,7 +1455,9 @@ dependencies = [
  "icu_properties",
  "image",
  "resvg",
+ "tempfile",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

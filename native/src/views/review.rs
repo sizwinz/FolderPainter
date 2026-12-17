@@ -71,15 +71,56 @@ impl ReviewCopy {
     }
 }
 
+pub(super) enum Review<'a> {
+    Change(&'a Change),
+    Import(&'a launch_ui::ImportReview),
+}
+
 pub(super) fn dialog(
     cx: &Context<Studio>,
     studio: &Studio,
-    change: &Change,
+    review: Review<'_>,
     compact: bool,
     cancel: &FocusHandle,
     confirm: &FocusHandle,
 ) -> impl IntoElement {
-    let copy = ReviewCopy::from_change(change);
+    let (copy, title, eyebrow, verb, location_label) = match review {
+        Review::Change(change) => (
+            ReviewCopy::from_change(change),
+            change.title(),
+            "Review change",
+            change.verb(),
+            "Destination",
+        ),
+        Review::Import(request) => {
+            let mut facts = vec![
+                ("Scope", request.scope().to_owned()),
+                ("Destination", "My Icons".into()),
+            ];
+            if let launch_ui::ImportReview::Directory {
+                skip_duplicates, ..
+            } = request
+            {
+                facts.push((
+                    "Duplicates",
+                    if *skip_duplicates { "Skip" } else { "Keep" }.into(),
+                ));
+            }
+            let copy = ReviewCopy {
+                destination: request.path().display().to_string(),
+                facts,
+                caution: "Continue adds icons to your library. It does not paint any folders.",
+                glyph: Glyph::Library,
+            };
+            (
+                copy,
+                "Import into My Icons?".into(),
+                "Review import",
+                "Continue",
+                "Source",
+            )
+        }
+    };
     let theme = studio.theme;
     let facts = column()
         .gap(px(0.))
@@ -113,7 +154,7 @@ pub(super) fn dialog(
                 .border_1()
                 .border_color(rgb(theme.edge))
                 .bg(rgb(theme.surface))
-                .child(studio.hint("Destination"))
+                .child(studio.hint(location_label))
                 .child(
                     label(copy.destination.clone())
                         .id("review-destination")
@@ -165,7 +206,7 @@ pub(super) fn dialog(
                 .button(
                     cx,
                     "review-confirm",
-                    change.verb(),
+                    verb,
                     Cmd::ConfirmReview,
                     Style::Primary,
                     true,
@@ -176,15 +217,7 @@ pub(super) fn dialog(
                 .min_w(px(86.)),
         );
 
-    sheet(
-        studio,
-        change.title(),
-        "Review change",
-        copy.glyph,
-        body,
-        buttons,
-        compact,
-    )
+    sheet(studio, title, eyebrow, copy.glyph, body, buttons, compact)
 }
 
 pub(super) fn notice_dialog(
@@ -223,7 +256,7 @@ pub(super) fn notice_dialog(
     )
 }
 
-fn modal_focus_ring(t: Theme) -> gpui::BoxShadow {
+pub(super) fn modal_focus_ring(t: Theme) -> gpui::BoxShadow {
     // The safe default is visible even when the modal was opened by mouse.
     gpui::BoxShadow {
         color: rgb(t.focus).into(),
@@ -234,7 +267,7 @@ fn modal_focus_ring(t: Theme) -> gpui::BoxShadow {
     }
 }
 
-fn sheet(
+pub(super) fn sheet(
     studio: &Studio,
     title: String,
     eyebrow: &'static str,

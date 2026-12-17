@@ -689,11 +689,47 @@ impl StorageStore {
         preview_data_url: Option<String>,
         design_json: String,
     ) -> Result<SavedIconOutcome, String> {
+        self.update_design_in_transaction(
+            icon_id,
+            display_name,
+            ico_bytes,
+            preview_data_url,
+            design_json,
+            None,
+        )
+    }
+
+    pub(crate) fn update_designed_library_icon_if_current(
+        &self,
+        icon_id: &str,
+        expected_asset: &str,
+        expected_document: &str,
+        ico_bytes: Vec<u8>,
+        preview_data_url: Option<String>,
+        design_json: String,
+    ) -> Result<SavedIconOutcome, String> {
+        self.update_design_in_transaction(
+            icon_id,
+            None,
+            ico_bytes,
+            preview_data_url,
+            design_json,
+            Some((expected_asset, expected_document)),
+        )
+    }
+
+    fn update_design_in_transaction(
+        &self,
+        icon_id: &str,
+        display_name: Option<&str>,
+        ico_bytes: Vec<u8>,
+        preview_data_url: Option<String>,
+        design_json: String,
+        expected: Option<(&str, &str)>,
+    ) -> Result<SavedIconOutcome, String> {
         if ico_bytes.is_empty() {
             return Err("Cannot update icon with empty payload".to_string());
         }
-        let preserved_json =
-            crate::storage::design::preserve_design_document_assets(&self.paths, &design_json)?;
         let now = now_unix_secs();
 
         let mut conn = self.connect()?;
@@ -701,15 +737,37 @@ impl StorageStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed starting library icon update transaction: {e}"))?;
 
-        let existing_exists: Option<String> = tx
-            .query_row("SELECT id FROM icons WHERE id = ?1", [icon_id], |r| {
-                r.get(0)
-            })
+        let existing = tx
+            .query_row(
+                "SELECT asset_id, design_json, provider_id, source_type FROM icons WHERE id = ?1",
+                [icon_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
             .optional()
-            .map_err(|e| format!("Failed looking up icon for update: {e}"))?;
-        if existing_exists.is_none() {
-            return Err("Saved icon not found".to_string());
+            .map_err(|e| format!("Failed looking up icon for update: {e}"))?
+            .ok_or_else(|| "Saved icon not found".to_string())?;
+        if let Some((asset, document)) = expected
+            && (existing.0 != asset
+                || existing.2 != "local-library"
+                || existing.3 != "designed"
+                || existing
+                    .1
+                    .as_deref()
+                    .is_none_or(|raw| sha256_hex(raw.as_bytes()) != document))
+        {
+            return Err(
+                "This saved design changed after you opened it. Reopen it or save a copy.".into(),
+            );
         }
+        let preserved_json =
+            crate::storage::design::preserve_design_document_assets(&self.paths, &design_json)?;
 
         // Write/deduplicate a brand-new asset row so folders referencing the prior ICO file stay intact.
         let (new_asset_id, asset_sha, deduplicated_asset) = ensure_icon_asset_tx(

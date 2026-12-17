@@ -99,6 +99,15 @@ jobs:
       - name: Test native code
         run: cargo test --manifest-path native/Cargo.toml --locked
 
+      # This invokes only the ignored Rust test fixture process. It neither
+      # launches FolderPainter's GUI nor opens an installed application profile.
+      - name: Exercise Windows launch handoff between two synthetic test processes
+        if: github.ref == 'refs/heads/rewrite/gpui' && github.event_name != 'pull_request'
+        timeout-minutes: 2
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --locked --test launch_contract
+          -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
+
       # Compile on Windows so GPUI embeds real shaders from the Windows SDK.
       - name: Build the native preview
         run: cargo build --manifest-path native/Cargo.toml --locked --release --bin FolderPainter-GPUI

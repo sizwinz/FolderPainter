@@ -657,16 +657,51 @@ impl Studio {
         list
     }
 
+    fn selected_layer_visibility(&self, cx: &Context<Self>) -> Div {
+        let (name, visible, exists) = match self.layer {
+            Layer::Color => ("folder base", self.design.show_base, true),
+            Layer::Label => (
+                "label",
+                self.design.show_text,
+                !self.badge.read(cx).value().is_empty()
+                    || self.design.text_overlay_data_url.is_some(),
+            ),
+            Layer::Photo => (
+                "photo cover",
+                self.design.show_cover,
+                self.design.custom_cover_data_url.is_some(),
+            ),
+            Layer::Sticker => (
+                "sticker group",
+                self.design.show_sticker,
+                !self.stickers().is_empty(),
+            ),
+        };
+        if !exists {
+            return div();
+        }
+        row().justify_end().child(self.button(
+            cx,
+            "layer-visibility",
+            format!("{} {name}", if visible { "Hide" } else { "Show" }),
+            Cmd::ToggleLayerVisibility(self.layer),
+            Style::Ghost,
+            true,
+        ))
+    }
+
     pub(super) fn inspector(&self, cx: &Context<Self>, compact: bool) -> Div {
         let create = self.page == Page::Create;
         let can_reset = self.design.custom_cover_data_url.is_some()
             || !self.stickers().is_empty()
             || self.design.text_overlay_data_url.is_some()
-            || !self.badge.read(cx).value().is_empty();
+            || !self.badge.read(cx).value().is_empty()
+            || self.edit_origin.is_some();
         let mut fields = column().gap(px(19.)).px(px(21.)).py(px(18.)).flex_none();
         if create {
             fields = fields
                 .child(self.tools(cx))
+                .child(self.selected_layer_visibility(cx))
                 .when(
                     self.layer == Layer::Sticker && !self.stickers().is_empty(),
                     |e| e.child(self.sticker_stack(cx)),
@@ -732,19 +767,58 @@ impl Studio {
                     .child(fields),
             )
             .child(self.divider())
-            .child(
-                row().px(px(21.)).py(px(14.)).flex_none().child(
-                    self.button(
-                        cx,
-                        "save",
-                        "Save to My Icons",
-                        Cmd::Save,
-                        Style::Normal,
-                        self.preview_ready() && self.bridge.is_some() && !self.showing_before,
+            .child({
+                let origin = self.edit_origin.as_ref().filter(|_| create);
+                let ready = self.preview_ready() && self.bridge.is_some() && !self.showing_before;
+                column()
+                    .px(px(21.))
+                    .py(px(14.))
+                    .flex_none()
+                    .gap(px(6.))
+                    .when_some(origin, |el, design| {
+                        el.child(self.hint(format!(
+                            "Editing {} · Already-painted folders stay unchanged.",
+                            design.name
+                        )))
+                    })
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .when(origin.is_some(), |el| {
+                                el.child(
+                                    self.button(
+                                        cx,
+                                        "update-saved",
+                                        "Update saved design",
+                                        Cmd::UpdateSavedDesign,
+                                        Style::Normal,
+                                        ready,
+                                    )
+                                    .flex_1()
+                                    .h(px(37.)),
+                                )
+                            })
+                            .child(
+                                self.button(
+                                    cx,
+                                    "save",
+                                    if origin.is_some() {
+                                        "Save a copy"
+                                    } else {
+                                        "Save to My Icons"
+                                    },
+                                    Cmd::Save,
+                                    if origin.is_some() {
+                                        Style::Ghost
+                                    } else {
+                                        Style::Normal
+                                    },
+                                    ready,
+                                )
+                                .flex_1()
+                                .h(px(37.)),
+                            ),
                     )
-                    .flex_1()
-                    .h(px(37.)),
-                ),
-            )
+            })
     }
 }

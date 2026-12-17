@@ -128,6 +128,16 @@ impl Studio {
     }
 
     fn primary_action(&self, cx: &Context<Self>) -> Stateful<Div> {
+        if self.page == Page::Library && self.library_admin.review.is_some() {
+            return self.button(
+                cx,
+                "back-library-review",
+                "Back to My Icons",
+                Cmd::CancelLibraryReview,
+                Style::Normal,
+                true,
+            );
+        }
         if self.page == Page::Packs && !self.pack_hub.overview() {
             return self.button(
                 cx,

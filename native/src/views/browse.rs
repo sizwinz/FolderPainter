@@ -2,6 +2,9 @@ use super::*;
 
 impl Studio {
     pub(super) fn library_view(&self, cx: &Context<Self>) -> Div {
+        if let Some(review) = self.library_review_view(cx) {
+            return review;
+        }
         let lib = &self.library;
         let t = self.theme;
         let query = self.search.read(cx).value().trim().to_lowercase();
@@ -57,7 +60,11 @@ impl Studio {
         }
         let mut list = column().gap(px(3.));
         for &(i, icon) in items.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-            let selected = matches!(&self.choice,Choice::Saved{id,..} if id==&icon.id);
+            let selected = if self.library_admin.selecting {
+                self.library_admin.selected.contains(&icon.id)
+            } else {
+                matches!(&self.choice,Choice::Saved{id,..} if id==&icon.id)
+            };
             let pic = icon.preview_data_url.as_deref().and_then(from_url);
             let title = if icon.file_exists {
                 icon.display_name.clone()
@@ -68,9 +75,13 @@ impl Studio {
                 .action(
                     cx,
                     ("item", i),
-                    title.clone(),
+                    if self.library_admin.selecting {
+                        format!("Select {title}")
+                    } else {
+                        title.clone()
+                    },
                     Cmd::ChooseIcon(i),
-                    icon.file_exists,
+                    icon.file_exists || self.library_admin.selecting,
                 )
                 .flex()
                 .items_center()
@@ -82,7 +93,16 @@ impl Studio {
                 .aria_selected(selected)
                 .when_some(pic, |el, p| el.child(img(p).size(px(40.)).flex_none()))
                 .child(label(title).flex_1().truncate())
-                .when(selected, |el| el.child(glyph(Glyph::Check, t.accent, 16.)));
+                .when(selected, |el| el.child(glyph(Glyph::Check, t.accent, 16.)))
+                .when(self.library_admin.selecting && !selected, |el| {
+                    el.child(
+                        div()
+                            .size(px(15.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(rgb(t.hover)),
+                    )
+                });
             list = list.child(
                 row()
                     .flex_none()
@@ -91,26 +111,38 @@ impl Studio {
                     .rounded(px(10.))
                     .when(selected, |el| el.bg(rgb(t.soft)))
                     .child(entry)
-                    .when(selected && icon.provider_id.starts_with("pack:"), |el| {
-                        el.child(self.button(
-                            cx,
-                            ("detach-pack-icon", i),
-                            "Keep icon",
-                            Cmd::DetachPackIcon(icon.id.clone()),
-                            Style::Ghost,
-                            true,
-                        ))
-                    })
-                    .when(icon.design_json.is_some(), |el| {
-                        el.child(self.button(
-                            cx,
-                            ("edit", i),
-                            "Edit copy",
-                            Cmd::EditIcon(i),
-                            Style::Ghost,
-                            icon.file_exists,
-                        ))
-                    })
+                    .when(
+                        !self.library_admin.selecting
+                            && selected
+                            && icon.provider_id.starts_with("pack:"),
+                        |el| {
+                            el.child(self.button(
+                                cx,
+                                ("detach-pack-icon", i),
+                                "Keep icon",
+                                Cmd::DetachPackIcon(icon.id.clone()),
+                                Style::Ghost,
+                                true,
+                            ))
+                        },
+                    )
+                    .when(
+                        !self.library_admin.selecting && icon.design_json.is_some(),
+                        |el| {
+                            el.child(self.button(
+                                cx,
+                                ("edit", i),
+                                if icon.source_type == "gallery_builtin" {
+                                    "View artwork"
+                                } else {
+                                    "Edit design"
+                                },
+                                Cmd::EditIcon(i),
+                                Style::Ghost,
+                                icon.file_exists,
+                            ))
+                        },
+                    )
                     .child(
                         self.icon_button(
                             cx,
@@ -165,6 +197,7 @@ impl Studio {
             )
             .child(self.search.clone())
             .child(filters)
+            .child(self.library_controls(cx))
             .child(row().flex_wrap().justify_between()
                 .child(self.hint("Share finished icons as a .folderpack."))
                 .child(row().flex_wrap()

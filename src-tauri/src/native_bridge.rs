@@ -3,6 +3,7 @@
 //! Clone a single bridge for all workers; never block the GPUI event thread.
 
 pub mod gallery;
+pub mod library_edits;
 pub mod local_packs;
 
 #[cfg(feature = "bundled-catalog")]
@@ -58,6 +59,15 @@ pub struct NativeFolderResult {
     pub folder_path: String,
     pub status: String,
     pub error: Option<String>,
+}
+
+/// A saved design revision bound to an existing local library item.
+#[derive(Debug, Clone)]
+pub struct SavedDesignRevision {
+    pub id: String,
+    pub name: String,
+    asset_id: String,
+    document_hash: String,
 }
 
 struct ApplyIcon {
@@ -834,6 +844,82 @@ impl NativeBridge {
             ..Default::default()
         })?;
         Ok(saved.icon)
+    }
+
+    pub fn open_saved_design(
+        &self,
+        icon_id: &str,
+    ) -> Result<(String, Option<SavedDesignRevision>), String> {
+        let icon = self.library_icon(icon_id)?;
+        let document = icon
+            .design_json
+            .as_deref()
+            .ok_or("There is no editable design for this icon.")?;
+        let revision = Self::saved_design_revision(&icon);
+        Ok((document.to_owned(), revision))
+    }
+
+    pub fn saved_design_revision(icon: &LibraryIconView) -> Option<SavedDesignRevision> {
+        if icon.provider_id != "local-library"
+            || icon.source_type != "designed"
+            || !icon.file_exists
+        {
+            return None;
+        }
+        let document = icon.design_json.as_deref()?;
+        let parsed: Value = serde_json::from_str(document).ok()?;
+        if !matches!(
+            parsed.get("nativeDesignerVersion").and_then(Value::as_u64),
+            Some(1 | 2)
+        ) || parsed.get("catalogSource").is_some()
+            || parsed.get("gallerySource").is_some()
+        {
+            return None;
+        }
+        Some(SavedDesignRevision {
+            id: icon.id.clone(),
+            name: icon.display_name.clone(),
+            asset_id: icon.asset_id.clone(),
+            document_hash: sha256_hex(document.as_bytes()),
+        })
+    }
+
+    /// Replace only the reviewed library entry. The database rechecks this
+    /// revision inside the write transaction, even if another process edited it.
+    pub fn update_reviewed_design(
+        &self,
+        revision: &SavedDesignRevision,
+        options: &DesignOptions,
+        badge_text: &str,
+    ) -> Result<LibraryIconView, String> {
+        let _guard = self.lock()?;
+        let existing = self.library_icon(&revision.id)?;
+        let current = Self::saved_design_revision(&existing)
+            .ok_or("This entry is not an editable local design. Save a copy instead.")?;
+        if current.asset_id != revision.asset_id || current.document_hash != revision.document_hash
+        {
+            return Err(
+                "This saved design changed after you opened it. Reopen it or save a copy.".into(),
+            );
+        }
+        Self::load_design(
+            existing
+                .design_json
+                .as_deref()
+                .ok_or("No editable design was found.")?,
+        )?;
+        let options = prepare_design_for_render(options)?;
+        let document = design_document(&options, badge_text)?;
+        let (ico, preview) = icon_designer::render_designed_icon_bytes(&options)?;
+        let updated = self.store().update_designed_library_icon_if_current(
+            &revision.id,
+            &revision.asset_id,
+            &revision.document_hash,
+            ico,
+            Some(preview),
+            document,
+        )?;
+        Ok(updated.icon)
     }
 
     /// Move a local saved design to a new immutable icon asset. Folders
@@ -1788,6 +1874,42 @@ mod tests {
                 .apply_library(&folder, &imported.id, false, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reviewed_library_update_preserves_previous_asset_and_rejects_stale_editors() {
+        let t = tempfile::tempdir().unwrap();
+        let b = NativeBridge::open_with_paths(AppPaths::with_roots(
+            t.path().join("data"),
+            t.path().join("legacy"),
+        ))
+        .unwrap();
+        let mut options = DesignOptions::default();
+        let saved = b.save_design(&options).unwrap();
+        let mut legacy = saved.clone();
+        let mut legacy_doc: Value =
+            serde_json::from_str(saved.design_json.as_deref().unwrap()).unwrap();
+        legacy_doc
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeDesignerVersion");
+        legacy.design_json = Some(legacy_doc.to_string());
+        assert!(NativeBridge::saved_design_revision(&legacy).is_none());
+        let (_, rev) = b.open_saved_design(&saved.id).unwrap();
+        let rev = rev.unwrap();
+        let bytes = std::fs::read(&saved.file_path).unwrap();
+        options.hue = 199.25;
+        let updated = b.update_reviewed_design(&rev, &options, "").unwrap();
+        assert_eq!(saved.id, updated.id);
+        assert_ne!(saved.asset_id, updated.asset_id);
+        assert_eq!(std::fs::read(&saved.file_path).unwrap(), bytes);
+        options.hue = 23.75;
+        assert!(
+            b.update_reviewed_design(&rev, &options, "")
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert_eq!(b.library_icon(&saved.id).unwrap().sha256, updated.sha256);
     }
 
     #[test]

@@ -5,7 +5,10 @@ mod gallery_browse;
 mod glyph;
 mod input;
 mod label;
+mod launch;
+mod launch_ui;
 mod layer_assets;
+mod library_admin;
 mod model;
 mod pack_hub;
 mod picture;
@@ -108,6 +111,11 @@ enum Cmd {
     Favorite(usize),
     Filter(Filter),
     LibraryPage(usize),
+    ToggleLibraryOrganize,
+    BeginLibraryEdit(library_admin::Begin),
+    LibraryDestination(String),
+    ConfirmLibraryReview,
+    CancelLibraryReview,
     Section(symbols::Section),
     GallerySource(Option<String>),
     GalleryReset,
@@ -151,6 +159,8 @@ enum Cmd {
     ClosePlacementValue,
     ToggleFit,
     ToggleTint,
+    ToggleLayerVisibility(Layer),
+    UpdateSavedDesign,
     RemoveLabel,
     NewDesign,
     TrySample,
@@ -211,11 +221,14 @@ impl SliderDrag {
 }
 
 enum Modal {
+    Import(launch_ui::ImportReview),
     Change(Box<Change>),
     Notice(String),
+    Conflict(views::history_conflict::ConflictDialog),
 }
 
 struct Studio {
+    profile: Option<launch_ui::Profile>,
     focus: FocusHandle,
     modal: Option<Modal>,
     cancel_focus: FocusHandle,
@@ -247,6 +260,7 @@ struct Studio {
     default_icon: Picture,
     logo: Picture,
     design: DesignOptions,
+    edit_origin: Option<SavedDesignRevision>,
     choice: Choice,
     preview: Option<Picture>,
     preview_updates: Latest,
@@ -264,6 +278,7 @@ struct Studio {
     prior: Option<Picture>,
     sample: sample::Sample,
     library: Library,
+    library_admin: library_admin::LibraryAdmin,
     packs: Packs,
     pack_hub: pack_hub::PackHub,
     notice: Notice,
@@ -277,8 +292,7 @@ impl Studio {
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        initial: Option<PathBuf>,
-        smoke: bool,
+        profile: Option<launch_ui::Profile>,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -362,6 +376,7 @@ impl Studio {
                 .unwrap_or(true)
         });
         let mut this = Self {
+            profile,
             focus,
             modal: None,
             cancel_focus: cx.focus_handle(),
@@ -398,6 +413,7 @@ impl Studio {
             ),
             logo: picture(include_bytes!("../../src-tauri/icons/64x64.png").to_vec()),
             design,
+            edit_origin: None,
             choice: Choice::Color(base),
             preview: None,
             preview_updates: Latest::default(),
@@ -415,6 +431,7 @@ impl Studio {
             prior: None,
             sample: sample::Sample::default(),
             library: Library::default(),
+            library_admin: library_admin::LibraryAdmin::default(),
             packs: Packs::default(),
             pack_hub: pack_hub::PackHub::default(),
             notice: Notice::Quiet,
@@ -424,16 +441,19 @@ impl Studio {
             slider: None,
         };
         this.refresh_preview(cx);
-        if !smoke {
-            this.open(initial, cx);
-        }
+        this.open(cx);
         this
     }
 
-    fn open(&mut self, initial: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.busy = Some("Opening your preview library…");
+    fn open(&mut self, cx: &mut Context<Self>) {
+        // A smoke window has no profile. Retry can only reuse the originally
+        // approved context, never promote a preview or redirect user storage.
+        let Some(profile) = self.profile.clone() else {
+            return;
+        };
+        self.busy = Some("Opening your library…");
         let job = cx.background_spawn(async move {
-            let b = NativeBridge::open_preview()?;
+            let b = profile.open()?;
             let s = b.settings()?;
             let history = b.history()?;
             Ok::<_, String>((b, s, history))
@@ -456,13 +476,9 @@ impl Studio {
                             this.notice = Notice::Warn(message);
                         }
                         this.history = Some(history);
-                        if let Some(target) = initial {
-                            this.select_targets(vec![target], false, false, cx);
-                        }
                     }
                     Err(e) => {
-                        this.notice =
-                            Notice::Warn(format!("Couldn't open the preview library: {e}"))
+                        this.notice = Notice::Warn(format!("Couldn't open your library: {e}"))
                     }
                 }
                 cx.notify();
@@ -534,6 +550,7 @@ impl Studio {
         self.preview.is_some()
             && (self.page != Page::Gallery || matches!(&self.choice, Choice::Artwork(_)))
             && (self.page != Page::Packs || self.pack_hub.overview())
+            && (self.page != Page::Library || !self.library_admin.management_active())
             && !self.preview_updates.waiting()
             && self.preview_problem.is_none()
             && self.canvas_drag.is_none()
@@ -579,7 +596,6 @@ impl Studio {
                                         options.text_overlay_data_url = Some(png.clone());
                                         text_shape = Some(*shape);
                                     }
-                                options.show_text = true;
                             }
                             let pixels = choice.pixels()?;
                             let empty = matches!(&choice, Choice::Design(..))
@@ -643,9 +659,12 @@ impl Studio {
         self.request_preview(Source::Draft, Mode::Replace, cx);
     }
 
-    fn edit(&mut self, raw: String, cx: &mut Context<Self>) {
+    fn edit(&mut self, raw: String, saved_id: Option<String>, cx: &mut Context<Self>) {
         enum EditSource {
-            Local(Box<(DesignOptions, LayerAssets)>, String),
+            Local(
+                Box<(DesignOptions, LayerAssets, Option<SavedDesignRevision>)>,
+                String,
+            ),
             Catalog(Box<Symbol>),
             Artwork(Box<gallery::GalleryItem>),
         }
@@ -654,6 +673,11 @@ impl Studio {
             false,
             cx,
             move |bridge| {
+                let (raw, revision) = if let Some(id) = saved_id {
+                    bridge.open_saved_design(&id)?
+                } else {
+                    (raw, None)
+                };
                 if let Some(item) = bridge.gallery_saved_selection(&raw)? {
                     return Ok(EditSource::Artwork(Box::new(item)));
                 }
@@ -670,12 +694,12 @@ impl Studio {
                 }
                 let assets = LayerAssets::from_design(&design);
                 Ok(EditSource::Local(
-                    Box::new((design, assets)),
+                    Box::new((design, assets, revision)),
                     NativeBridge::badge_text(&raw).unwrap_or_default(),
                 ))
             },
             |this, source, cx| {
-                let ((mut d, assets), text) = match source {
+                let ((mut d, assets, origin), text) = match source {
                     EditSource::Artwork(item) => {
                         this.show_gallery_item(*item, cx);
                         return;
@@ -703,6 +727,7 @@ impl Studio {
                     Layer::Color
                 };
                 this.design = d;
+                this.edit_origin = origin;
                 this.layer_assets = assets;
                 this.removed_layer = None;
                 this.placement_undo = None;
@@ -712,9 +737,12 @@ impl Studio {
                     .update(cx, |input, cx| input.set_value(&text, cx));
                 this.sync_hex(cx);
                 this.choose_design(cx);
-                this.notice = Notice::Hint(
-                    "Editing a copy. Save it to My Icons or paint to apply it.".into(),
-                );
+                this.notice = Notice::Hint(if this.edit_origin.is_some() {
+                    "Editing a saved design. Updating it won’t change folders already painted."
+                        .into()
+                } else {
+                    "Editing a copy. Save it to My Icons or paint to apply it.".into()
+                });
             },
         );
     }
@@ -1201,14 +1229,14 @@ impl Studio {
     }
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         match self.modal {
-            Some(Modal::Change(_)) => {
+            Some(Modal::Change(_) | Modal::Import(_)) => {
                 if self.cancel_focus.is_focused(window) {
                     self.confirm_focus.focus(window, cx);
                 } else {
                     self.cancel_focus.focus(window, cx);
                 }
             }
-            Some(Modal::Notice(_)) => self.cancel_focus.focus(window, cx),
+            Some(Modal::Notice(_) | Modal::Conflict(_)) => self.cancel_focus.focus(window, cx),
             None => {
                 if reverse {
                     window.focus_prev(cx)
@@ -1247,22 +1275,21 @@ impl Studio {
                     Ok(None) => this.clear_target(),
                     Err(err) => {
                         this.clear_target();
-                        this.notice =
-                            Notice::Warn(format!("{} · Refresh failed: {err}", this.notice.text()));
+                        this.notice.append_warning(format!("Refresh failed: {err}"));
                     }
                 }
                 match history {
                     Ok(h) => this.history = Some(h),
                     Err(e) => {
                         this.history = None;
-                        this.notice = Notice::Warn(format!(
-                            "{} · History unavailable: {e}",
-                            this.notice.text()
-                        ));
+                        this.notice
+                            .append_warning(format!("History unavailable: {e}"));
                     }
                 }
+                // A rejected Undo made no new changes. Old batch rows are
+                // not the details of this failure; review its frozen snapshot.
                 this.reported = id
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !matches!(this.notice, Notice::Conflict(_)))
                     .map(|id| (this.notice.clone(), id));
             },
         );
@@ -1322,6 +1349,33 @@ impl Studio {
         }
     }
 
+    fn update_saved_design(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Create || !self.preview_ready() || self.showing_before {
+            return;
+        }
+        let (Some(origin), Choice::Design(design, text)) =
+            (self.edit_origin.clone(), self.choice.clone())
+        else {
+            return;
+        };
+        self.run(
+            "Updating saved design…",
+            false,
+            cx,
+            move |b| {
+                let icon = b.update_reviewed_design(&origin, &design, &text)?;
+                let revision = NativeBridge::saved_design_revision(&icon);
+                Ok((icon.display_name, revision))
+            },
+            |this, (name, revision), _| {
+                this.edit_origin = revision;
+                this.notice = Notice::Good(format!(
+                    "Updated {name} in My Icons. Existing folder icons were unchanged."
+                ));
+            },
+        );
+    }
+
     fn load_library(&mut self, filter: Filter, cx: &mut Context<Self>) {
         let q = LibraryQuery {
             collection_id: match &filter {
@@ -1356,6 +1410,7 @@ impl Studio {
         self.symbols.task = None;
         self.gallery.task = None;
         self.pack_hub.screen = pack_hub::Screen::Overview;
+        self.library_admin = library_admin::LibraryAdmin::default();
         self.slider = None;
         self.showing_before = false;
         match p {
@@ -1399,6 +1454,11 @@ impl Studio {
             match cmd {
                 Cmd::CancelReview => {
                     self.dismiss_modal(window, cx);
+                }
+                Cmd::ConfirmReview if matches!(self.modal, Some(Modal::Import(_))) => {
+                    if let Some(Modal::Import(request)) = self.dismiss_modal(window, cx) {
+                        self.confirm_import(request, cx);
+                    }
                 }
                 Cmd::ConfirmReview if matches!(self.modal, Some(Modal::Change(_))) => {
                     if let Some(Modal::Change(change)) = self.dismiss_modal(window, cx) {
@@ -1539,6 +1599,10 @@ impl Studio {
             }
             Cmd::CommitHex => self.commit_hex(cx),
             Cmd::ChooseIcon(i) => {
+                if self.library_admin.selecting {
+                    self.mark_library_icon(i, cx);
+                    return;
+                }
                 if let Some(icon) = self.library.icons.get(i) {
                     match Choice::saved(icon) {
                         Ok(choice) => {
@@ -1551,18 +1615,18 @@ impl Studio {
             }
             Cmd::Save => self.save(cx),
             Cmd::EditIcon(i) => {
-                if let Some(raw) = self
+                if let Some(icon) = self
                     .library
                     .icons
                     .get(i)
-                    .and_then(|i| i.design_json.clone())
+                    .filter(|icon| icon.design_json.is_some())
                 {
-                    self.edit(raw, cx);
+                    self.edit(String::new(), Some(icon.id.clone()), cx);
                 }
             }
             Cmd::EditCurrent => {
                 if let Some(raw) = self.target.as_ref().and_then(|t| t.design_json.clone()) {
-                    self.edit(raw, cx);
+                    self.edit(raw, None, cx);
                 }
             }
             Cmd::Favorite(i) => {
@@ -1585,7 +1649,30 @@ impl Studio {
                     );
                 }
             }
-            Cmd::Filter(f) => self.load_library(f, cx),
+            Cmd::Filter(f) => {
+                self.library_admin.selected.clear();
+                self.library_admin.review = None;
+                self.load_library(f, cx);
+            }
+            Cmd::ToggleLibraryOrganize => {
+                self.library_admin.selecting = !self.library_admin.selecting;
+                self.library_admin.selected.clear();
+                self.library_admin.review = None;
+            }
+            Cmd::BeginLibraryEdit(begin) => self.begin_library_edit(begin, window, cx),
+            Cmd::LibraryDestination(id) => {
+                if let Some(library_admin::Form::Collection { destination, .. }) =
+                    &mut self.library_admin.review
+                {
+                    *destination = Some(id);
+                }
+            }
+            Cmd::ConfirmLibraryReview => {
+                if let Some(edit) = self.reviewed_library_edit(cx) {
+                    self.commit_library_edit(edit, cx);
+                }
+            }
+            Cmd::CancelLibraryReview => self.library_admin.review = None,
             Cmd::LibraryPage(n) => self.library.page = n,
             Cmd::Section(section) => self.show_section(section, cx),
             Cmd::BackPacks => self.show_section(symbols::Section::Packs, cx),
@@ -1746,9 +1833,23 @@ impl Studio {
                 }
             }
             Cmd::RemoveLabel => self.remove_editor_layer(Layer::Label, cx),
+            Cmd::UpdateSavedDesign => self.update_saved_design(cx),
+            Cmd::ToggleLayerVisibility(layer) => {
+                if self.page == Page::Create {
+                    let visible = match layer {
+                        Layer::Color => &mut self.design.show_base,
+                        Layer::Photo => &mut self.design.show_cover,
+                        Layer::Sticker => &mut self.design.show_sticker,
+                        Layer::Label => &mut self.design.show_text,
+                    };
+                    *visible = !*visible;
+                    self.choose_design(cx);
+                }
+            }
             Cmd::NewDesign => {
                 let c = color_for(&self.design);
                 self.design = Default::default();
+                self.edit_origin = None;
                 self.active_sticker = None;
                 self.layer_assets = LayerAssets::default();
                 self.removed_layer = None;
@@ -1884,10 +1985,16 @@ impl Studio {
                 );
             }
             Cmd::Reload => self.go(self.page, cx),
-            Cmd::Reopen => self.open(None, cx),
+            Cmd::Reopen => self.open(cx),
             Cmd::DismissNotice => self.notice = Notice::Quiet,
             Cmd::ShowNotice => {
-                self.open_modal(Modal::Notice(self.notice.text().to_owned()), window, cx)
+                let modal = match &self.notice {
+                    Notice::Conflict(conflict) => Modal::Conflict(
+                        views::history_conflict::ConflictDialog::new(conflict.clone()),
+                    ),
+                    _ => Modal::Notice(self.notice.text().to_owned()),
+                };
+                self.open_modal(modal, window, cx)
             }
             Cmd::CancelReview if self.placement_edit.is_some() => {
                 self.placement_edit = None;
@@ -1896,6 +2003,11 @@ impl Studio {
             Cmd::CancelReview if self.page == Page::Packs && !self.pack_hub.overview() => {
                 self.show_section(symbols::Section::Packs, cx);
             }
+            Cmd::CancelReview
+                if self.page == Page::Library && self.library_admin.review.is_some() =>
+            {
+                self.library_admin.review = None;
+            }
             Cmd::ConfirmReview | Cmd::CancelReview => {}
         }
         cx.notify();
@@ -1903,18 +2015,20 @@ impl Studio {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let smoke = args.iter().any(|a| a == "--smoke-test");
-    let initial = match folderpainter_lib::cli::parse_cli_args(&args) {
-        folderpainter_lib::cli::CliAction::OpenFolder(path) => Some(PathBuf::from(path)),
-        _ => None,
+    let (profile, session) = match launch_ui::prepare() {
+        Ok(Some((profile, session))) => (Some(profile), Some(session)),
+        Ok(None) => (None, None),
+        Err(message) => {
+            folderpainter_lib::cli::attach_parent_console_if_needed();
+            eprintln!("FolderPainter could not start: {message}");
+            std::process::exit(1);
+        }
     };
+    let smoke = profile.is_none();
     application().run(move |cx| {
-        #[cfg(target_os = "windows")]
-        cx.set_app_identity(
-            "FolderPainter.NativePreview",
-            "FolderPainter Native Preview",
-        );
+        if !smoke {
+            cx.set_app_identity(launch::APP_ID, launch_ui::TITLE);
+        }
         input::init(cx);
         cx.bind_keys([
             KeyBinding::new("tab", Next, None),
@@ -1956,21 +2070,26 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(540.), px(430.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("FolderPainter · Native Preview".into()),
+                    title: Some(launch_ui::TITLE.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Studio::new(window, cx, initial, smoke)),
+            move |window, cx| cx.new(|cx| Studio::new(window, cx, profile)),
         );
         cx.spawn(async move |cx| match opening.await {
-            Ok(_window) => cx.update(|cx| {
-                if smoke {
-                    cx.quit();
-                } else {
-                    cx.activate(true);
+            Ok(window) => {
+                cx.update(|cx| {
+                    if smoke {
+                        cx.quit();
+                    } else {
+                        cx.activate(true);
+                    }
+                });
+                if let Some(session) = session {
+                    session.run(window, cx).await;
                 }
-            }),
+            }
             Err(error) => {
                 eprintln!("FolderPainter could not open a GPUI window: {error}");
                 std::process::exit(1);

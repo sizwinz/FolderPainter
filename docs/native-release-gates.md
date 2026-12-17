@@ -28,6 +28,16 @@ fixtures. The isolated Explorer tests are **not** an installed shell extension c
 The phase 5 manifest test checks compatibility with the existing packaging contract;
 it does not install or sign a native replacement.
 
+### Launch handoff is a code-level fixture
+
+The rewrite branch's Windows job explicitly opts in to a two-process launch test.
+It spawns a second copy of the test executable, uses a disposable synthetic
+profile, and checks that the primary gets the expected, reviewable intent.
+It does not start the application, access an installed profile, register
+Explorer handlers, or prove Explorer context-menu behavior. The test is ignored
+by default outside that internal workflow step. The installed application
+and its write-capable headless startup remain blocked by profile admission.
+
 ### Window creation is a separate gate
 
 Push and pull-request builds report **Not run** for the graphical test. Opt in with
