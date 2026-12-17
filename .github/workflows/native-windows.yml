@@ -1,0 +1,100 @@
+name: Native GPUI Windows
+
+on:
+  push:
+    branches: ['rewrite/gpui']
+    paths:
+      - '.github/workflows/native-windows.yml'
+      - 'native/**'
+      - 'src-tauri/Cargo.*'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/src/**'
+      - 'src-tauri/tests/**'
+      - 'src-tauri/assets/**'
+      - 'src-tauri/icons/**'
+  pull_request:
+    paths:
+      - '.github/workflows/native-windows.yml'
+      - 'native/**'
+      - 'src-tauri/Cargo.*'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/src/**'
+      - 'src-tauri/tests/**'
+      - 'src-tauri/assets/**'
+      - 'src-tauri/icons/**'
+  workflow_dispatch:
+    inputs:
+      smoke_test:
+        description: 'Run the real GPUI window smoke test (requires a graphical desktop)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: GPUI preview (x64 MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the native toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path native/Cargo.toml --check
+
+      # An optional dependency may still be listed in Cargo.lock. Inspect the
+      # selected Windows dependency graph instead, including build scripts.
+      - name: Verify native binary is independent of Tauri and WebView2
+        run: |
+          $tree = cargo tree --manifest-path native/Cargo.toml --locked --edges normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the native dependency graph' }
+          $web = $tree -match '^(tauri(?:-| )|wry |webview2-com(?:-| ))'
+          if ($web) { throw "Unexpected webview dependency: $web" }
+
+      - name: Test the shared Rust core and isolated Explorer integration without Tauri
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib --test phase3_explorer_cli_e2e
+
+      - name: Lint native code
+        run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Test native code
+        run: cargo test --manifest-path native/Cargo.toml --locked
+
+      # Compile on Windows so GPUI embeds real shaders from the Windows SDK.
+      - name: Build the native preview
+        run: cargo build --manifest-path native/Cargo.toml --locked --release --bin FolderPainter-GPUI
+
+      - name: Smoke test the preview window
+        if: github.event_name == 'workflow_dispatch' && inputs.smoke_test
+        timeout-minutes: 2
+        run: |
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'release\FolderPainter-GPUI.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          if (-not $process.WaitForExit(45000)) {
+            $process.Kill()
+            throw 'The GPUI window smoke test timed out'
+          }
+          if ($process.ExitCode -ne 0) { throw "Window smoke test exited with code $($process.ExitCode)" }
+
+      # Never invoke the stable installer, portable builder or updater from this job.
+      - name: Upload only the unsigned native test executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FolderPainter-GPUI-preview-x64
+          path: native/target/release/FolderPainter-GPUI.exe
+          if-no-files-found: error
+          retention-days: 7
