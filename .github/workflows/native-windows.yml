@@ -55,6 +55,9 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
       CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
       CARGO_INCREMENTAL: '0'
+      # One unsigned rewrite artifact; the two legacy sources are opt-in
+      # and isolated from installed profiles. Upstream artwork is not bundled.
+      NATIVE_PREVIEW_FEATURES: ${{ github.ref == 'refs/heads/rewrite/gpui' && '--features personal-community-testing' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,12 +84,12 @@ jobs:
         run: >-
           cargo test --manifest-path src-tauri/Cargo.toml --locked
           --no-default-features --features bundled-catalog
-          --lib --test phase3_explorer_cli_e2e
+          ${{ env.NATIVE_PREVIEW_FEATURES }} --lib --test phase3_explorer_cli_e2e
 
       - name: Test library migration, local pack lifecycle and production fixtures
         run: >-
           cargo test --manifest-path src-tauri/Cargo.toml --locked
-          --no-default-features --features bundled-catalog --no-fail-fast
+          --no-default-features --features bundled-catalog ${{ env.NATIVE_PREVIEW_FEATURES }} --no-fail-fast
           --test phase2_library_e2e --test phase4_icon_packs_e2e
           --test phase5_production_quality_e2e
           --test phase6_profile_upgrade_e2e
@@ -95,10 +98,10 @@ jobs:
         run: python -B native/tests/test_windows_smoke.py -v
 
       - name: Lint native code
-        run: cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+        run: cargo clippy --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --all-targets -- -D warnings
 
       - name: Test native code
-        run: cargo test --manifest-path native/Cargo.toml --locked
+        run: cargo test --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }}
 
       # This invokes only the ignored Rust test fixture process. It neither
       # launches FolderPainter's GUI nor opens an installed application profile.
@@ -106,12 +109,12 @@ jobs:
         if: github.ref == 'refs/heads/rewrite/gpui' && github.event_name != 'pull_request'
         timeout-minutes: 2
         run: >-
-          cargo test --manifest-path native/Cargo.toml --locked --test launch_contract
+          cargo test --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --test launch_contract
           -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
 
       # Compile on Windows so GPUI embeds real shaders from the Windows SDK.
       - name: Build the native preview
-        run: cargo build --manifest-path native/Cargo.toml --locked --release --bin FolderPainter-GPUI
+        run: cargo build --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --release --bin FolderPainter-GPUI
 
       - name: Check the packaged Windows icon and GPUI manifest
         run: python native/tests/check_windows_icon.py native/target/release/FolderPainter-GPUI.exe src-tauri/icons/icon.ico

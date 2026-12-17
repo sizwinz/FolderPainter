@@ -64,7 +64,7 @@ and observed result separately for each of these on clean disposable VMs:
 - [ ] In My Icons, confirm only designs the user saved, created, or imported are listed. Find starter artwork and installed pack artwork under Icons & Packs instead.
 - [ ] Open Icons & Packs → Community with a fresh test profile. At desktop size and at 150% display scale, confirm the grid fills the space available and visible reviewed thumbnails appear without clicking. Scroll and switch filters during loading; verify the visible tiles and selected preview do not jump back to a stale result.
 - [ ] With a disposable folder selected, apply a Community icon without saving it first. Check History's icon change, then Undo. On a tile, confirm Save to My Icons and View original are keyboard-reachable and do not apply an icon. Go offline and verify the cached artwork still works.
-- [ ] In the isolated personal test build only, check both Folder11 and Minecraft11 appear after their separate opt-ins. Verify each can fetch a user-selected icon. Neither source should appear in the ordinary Windows ZIP.
+- [ ] In the unsigned rewrite-branch ZIP, check all three sources are in one Community view. Verify Folder11 and Minecraft11 require their separate opt-ins and can fetch a user-selected icon. Neither source belongs in the installed build.
 - [ ] Exercise the Explorer and recovery checks above on disposable folders.
 - [ ] Independently rehearse installed and portable upgrade, rollback and future update handling.
       Do not substitute a green CI job for any unchecked row.
