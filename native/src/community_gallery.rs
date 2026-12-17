@@ -328,19 +328,35 @@ impl Studio {
     }
 
     fn choose_community(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let already_previewed = self.community.images.contains_key(id);
         self.run(
             "Preparing community icon…",
             false,
             cx,
-            move |bridge| bridge.select_community_artwork(id),
-            move |this, item, cx| {
+            move |bridge| {
+                let item = bridge.select_community_artwork(id)?;
+                let tile = if already_previewed {
+                    None
+                } else {
+                    from_url(&item.preview_data_url)
+                };
+                Ok((item, tile))
+            },
+            move |this, (item, tile), cx| {
                 if !this.in_community() || this.community.selected != Some(id) {
                     return;
+                }
+                // Keep the user's scroll position and other tiles on screen.
+                // The exact selection is now cached; don't discard/redecode
+                // every visible preview merely because one tile was clicked.
+                this.community.thumbs.success(id);
+                if let Some(tile) = tile {
+                    this.community.images.entry(id).or_insert(tile);
                 }
                 this.choice = Choice::Artwork(std::sync::Arc::new(item));
                 this.refresh_preview(cx);
                 this.notice = Notice::Quiet;
-                this.load_community_page(this.community_offset(), false, cx);
+                this.pump_community_thumbnails(cx);
             },
         );
     }
