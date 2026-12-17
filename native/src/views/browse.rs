@@ -211,8 +211,6 @@ impl Studio {
         let mut body = column()
             .flex_none()
             .gap(px(16.))
-            .p(px(20.))
-            .child(heading("Icons & Packs"))
             .child(self.hint("Included with FolderPainter. Install a pack to use it in My Icons."));
         for (i, p) in self.packs.items.iter().enumerate() {
             let installed = p.installed_version.is_some() && !p.update_available;

@@ -1430,6 +1430,7 @@ version = "0.4.1"
 dependencies = [
  "dirs",
  "image",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

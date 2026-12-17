@@ -14,6 +14,7 @@ mod folder_list;
 mod inspector;
 mod scene;
 mod stage;
+mod symbols_grid;
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -22,7 +23,7 @@ pub struct Theme {
     panel: u32,
     surface: u32,
     soft: u32,
-    ink: u32,
+    pub(super) ink: u32,
     dim: u32,
     edge: u32,
     hover: u32,
@@ -310,7 +311,7 @@ impl Studio {
     }
 
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
-        [&self.hex, &self.badge, &self.search]
+        [&self.hex, &self.badge, &self.search, &self.symbol_query]
             .iter()
             .any(|f| f.focus_handle(cx).is_focused(w))
     }
@@ -344,7 +345,7 @@ impl Render for Studio {
         };
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
-        for field in [&self.hex, &self.badge, &self.search] {
+        for field in [&self.hex, &self.badge, &self.search, &self.symbol_query] {
             field.update(cx, |input, cx| input.set_dark(t.dark, cx));
         }
         let width = f32::from(window.viewport_size().width);
@@ -357,10 +358,15 @@ impl Render for Studio {
         }
         let painting = matches!(self.page, Page::Colors | Page::Create);
         let browsing = matches!(self.page, Page::Library | Page::Packs);
+        let panel_key = if self.page == Page::Packs {
+            format!("packs-{:?}", self.symbols.section)
+        } else {
+            self.page.name().to_string()
+        };
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
             Page::Library => self.library_view(cx),
-            Page::Packs => self.packs_view(cx),
+            Page::Packs => self.collections_view(cx),
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -377,7 +383,7 @@ impl Render for Studio {
         } else if compact {
             body = body.child(
                 column()
-                    .id(format!("compact-{}", self.page.name()))
+                    .id(format!("compact-{panel_key}"))
                     .size_full()
                     .overflow_y_scroll()
                     .pb(px(12.))
@@ -398,7 +404,7 @@ impl Render for Studio {
             body = body
                 .child(
                     column()
-                        .id(format!("list-{}", self.page.name()))
+                        .id(format!("list-{panel_key}"))
                         .flex_1()
                         .h_full()
                         .overflow_y_scroll()

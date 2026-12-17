@@ -1,7 +1,7 @@
 //! Editor and review state. No path is a target until it passes the native validator.
 use folderpainter_lib::native_bridge::{
     BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor,
-    UndoActionOutcome,
+    UndoActionOutcome, catalog,
 };
 use gpui::{Hsla, hsla, rgb};
 use std::path::{Path, PathBuf};
@@ -146,7 +146,15 @@ pub fn tint(d: &mut DesignOptions, p: &PresetColor) {
 }
 
 #[derive(Clone, Debug)]
+pub struct Symbol {
+    pub icon: catalog::Icon,
+    pub color: PresetColor,
+    pub ink: u32,
+}
+
+#[derive(Clone, Debug)]
 pub enum Choice {
+    Symbol(Box<Symbol>),
     Color(PresetColor),
     Design(Box<DesignOptions>, String),
     Saved {
@@ -171,6 +179,7 @@ impl Choice {
     pub fn label(&self) -> &str {
         match self {
             Self::Color(p) => &p.name,
+            Self::Symbol(s) => &s.icon.name,
             Self::Design(..) => "Custom design",
             Self::Saved { name, .. } => name,
         }
@@ -179,6 +188,7 @@ impl Choice {
     pub fn png(&self) -> Result<Vec<u8>, String> {
         match self {
             Self::Color(p) => NativeBridge::preview(p),
+            Self::Symbol(s) => NativeBridge::preview_bundled_icon(&s.icon.id, &s.color, s.ink),
             Self::Design(d, _) => NativeBridge::preview_design(d),
             Self::Saved { preview, .. } => NativeBridge::decode_preview(
                 preview
@@ -475,6 +485,14 @@ impl Change {
                 t.recheck(b)?;
                 let result = match choice {
                     Choice::Color(c) => b.apply_color(t.first(), &c, t.recursive, portable),
+                    Choice::Symbol(s) => b.apply_bundled_icon(
+                        t.first(),
+                        &s.icon.id,
+                        &s.color,
+                        s.ink,
+                        t.recursive,
+                        portable,
+                    ),
                     Choice::Design(d, badge) => {
                         b.apply_design_with_badge(t.first(), &d, &badge, t.recursive, portable)
                     }

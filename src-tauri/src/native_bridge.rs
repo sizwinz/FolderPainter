@@ -2,6 +2,9 @@
 //! registration, remote catalog fetches, or untracked folder modifications.
 //! Clone a single bridge for all workers; never block the GPUI event thread.
 
+#[cfg(feature = "bundled-catalog")]
+pub mod catalog;
+
 use crate::commands::{
     color_icons, folder_icon, icon_convert, icon_designer, icon_import, icon_library, packs, undo,
 };

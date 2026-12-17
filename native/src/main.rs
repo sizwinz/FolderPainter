@@ -5,6 +5,7 @@ mod input;
 mod label;
 mod model;
 mod sample;
+mod symbols;
 mod views;
 
 use folderpainter_lib::native_bridge::*;
@@ -88,6 +89,13 @@ enum Cmd {
     Favorite(usize),
     Filter(Filter),
     LibraryPage(usize),
+    Section(symbols::Section),
+    SymbolFilters,
+    SymbolCategory(Option<String>),
+    ResetSymbols,
+    SymbolPage(usize),
+    SelectSymbol(String),
+    SymbolInk(u32),
     Install(String),
     OfflineIcon(String, String),
     RemoveCover,
@@ -165,6 +173,8 @@ struct Studio {
     hex: Entity<TextInput>,
     badge: Entity<TextInput>,
     search: Entity<TextInput>,
+    symbol_query: Entity<TextInput>,
+    symbols: symbols::Symbols,
     target: Option<Target>,
     portable: bool,
     prior: Option<Picture>,
@@ -199,6 +209,13 @@ impl Studio {
         hex.update(cx, |input, cx| input.set_label("Folder color hex", cx));
         let badge = cx.new(|cx| TextInput::new("Text or emoji", "", cx));
         let search = cx.new(|cx| TextInput::new("Search your icons", "", cx));
+        let symbol_query = cx.new(|cx| TextInput::new("Search symbols, e.g. camera", "", cx));
+        cx.subscribe(&symbol_query, |this, _, event: &InputEvent, cx| {
+            if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols {
+                this.search_symbols(0, matches!(event, InputEvent::Changed), cx);
+            }
+        })
+        .detach();
         cx.subscribe(&hex, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Submitted) && this.busy.is_none() {
                 this.commit_hex(cx);
@@ -261,6 +278,8 @@ impl Studio {
             hex,
             badge,
             search,
+            symbol_query,
+            symbols: symbols::Symbols::default(),
             target: None,
             portable: false,
             prior: None,
@@ -423,17 +442,31 @@ impl Studio {
         self.refresh_preview(cx);
     }
     fn edit(&mut self, raw: String, cx: &mut Context<Self>) {
+        enum EditSource {
+            Local(Box<DesignOptions>, String),
+            Catalog(Box<Symbol>),
+        }
         self.run(
             "Opening editable layers…",
             false,
             cx,
             move |_| {
-                Ok((
-                    NativeBridge::load_design(&raw)?,
+                if let Some((icon, color, ink)) = catalog::saved_selection(&raw)? {
+                    return Ok(EditSource::Catalog(Box::new(Symbol { icon, color, ink })));
+                }
+                Ok(EditSource::Local(
+                    Box::new(NativeBridge::load_design(&raw)?),
                     NativeBridge::badge_text(&raw).unwrap_or_default(),
                 ))
             },
-            |this, (mut d, text), cx| {
+            |this, source, cx| {
+                let (mut d, text) = match source {
+                    EditSource::Catalog(symbol) => {
+                        this.show_symbol(*symbol, cx);
+                        return;
+                    }
+                    EditSource::Local(d, text) => (*d, text),
+                };
                 if !text.is_empty() {
                     d.text_overlay_data_url = None;
                 }
@@ -706,6 +739,7 @@ impl Studio {
                 {
                     this.page = match this.choice {
                         Choice::Color(_) => Page::Colors,
+                        Choice::Symbol(_) => Page::Packs,
                         Choice::Design(..) => Page::Create,
                         Choice::Saved { .. } => Page::Library,
                     };
@@ -855,6 +889,15 @@ impl Studio {
                     this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
                 },
             ),
+            Choice::Symbol(s) => self.run(
+                "Saving symbol…",
+                false,
+                cx,
+                move |b| b.save_bundled_icon(&s.icon.id, &s.color, s.ink, None),
+                |this, icon, _| {
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                },
+            ),
             Choice::Saved { .. } => {}
         }
     }
@@ -888,20 +931,12 @@ impl Studio {
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
         self.selection_page = None;
         self.results = None;
+        self.symbols.task = None;
         self.slider = None;
         self.showing_before = false;
         match p {
             Page::Library => self.load_library(Filter::All, cx),
-            Page::Packs => self.run(
-                "Loading offline packs…",
-                false,
-                cx,
-                |b| Ok((b.builtin_packs()?, b.offline_gallery()?)),
-                |this, (items, offline), _| {
-                    this.packs = Packs { items, offline };
-                    this.page = Page::Packs;
-                },
-            ),
+            Page::Packs => self.show_section(symbols::Section::Symbols, cx),
             Page::History => self.run(
                 "Opening history…",
                 false,
@@ -985,6 +1020,11 @@ impl Studio {
                     self.hex.update(cx, |input, cx| input.set_value(&p.hex, cx));
                     if self.page == Page::Create {
                         self.choose_design(cx);
+                    } else if self.page == Page::Packs
+                        && let Choice::Symbol(s) = &mut self.choice
+                    {
+                        s.color = p;
+                        self.refresh_preview(cx);
                     } else {
                         self.choice = Choice::Color(p);
                         self.refresh_preview(cx);
@@ -1041,6 +1081,30 @@ impl Studio {
             }
             Cmd::Filter(f) => self.load_library(f, cx),
             Cmd::LibraryPage(n) => self.library.page = n,
+            Cmd::Section(section) => self.show_section(section, cx),
+            Cmd::SymbolFilters => self.symbols.expanded = !self.symbols.expanded,
+            Cmd::SymbolCategory(category) => {
+                self.symbols.category = category;
+                self.symbols.expanded = false;
+                self.search_symbols(0, false, cx);
+            }
+            Cmd::ResetSymbols => {
+                self.symbol_query
+                    .update(cx, |field, cx| field.set_value("", cx));
+                self.symbols.category = None;
+                self.symbols.expanded = false;
+                self.search_symbols(0, false, cx);
+            }
+            Cmd::SymbolPage(n) => self.search_symbols(n, false, cx),
+            Cmd::SelectSymbol(id) => self.choose_symbol(&id, cx),
+            Cmd::SymbolInk(ink) => {
+                if let Choice::Symbol(s) = &mut self.choice
+                    && ink != s.ink
+                {
+                    s.ink = ink;
+                    self.refresh_preview(cx);
+                }
+            }
             Cmd::Install(id) => self.run(
                 "Installing into My Icons…",
                 true,

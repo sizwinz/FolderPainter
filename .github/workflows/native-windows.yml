@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/native-windows.yml'
       - 'native/**'
+      - 'public/catalog/offline-icons.json'
+      - 'public/catalog/licenses/**'
       - 'src-tauri/Cargo.*'
       - 'src-tauri/build.rs'
       - 'src-tauri/src/**'
@@ -16,6 +18,8 @@ on:
     paths:
       - '.github/workflows/native-windows.yml'
       - 'native/**'
+      - 'public/catalog/offline-icons.json'
+      - 'public/catalog/licenses/**'
       - 'src-tauri/Cargo.*'
       - 'src-tauri/build.rs'
       - 'src-tauri/src/**'
@@ -90,11 +94,35 @@ jobs:
           }
           if ($process.ExitCode -ne 0) { throw "Window smoke test exited with code $($process.ExitCode)" }
 
+      # ZIP the executable and the bundled catalog notices only. Pin the
+      # exact reviewable upstream texts; the Lucide file also credits Feather.
+      - name: Stage the preview and verify bundled license notices
+        shell: python
+        run: |
+          import hashlib, os, shutil
+          from pathlib import Path
+
+          stage = Path(os.environ["RUNNER_TEMP"]) / "FolderPainter-GPUI-preview-x64"
+          (stage / "licenses").mkdir(parents=True)
+          exe = Path(os.environ["CARGO_TARGET_DIR"]) / "release" / "FolderPainter-GPUI.exe"
+          shutil.copyfile(exe, stage / exe.name)
+          for name, digest in {
+              "Tabler-LICENSE": "b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db",
+              "Lucide-LICENSE": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+          }.items():
+              # Git for Windows can turn an LF checkout into CRLF.
+              source = Path("public/catalog/licenses") / name
+              dest = stage / "licenses" / (name + ".txt")
+              dest.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+              if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+                  raise SystemExit(f"Unexpected bundled notice: {name}. Review its full text and checksum.")
+
       # Never invoke the stable installer, portable builder or updater from this job.
-      - name: Upload only the unsigned native test executable
+      - name: Upload the unsigned preview and bundled licenses
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FolderPainter-GPUI-preview-x64
-          path: native/target/release/FolderPainter-GPUI.exe
+          path: ${{ runner.temp }}/FolderPainter-GPUI-preview-x64/
+          archive: true
           if-no-files-found: error
           retention-days: 7
