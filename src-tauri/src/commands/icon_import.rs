@@ -1,6 +1,7 @@
 use crate::commands::folder_icon;
 use crate::commands::icon_convert::{
-    inspect_import_candidate, prepare_icon_payload_from_bytes, read_validated_import_bytes,
+    inspect_local_import_candidate, prepare_local_icon_payload_from_bytes,
+    read_validated_import_bytes,
 };
 use crate::shell::attributes;
 use crate::storage::db::{StorageStore, canonical_folder_key};
@@ -259,7 +260,7 @@ pub fn preview_import_candidates_with_store(
             .and_then(|n| n.to_str())
             .unwrap_or("unknown")
             .to_string();
-        match inspect_import_candidate(&cand.path) {
+        match inspect_local_import_candidate(&cand.path) {
             Ok(meta) => {
                 let is_duplicate = store
                     .find_icon_by_source_sha256(&meta.source_sha256)
@@ -429,7 +430,7 @@ where
             continue;
         }
 
-        let prepared = match prepare_icon_payload_from_bytes(&raw_bytes) {
+        let prepared = match prepare_local_icon_payload_from_bytes(&raw_bytes) {
             Ok(p) => p,
             Err(err) => {
                 failed_count += 1;
@@ -470,7 +471,7 @@ where
             (None, None)
         };
 
-        let source_type = if prepared.preserved_original_ico {
+        let source_type = if prepared.source_format == "ico" {
             "imported_ico"
         } else {
             "imported_image"

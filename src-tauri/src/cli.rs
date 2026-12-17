@@ -2,7 +2,9 @@ use crate::commands::color_icons::{
     PresetColor, color_design_json, ensure_color_icon_file_in_dir, list_preset_colors,
 };
 use crate::commands::context_menu::{register_classic_cli_if_allowed, uninstall_cleanup_cli};
-use crate::commands::icon_convert::{prepare_icon_payload_from_bytes, read_validated_import_bytes};
+use crate::commands::icon_convert::{
+    prepare_local_icon_payload_from_bytes, read_validated_import_bytes,
+};
 use crate::commands::packs::{
     PackExportOptions, PackInstallOptions, export_pack_with_store, install_pack_bytes_with_store,
     list_installed_packs_with_store, preview_pack_file_with_store, sanitize_slug,
@@ -958,7 +960,7 @@ fn materialize_cli_imported_ico(
     source_path: &Path,
 ) -> Result<PathBuf, String> {
     let raw = read_validated_import_bytes(source_path)?;
-    let prepared = prepare_icon_payload_from_bytes(&raw)?;
+    let prepared = prepare_local_icon_payload_from_bytes(&raw)?;
     let ico_hash = sha256_hex(&prepared.ico_bytes);
     let icons_dir = store.paths.icons_dir();
     fs::create_dir_all(&icons_dir)
