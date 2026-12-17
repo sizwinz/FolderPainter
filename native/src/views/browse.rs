@@ -585,5 +585,7 @@ impl Studio {
             .child(self.divider())
             .child(label("Offline preview"))
             .child(self.hint("The library and history are separate from the installed app. Folder changes are real. No Explorer integration or online providers are enabled here."))
+            .child(self.divider())
+            .child(self.about_section(cx))
     }
 }

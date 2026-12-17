@@ -9,6 +9,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 
+mod about;
 mod browse;
 mod folder_list;
 mod gallery_grid;
