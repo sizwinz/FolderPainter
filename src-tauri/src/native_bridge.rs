@@ -2,6 +2,7 @@
 //! registration, remote catalog fetches, or untracked folder modifications.
 //! Clone a single bridge for all workers; never block the GPUI event thread.
 
+pub mod community_gallery;
 pub mod gallery;
 pub mod history_preview;
 pub mod legacy_design;

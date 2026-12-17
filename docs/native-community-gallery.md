@@ -1,0 +1,21 @@
+# Native Community Gallery: reviewed Sameera source
+
+**Scope.** This is the first approved source for the native Community Gallery. It is not the original catalog's full inventory, the 18 built-in folder designs, the 8,088 bundled Symbols, or an installable starter icon pack. The original v0.4.1 Community Gallery separately offered category browsing, search, previews and Save Offline from upstream GitHub sources. The native gallery restores that workflow for eligible artwork only; it never calls the older combined catalog loader.
+
+## Pinned review
+
+- Repository: [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons). Reviewed revision: [55ad55d68d6ed8bd6de053cb34063e725dd05c9b](https://github.com/sameerasw/folder-icons/tree/55ad55d68d6ed8bd6de053cb34063e725dd05c9b).
+- Upstream [CC0 1.0 Universal notice](https://github.com/sameerasw/folder-icons/blob/55ad55d68d6ed8bd6de053cb34063e725dd05c9b/LICENSE), Git blob `0e259d42c996742e9e3cba14c677129b2c1b6311`. The author's invitation to use the repository does not cover third-party marks, game textures or assets outside the publisher's rights.
+- The complete upstream tree contained 519 unique root folder names and 38 drive names using the prior case-insensitive ICO/PNG stem pairing. **557 is the upstream candidate inventory, not an approval count.**
+- **70 exact original source ICOs** in six native categories. Only the reviewed metadata ships. Each included ICO was cross-checked with the pinned Git tree's size and Git blob digest, reviewed as a rendered thumbnail for visible brand/character marks, decoded with the existing strict ICO parser and recorded by file byte length and SHA-256. The pinned manifest does not claim verification of every individual underlying right. Only reviewed generic designs are admitted; brand derivatives and unreviewed assets are excluded.
+- The review excluded visible GitHub and Dropbox marks (including `numpad-macros.ico` and `drive-setup.ico`), withheld the drive-art base pending provenance review, and left non-RGBA decoder failures outside this strict remote path. Folder11 permission remains pending; Minecraft11's CC0 notice does not settle underlying artwork rights. No FolderIco endpoint or asset was added or restored.
+
+## Network, offline and attribution
+
+Opening the view, filtering or searching performs **no network requests**. The static allowlisted metadata remains searchable offline; downloaded tiles have separate offline state. A request needs the profile Offline Lock to be off, online collections visible, a per-source opt-in and an explicit preview/download action. Enabling this source doesn't silently change Offline Lock or trigger a download. Only the exact reviewed revision and paths under `raw.githubusercontent.com` can be fetched. Hosts, redirects, timeouts, size limits and SHA-256 are enforced on the Rust side; no user-supplied URLs, API tokens, cookies or search terms are provided. Browser links require a deliberate click and are not part of Gallery fetching.
+
+Refresh Previews loads missing or damaged images on the shown page. Save Offline confirms a category, icon count and maximum transfer size, saves verified blobs to FolderPainter's disposable native community cache, and reports partial completion/cancellation. Already cached files remain usable when opt-in is disabled, with Offline Lock on or after a network failure. Save to My Icons uses cached bytes only, and preserves the precise source and license attribution on the independent durable library copy. It does not paint a folder; the ordinary reviewed Apply and Undo flows still apply.
+
+The approved-source registry binds origin, revision, reviewed index, consent key, cache namespace and attribution together. Adding a provider requires its own reviewed manifest and licensing/asset evidence; neither a settings key nor a legacy cache can activate a held source. A future source update should revalidate and review exact asset paths rather than fetch a moving main branch or relax the existing strict pack/gallery parser.
+
+This patch does not change the old Tauri application's online catalogs or release any installer. Neither the unapproved sources from legacy versions nor native installed Windows behavior are implied by the subset.

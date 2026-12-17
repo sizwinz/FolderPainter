@@ -11,6 +11,7 @@ use std::{cell::Cell, rc::Rc};
 
 mod about;
 mod browse;
+mod community_gallery;
 mod folder_list;
 mod gallery_grid;
 pub(crate) mod history_conflict;
@@ -343,6 +344,7 @@ impl Studio {
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
         self.emoji_picker.is_some()
             || self.pack_hub.has_focus(w, cx)
+            || self.community.has_focus(w, cx)
             || self.library_admin.has_focus(w, cx)
             || self.placement_edit.is_some()
             || [

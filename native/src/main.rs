@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod community_gallery;
 mod emoji_picker;
 mod gallery_browse;
 mod glyph;
@@ -125,6 +126,7 @@ enum Cmd {
     ConfirmLibraryReview,
     CancelLibraryReview,
     Section(symbols::Section),
+    Community(community_gallery::Action),
     GallerySource(Option<String>),
     GalleryReset,
     GalleryPage(usize),
@@ -286,6 +288,7 @@ struct Studio {
     symbol_query: Entity<TextInput>,
     gallery_query: Entity<TextInput>,
     gallery: gallery_browse::Gallery,
+    community: community_gallery::CommunityGallery,
     symbols: symbols::Symbols,
     target: Option<Target>,
     portable: bool,
@@ -460,6 +463,7 @@ impl Studio {
             symbol_query,
             gallery_query,
             gallery: gallery_browse::Gallery::default(),
+            community: community_gallery::CommunityGallery::new(cx),
             symbols: symbols::Symbols::for_grid(symbol_grid),
             target: None,
             portable: false,
@@ -1853,6 +1857,7 @@ impl Studio {
             Cmd::CancelLibraryReview => self.library_admin.review = None,
             Cmd::LibraryPage(n) => self.library.page = n,
             Cmd::Section(section) => self.show_section(section, cx),
+            Cmd::Community(action) => self.command_community(action, window, cx),
             Cmd::BackPacks => self.show_section(symbols::Section::Packs, cx),
             Cmd::PackDestination(destination) => {
                 if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {

@@ -11,6 +11,7 @@ pub(super) enum Section {
     #[default]
     Symbols,
     Packs,
+    Community,
     Notices,
 }
 
@@ -115,6 +116,7 @@ impl Studio {
                     this.pack_hub.collections = collections;
                 },
             ),
+            Section::Community => self.open_community(cx),
             Section::Notices => {}
         }
     }
