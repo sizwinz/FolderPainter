@@ -189,10 +189,11 @@ impl Choice {
     }
 }
 
-/// Only a checked, concrete target can be turned into a reviewed write.
+/// Only a checked, concrete selection can be turned into a reviewed write.
+/// Keep root order stable: the first item's icon supplies the Before view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
-    pub path: PathBuf,
+    roots: Vec<PathBuf>,
     pub recursive: bool,
     pub folders: usize,
     pub skipped: usize,
@@ -202,20 +203,29 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn load(b: &NativeBridge, p: PathBuf, recursive: bool) -> Result<Self, String> {
-        NativeBridge::validate(&p)?;
-        let (folders, skipped, fingerprint) = NativeBridge::scope_snapshot(&p, recursive)?;
+    pub fn load(
+        b: &NativeBridge,
+        mut roots: Vec<PathBuf>,
+        recursive: bool,
+    ) -> Result<Self, String> {
+        let mut seen = std::collections::HashSet::new();
+        roots.retain(|p| seen.insert(p.clone()));
+        let first = roots.first().ok_or("Choose at least one folder.")?;
+        let (folders, skipped, fingerprint) = NativeBridge::scope_snapshot_many(&roots, recursive)?;
         if folders == 0 {
             return Err("No eligible folders here. Choose another folder.".into());
         }
-        let current_png = b.current_icon_preview(&p)?;
-        let design_json = if current_png.is_some() {
-            b.current_design(&p).ok().and_then(|d| d.design_json)
+        if !recursive && folders < roots.len() {
+            return Err("Two selected paths refer to the same folder. Choose it only once.".into());
+        }
+        let current_png = b.current_icon_preview(first)?;
+        let design_json = if current_png.is_some() && roots.len() == 1 {
+            b.current_design(first).ok().and_then(|d| d.design_json)
         } else {
             None
         };
         Ok(Self {
-            path: p,
+            roots,
             recursive,
             folders,
             skipped,
@@ -224,9 +234,25 @@ impl Target {
             design_json,
         })
     }
-    pub fn name(&self) -> String {
-        basename(&self.path)
+
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
+    pub fn first(&self) -> &Path {
+        &self.roots[0]
+    }
+    pub fn multiple(&self) -> bool {
+        self.roots.len() > 1
+    }
+
+    pub fn name(&self) -> String {
+        if self.multiple() {
+            format!("{} + {} more", basename(self.first()), self.roots.len() - 1)
+        } else {
+            basename(self.first())
+        }
+    }
+
     pub fn scope(&self) -> String {
         if self.recursive {
             let skipped = if self.skipped > 0 {
@@ -238,9 +264,38 @@ impl Target {
                 "{} total, including subfolders{skipped}",
                 count(self.folders)
             )
+        } else if self.multiple() {
+            format!("{} · selected only", count(self.folders))
         } else {
             "This folder only".into()
         }
+    }
+
+    /// Keep the desktop confirmation dialog usable even for large drops.
+    /// The preceding destination manager lists every selected root.
+    fn review_paths(&self) -> String {
+        let mut lines: Vec<_> = self
+            .roots
+            .iter()
+            .take(5)
+            .map(|p| p.display().to_string())
+            .collect();
+        if self.roots.len() > lines.len() {
+            lines.push(format!(
+                "+ {} more selected folders. See Manage for all paths.",
+                self.roots.len() - lines.len()
+            ));
+        }
+        lines.join("\n")
+    }
+
+    fn recheck(&self, b: &NativeBridge) -> Result<(), String> {
+        if Self::load(b, self.roots.clone(), self.recursive)? != *self {
+            return Err(
+                "A destination changed. Select the folders again to review the new scope.".into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -361,7 +416,7 @@ impl Change {
                 portable,
             } => format!(
                 "{}\n{}\nNew icon: {}\n{}\n\nThis changes real Windows folder icons.",
-                target.path.display(),
+                target.review_paths(),
                 target.scope(),
                 choice.label(),
                 if *portable {
@@ -372,11 +427,13 @@ impl Change {
             ),
             Self::Restore(t) => format!(
                 "{}\n{}\nThis removes the custom icon. Undo is separate.",
-                t.path.display(),
+                t.review_paths(),
                 t.scope()
             ),
             Self::Undo { path, .. } | Self::Redo { path, .. } => {
-                format!("{path}\nThis affects the recorded folders, not the current selection.")
+                format!(
+                    "{path}\nThis affects the recorded folders, not the current selection. Review individual paths in History → Details."
+                )
             }
             Self::Recover {
                 path,
@@ -397,69 +454,68 @@ impl Change {
             Self::Recover { .. } => "Keep changes",
         }
     }
-    pub fn fingerprint(&self) -> Option<&str> {
+    pub fn reviewed_job(&self, bridge: &NativeBridge) -> Option<NativeBridge> {
         match self {
-            Self::Paint { target: t, .. } | Self::Restore(t) => Some(&t.fingerprint),
+            Self::Paint { target: t, .. } | Self::Restore(t) => {
+                Some(bridge.for_targets(t.roots(), &t.fingerprint))
+            }
             _ => None,
         }
     }
     pub fn can_cancel(&self) -> bool {
         matches!(self, Self::Paint { .. } | Self::Restore(_))
     }
-    pub fn run(self, b: &NativeBridge) -> Result<Notice, String> {
+    pub fn run(self, b: &NativeBridge) -> Result<(Notice, Option<String>), String> {
         match self {
             Self::Paint {
                 target: t,
                 choice,
                 portable,
             } => {
-                let checked = Target::load(b, t.path.clone(), t.recursive)?;
-                if checked != *t {
-                    return Err(
-                        "The destination changed. Choose it again to review the new scope.".into(),
-                    );
-                }
+                t.recheck(b)?;
                 let result = match choice {
-                    Choice::Color(c) => b.apply_color(&t.path, &c, t.recursive, portable),
+                    Choice::Color(c) => b.apply_color(t.first(), &c, t.recursive, portable),
                     Choice::Design(d, badge) => {
-                        b.apply_design_with_badge(&t.path, &d, &badge, t.recursive, portable)
+                        b.apply_design_with_badge(t.first(), &d, &badge, t.recursive, portable)
                     }
                     Choice::Saved { id, .. } => {
-                        b.apply_library(&t.path, &id, t.recursive, portable)
+                        b.apply_library(t.first(), &id, t.recursive, portable)
                     }
                 }?;
-                Ok(Notice::batch(&result, "Painted", &t.name()))
-            }
-            Self::Restore(t) => {
-                let checked = Target::load(b, t.path.clone(), t.recursive)?;
-                if checked != *t {
-                    return Err(
-                        "The destination changed. Choose it again to review the new scope.".into(),
-                    );
-                }
-                Ok(Notice::batch(
-                    &b.restore(&t.path, t.recursive)?,
-                    "Restored default",
-                    &t.name(),
+                Ok((
+                    Notice::batch(&result, "Painted", &t.name()),
+                    Some(result.operation_id),
                 ))
             }
-            Self::Undo { id, path, .. } => {
-                Ok(Notice::history(&b.undo(Some(&id))?, "Undone", &path))
+            Self::Restore(t) => {
+                t.recheck(b)?;
+                let result = b.restore(t.first(), t.recursive)?;
+                Ok((
+                    Notice::batch(&result, "Restored default", &t.name()),
+                    Some(result.operation_id),
+                ))
             }
+            Self::Undo { id, path, .. } => Ok((
+                Notice::history(&b.undo(Some(&id))?, "Undone", &path),
+                Some(id),
+            )),
             Self::Redo { id, path, .. } => {
                 if b.history()?.last_redo.as_ref().map(|x| &x.id) != Some(&id) {
                     return Err(
                         "History changed. Reopen History and review the latest change.".into(),
                     );
                 }
-                Ok(Notice::history(&b.redo()?, "Redone", &path))
+                Ok((Notice::history(&b.redo()?, "Redone", &path), Some(id)))
             }
             Self::Recover { id, path, .. } => {
                 let result = b.recover_interrupted(&id, "keep")?;
-                Ok(Notice::Warn(format!(
-                    "{path} · Kept {} recorded changes. Check the folders in Explorer.",
-                    result.succeeded
-                )))
+                Ok((
+                    Notice::Warn(format!(
+                        "{path} · Kept {} recorded changes. Check the folders in Explorer.",
+                        result.succeeded
+                    )),
+                    Some(id),
+                ))
             }
         }
     }
@@ -486,7 +542,7 @@ mod tests {
     #[test]
     fn recursive_review_names_root_and_scope() {
         let t = Target {
-            path: "Projects/Fonts".into(),
+            roots: vec!["Projects/Fonts".into()],
             recursive: true,
             folders: 9,
             skipped: 2,
@@ -499,6 +555,31 @@ mod tests {
         assert!(r.details().contains("Fonts"));
         assert!(r.details().contains("2 links skipped"));
         assert!(r.details().contains("including subfolders"));
+    }
+    #[test]
+    fn review_separates_selected_roots_from_unique_recursive_members() {
+        let mut t = Target {
+            roots: vec!["Projects/Fonts".into(), "Projects".into()],
+            recursive: false,
+            folders: 2,
+            skipped: 0,
+            fingerprint: "two".into(),
+            current_png: None,
+            design_json: None,
+        };
+        assert_eq!(t.scope(), "2 folders · selected only");
+        assert_eq!(t.name(), "Fonts + 1 more");
+        assert_eq!(t.review_paths(), "Projects/Fonts\nProjects");
+        t.recursive = true;
+        t.folders = 11;
+        assert_eq!(t.scope(), "11 folders total, including subfolders");
+        t.roots
+            .extend((0..8).map(|n| PathBuf::from(format!("Folder {n}"))));
+        assert!(
+            t.review_paths()
+                .ends_with("+ 5 more selected folders. See Manage for all paths.")
+        );
+        assert_eq!(t.roots().len(), 10);
     }
     #[test]
     fn rollback_is_not_presented_as_success() {

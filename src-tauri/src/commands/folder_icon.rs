@@ -513,6 +513,15 @@ pub fn validate_target_folder(folder: &Path) -> Result<(), String> {
 }
 
 pub fn collect_directories_safe(dir: &Path, recursive: bool) -> Result<CollectedTree, String> {
+    collect_directories_checked(dir, recursive, || Ok(()))
+}
+
+pub(crate) fn collect_directories_checked(
+    dir: &Path,
+    recursive: bool,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<CollectedTree, String> {
+    check()?;
     validate_target_folder(dir)?;
 
     let root_canon = fs::canonicalize(dir)
@@ -538,6 +547,7 @@ pub fn collect_directories_safe(dir: &Path, recursive: bool) -> Result<Collected
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
 
     while let Some((current, depth)) = stack.pop() {
+        check()?;
         if depth >= MAX_TRAVERSAL_DEPTH {
             return Err(format!(
                 "Directory nesting exceeded maximum safe depth of {MAX_TRAVERSAL_DEPTH}"
@@ -553,6 +563,7 @@ pub fn collect_directories_safe(dir: &Path, recursive: bool) -> Result<Collected
 
         let mut children: Vec<(PathBuf, fs::FileType)> = Vec::new();
         for entry_res in entries {
+            check()?;
             let entry = entry_res
                 .map_err(|e| format!("Failed reading entry inside {}: {e}", current.display()))?;
             let ft = entry
@@ -563,6 +574,7 @@ pub fn collect_directories_safe(dir: &Path, recursive: bool) -> Result<Collected
         children.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (sub, ft) in children {
+            check()?;
             if let Some(name) = sub.file_name().and_then(|n| n.to_str())
                 && (name.starts_with('.')
                     || name.eq_ignore_ascii_case("$RECYCLE.BIN")

@@ -10,6 +10,7 @@ use gpui::{
 use std::{cell::Cell, rc::Rc};
 
 mod browse;
+mod folder_list;
 mod inspector;
 mod scene;
 mod stage;
@@ -265,6 +266,21 @@ impl Studio {
                     .min_w_0()
                     .line_clamp(2),
             )
+            .when_some(
+                self.reported
+                    .as_ref()
+                    .filter(|(n, _)| self.busy.is_none() && *n == self.notice),
+                |el, (_, id)| {
+                    el.child(self.button(
+                        cx,
+                        "folder-results",
+                        "Folders",
+                        Cmd::ShowResults(id.clone()),
+                        Style::Normal,
+                        true,
+                    ))
+                },
+            )
             .when(self.can_cancel, |el| {
                 el.child(self.button(cx, "stop", "Cancel", Cmd::Cancel, Style::Normal, true))
             })
@@ -300,7 +316,7 @@ impl Studio {
     }
 
     fn undo_shortcut(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.text_has_focus(w, cx) {
+        if self.text_has_focus(w, cx) || self.selection_page.is_some() || self.results.is_some() {
             return;
         }
         if self.target.is_none() && self.sample.current().is_some() {
@@ -356,7 +372,9 @@ impl Render for Studio {
             .size_full();
         let side =
             ((height - if self.target.is_some() { 438. } else { 354. }) * 0.78).clamp(98., 248.);
-        if compact {
+        if let (Some(target), Some(page)) = (&self.target, self.selection_page) {
+            body = body.child(self.folder_list(cx, target, page, compact));
+        } else if compact {
             body = body.child(
                 column()
                     .id(format!("compact-{}", self.page.name()))
@@ -405,7 +423,11 @@ impl Render for Studio {
         } else {
             body = body.child(
                 column()
-                    .id(format!("page-{}", self.page.name()))
+                    .id(format!(
+                        "page-{}-{:?}",
+                        self.page.name(),
+                        self.results.as_ref().map(|r| r.page)
+                    ))
                     .size_full()
                     .overflow_y_scroll()
                     .bg(rgb(t.panel))
@@ -487,6 +509,8 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &UndoChange, w, cx| this.undo_shortcut(w, cx)))
             .on_action(cx.listener(|this, _: &RedoChange, w, cx| {
                 if !this.text_has_focus(w, cx)
+                    && this.selection_page.is_none()
+                    && this.results.is_none()
                     && (this.target.is_some() || this.page == Page::History)
                 {
                     this.command(Cmd::Redo, w, cx);
@@ -503,16 +527,16 @@ impl Render for Studio {
                 if this.busy.is_some() {
                     return;
                 }
-                match paths.paths() {
-                    [path] => this.select_target(path.clone(), false, cx),
-                    _ => {
-                        this.clear_target();
-                        this.notice = Notice::Warn(
-                            "Drop one destination folder. Use My Icons to import files.".into(),
-                        );
-                        cx.notify();
-                    }
-                }
+                let append = this.selection_page.is_some();
+                this.accept_paths(
+                    if append {
+                        Pick::AddDestinations
+                    } else {
+                        Pick::Destination
+                    },
+                    paths.paths().to_vec(),
+                    cx,
+                );
             }))
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)

@@ -279,6 +279,9 @@ impl Studio {
     }
 
     pub(super) fn history_view(&self, cx: &Context<Self>) -> Div {
+        if let Some(results) = &self.results {
+            return self.results_view(cx, results);
+        }
         let t = self.theme;
         let Some(h) = &self.history else {
             return column()
@@ -398,6 +401,16 @@ impl Studio {
                             e.status.replace('_', " ")
                         )
                     }))
+                    .when(!e.is_legacy_unrecoverable, |el| {
+                        el.child(self.button(
+                            cx,
+                            ("journal", i),
+                            "Details",
+                            Cmd::ShowResults(e.id.clone()),
+                            Style::Ghost,
+                            true,
+                        ))
+                    })
                     .child(self.button(
                         cx,
                         ("undo", i),
@@ -437,7 +450,7 @@ impl Studio {
                 .px(px(5.))
                 .h(px(45.))
                 .role(Role::Switch)
-                .aria_selected(value)
+                .aria_toggled(value.into())
                 .child(label(name))
                 .child(
                     row()
@@ -461,7 +474,7 @@ impl Studio {
             .child(label("Import to My Icons").font_weight(FontWeight::SEMIBOLD))
             .child(switch("Skip duplicates",Cmd::SkipDuplicates,settings.default_skip_duplicates))
             .child(switch("Include subfolders when importing",Cmd::ImportRecursive,settings.default_import_recursive))
-            .child(self.hint("Painting always starts with just the selected folder."))
+            .child(self.hint("Painting starts with selected folders only. Subfolders are opt-in."))
             .child(self.divider())
             .child(label("Keyboard shortcuts"))
             .child(self.hint("Ctrl+O   Choose folder     ·     Ctrl+Enter   Review paint     ·     Ctrl+H   History"))

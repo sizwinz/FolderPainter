@@ -390,25 +390,55 @@ fn mutate_single_dir(
 fn rollback_snapshots(
     store: &StorageStore,
     applied_records: &[(i64, PathBuf, DirFullSnapshot)],
+    check_destination: Option<&FolderGuard<'_>>,
 ) -> (u32, Vec<String>) {
     let mut rolled_back = 0u32;
     let mut rollback_errors = Vec::new();
     let mut item_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
 
     for (item_id, dir, snap) in applied_records.iter().rev() {
-        match restore_dir_full_snapshot(dir, snap) {
+        match restore_checked(dir, snap, check_destination) {
             Ok(()) => {
                 rolled_back += 1;
                 item_updates.push((*item_id, "rolled_back", None, None));
             }
             Err(e) => {
-                rollback_errors.push(e.clone());
-                item_updates.push((*item_id, "failed", None, Some(e)));
+                let error = format!("Rollback failed for {}: {e}", dir.display());
+                rollback_errors.push(error.clone());
+                item_updates.push((*item_id, "rollback_failed", None, Some(error)));
             }
         }
     }
     let _ = store.update_items_batch(&item_updates);
     (rolled_back, rollback_errors)
+}
+
+pub(crate) type FolderGuard<'a> = dyn Fn(&Path) -> Result<(), String> + 'a;
+
+pub(crate) struct CollectedBatch<'a> {
+    pub roots: &'a [PathBuf],
+    pub dirs: &'a [PathBuf],
+    pub recursive: bool,
+    pub skipped_reparse_count: u32,
+    pub check_destination: Option<&'a FolderGuard<'a>>,
+}
+
+pub(crate) struct TrackedIcon<'a> {
+    pub path: &'a str,
+    pub portable: bool,
+    pub design_json: Option<&'a str>,
+    pub source_icon_id: Option<&'a str>,
+}
+
+fn restore_checked(
+    dir: &Path,
+    snap: &DirFullSnapshot,
+    check_destination: Option<&FolderGuard<'_>>,
+) -> Result<(), String> {
+    if let Some(check) = check_destination {
+        check(dir)?;
+    }
+    restore_dir_full_snapshot(dir, snap)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -453,8 +483,8 @@ fn execute_batch_internal_with_design<F, P>(
     design_json: Option<&str>,
     source_icon_id: Option<&str>,
     cancel: &AtomicBool,
-    mut before_dir_hook: F,
-    mut on_progress: P,
+    before_dir_hook: F,
+    on_progress: P,
 ) -> Result<BatchOperationResult, String>
 where
     F: FnMut(&Path) -> Result<(), String>,
@@ -463,14 +493,6 @@ where
     if folders.is_empty() {
         return Err("At least one target folder is required".to_string());
     }
-    if action_type == "apply" {
-        let target = icon_path.ok_or_else(|| "Missing icon path".to_string())?;
-        let icon_p = Path::new(target);
-        if !icon_p.exists() {
-            return Err(format!("Icon file does not exist: {target}"));
-        }
-    }
-
     let mut all_dirs: Vec<PathBuf> = Vec::new();
     let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut skipped_reparse_count = 0u32;
@@ -484,16 +506,90 @@ where
             }
         }
     }
-    let primary_folder = &folders[0];
-    let root_set: std::collections::HashSet<String> = folders
-        .iter()
-        .map(|f| crate::storage::db::canonical_folder_key(&f.to_string_lossy()))
-        .collect();
+    let target = match action_type {
+        "apply" => Some(TrackedIcon {
+            path: icon_path.ok_or_else(|| "Missing icon path".to_string())?,
+            portable,
+            design_json,
+            source_icon_id,
+        }),
+        _ => None,
+    };
+    execute_collected_batch_with_store(
+        store,
+        CollectedBatch {
+            roots: folders,
+            dirs: &all_dirs,
+            recursive,
+            skipped_reparse_count,
+            check_destination: None,
+        },
+        target,
+        cancel,
+        before_dir_hook,
+        on_progress,
+    )
+}
+
+/// Execute exactly the directories the caller collected and checked. Native
+/// callers supply a guard for preflight, each write, and each rollback.
+pub(crate) fn execute_collected_batch_with_store<F, P>(
+    store: &StorageStore,
+    selection: CollectedBatch<'_>,
+    target: Option<TrackedIcon<'_>>,
+    cancel: &AtomicBool,
+    mut before_dir_hook: F,
+    mut on_progress: P,
+) -> Result<BatchOperationResult, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+    P: FnMut(usize, usize, &Path),
+{
+    let CollectedBatch {
+        roots: folders,
+        dirs: all_dirs,
+        recursive,
+        skipped_reparse_count,
+        check_destination,
+    } = selection;
+    let primary_folder = folders
+        .first()
+        .ok_or_else(|| "At least one target folder is required".to_string())?;
+    if all_dirs.is_empty() {
+        return Err("No eligible folders were found".into());
+    }
+    let reviewed = check_destination.is_some();
+    let check_cancel = || {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled before changing any folder.".to_string());
+        }
+        Ok(())
+    };
+    let action_type = if target.is_some() { "apply" } else { "restore" };
+    let icon_path = target.as_ref().map(|icon| icon.path);
+    if let Some(p) = icon_path
+        && !Path::new(p).is_file()
+    {
+        return Err(format!("Icon file does not exist: {p}"));
+    }
+    // Portable Apply must not start a journal before its icon is readable.
+    let portable_icon_bytes = target
+        .as_ref()
+        .filter(|icon| icon.portable)
+        .map(|icon| {
+            fs::read(icon.path)
+                .map_err(|e| format!("Failed reading icon {} for portable copy: {e}", icon.path))
+        })
+        .transpose()?;
 
     let mut snapshots = Vec::with_capacity(all_dirs.len());
     let mut new_items = Vec::with_capacity(all_dirs.len());
     let mut prev_design_ids: Vec<Option<String>> = Vec::with_capacity(all_dirs.len());
-    for dir in &all_dirs {
+    for dir in all_dirs {
+        if let Some(check) = check_destination {
+            check_cancel()?;
+            check(dir).map_err(|e| format!("Cannot prepare {}: {e}", dir.display()))?;
+        }
         let prev_design_id = folder_icon::resolve_dir_ico_sha256(dir).and_then(|sha| {
             store
                 .lookup_folder_design_id(&dir.to_string_lossy(), &sha)
@@ -522,6 +618,9 @@ where
         first_name
     };
 
+    if reviewed {
+        check_cancel()?;
+    }
     let op_handle = store.begin_operation(
         action_type,
         &folder_str,
@@ -532,21 +631,12 @@ where
         &new_items,
     )?;
 
-    let portable_icon_bytes = if action_type == "apply" && portable {
-        let icon = icon_path.ok_or_else(|| "Missing icon path for apply action".to_string())?;
-        Some(
-            fs::read(icon)
-                .map_err(|e| format!("Failed reading icon {icon} for portable copy: {e}"))?,
-        )
-    } else {
-        None
-    };
-
     let total = all_dirs.len();
     let mut applied_records: Vec<(i64, PathBuf, DirFullSnapshot)> = Vec::new();
     let mut pending_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
-    let mut failure_at: Option<(usize, String)> = None;
+    let mut failure_at: Option<(usize, String, bool)> = None;
     let mut was_cancelled = false;
+    let mut attempted_count = 0;
 
     for (idx, (dir, snap)) in all_dirs.iter().zip(snapshots.iter()).enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -557,11 +647,18 @@ where
         let item_id = op_handle.item_ids[idx];
         on_progress(idx + 1, total, dir);
 
-        if let Err(hook_err) = before_dir_hook(dir) {
-            failure_at = Some((idx, hook_err));
+        let safe =
+            before_dir_hook(dir).and_then(|_| check_destination.map_or(Ok(()), |check| check(dir)));
+        if let Err(err) = safe {
+            failure_at = Some((idx, format!("{}: {err}", dir.display()), false));
+            break;
+        }
+        if reviewed && cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
             break;
         }
 
+        attempted_count = idx + 1;
         match mutate_single_dir(dir, action_type, icon_path, portable_icon_bytes.as_deref()) {
             Ok(applied_raw) => {
                 pending_updates.push((item_id, "applied", applied_raw, None));
@@ -572,9 +669,16 @@ where
                 }
             }
             Err(err) => {
-                // Best-effort undo of partial change inside failing dir itself
-                let _ = restore_dir_full_snapshot(dir, snap);
-                failure_at = Some((idx, err));
+                // The failing write may also have changed the directory.
+                let rollback_error = restore_checked(dir, snap, check_destination).err();
+                let rollback_failed = rollback_error.is_some();
+                let message = match rollback_error {
+                    Some(rollback) => {
+                        format!("{}: {err}; rollback failed: {rollback}", dir.display())
+                    }
+                    None => format!("{}: {err}", dir.display()),
+                };
+                failure_at = Some((idx, message, rollback_failed));
                 break;
             }
         }
@@ -585,14 +689,23 @@ where
         pending_updates.clear();
     }
 
+    if reviewed && failure_at.is_none() && cancel.load(Ordering::Relaxed) {
+        was_cancelled = true;
+    }
     if was_cancelled || failure_at.is_some() {
         let mut errors = Vec::new();
         let mut unattempted_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
-        let start_skipped_idx = if let Some((fail_idx, ref err_msg)) = failure_at {
+        let mut failed_item_rollback = false;
+        let start_skipped_idx = if let Some((fail_idx, ref err_msg, rollback_failed)) = failure_at {
             errors.push(err_msg.clone());
+            failed_item_rollback = rollback_failed;
             unattempted_updates.push((
                 op_handle.item_ids[fail_idx],
-                "failed",
+                if rollback_failed {
+                    "rollback_failed"
+                } else {
+                    "failed"
+                },
                 None,
                 Some(err_msg.clone()),
             ));
@@ -601,9 +714,9 @@ where
             applied_records.len()
         };
 
-        for skip_idx in start_skipped_idx..total {
+        for &item_id in op_handle.item_ids.iter().skip(start_skipped_idx) {
             unattempted_updates.push((
-                op_handle.item_ids[skip_idx],
+                item_id,
                 "skipped",
                 None,
                 Some(if was_cancelled {
@@ -615,14 +728,20 @@ where
         }
         let _ = store.update_items_batch(&unattempted_updates);
 
-        let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied_records);
+        let (rolled_back, rollback_errors) =
+            rollback_snapshots(store, &applied_records, check_destination);
         errors.extend(rollback_errors.iter().cloned());
 
-        let failed_count = if failure_at.is_some() { 1 } else { 0 } + rollback_errors.len() as u32;
-        let remaining_modified = applied_records.len() as u32 - rolled_back;
+        let failed_count = u32::from(failure_at.is_some()) + rollback_errors.len() as u32;
+        // Never present an unverified rollback as a successful native write.
+        let remaining_modified = if reviewed {
+            0
+        } else {
+            applied_records.len() as u32 - rolled_back + u32::from(failed_item_rollback)
+        };
         let skipped_total = skipped_reparse_count + (total - start_skipped_idx) as u32;
 
-        let final_status = if !rollback_errors.is_empty() {
+        let final_status = if failed_item_rollback || !rollback_errors.is_empty() {
             "partial_failed"
         } else if was_cancelled {
             "cancelled"
@@ -631,6 +750,11 @@ where
         };
         let summary = if errors.is_empty() {
             Some("Operation cancelled and rolled back cleanly".to_string())
+        } else if final_status == "partial_failed" {
+            Some(format!(
+                "Changes may remain. Check the named folders before retrying. {}",
+                errors.join("; ")
+            ))
         } else {
             Some(errors.join("; "))
         };
@@ -645,14 +769,7 @@ where
             rolled_back,
             summary.as_deref(),
         )?;
-        for root in folders {
-            notify::refresh_folder(root);
-        }
-        if total == 1 {
-            notify::broadcast_icon_repair();
-        } else {
-            notify::broadcast_icon_change_nonblocking();
-        }
+        refresh_batch(&all_dirs[..attempted_count], folders, check_destination);
 
         return Ok(BatchOperationResult {
             operation_id: op_handle.operation_id,
@@ -688,6 +805,8 @@ where
             Some(&op_handle.operation_id),
         );
 
+        let design_json = target.as_ref().and_then(|icon| icon.design_json);
+        let source_icon_id = target.as_ref().and_then(|icon| icon.source_icon_id);
         let (resolved_json, resolved_source_icon_id) = match design_json {
             Some(raw_json) => (
                 Some(raw_json.to_string()),
@@ -734,22 +853,7 @@ where
         }
     }
 
-    if recursive {
-        for dir in &all_dirs {
-            let key = crate::storage::db::canonical_folder_key(&dir.to_string_lossy());
-            if !root_set.contains(&key) {
-                notify::refresh_folder_lightweight(dir);
-            }
-        }
-    }
-    for root in folders {
-        notify::refresh_folder(root);
-    }
-    if total == 1 {
-        notify::broadcast_icon_repair();
-    } else {
-        notify::broadcast_icon_change_nonblocking();
-    }
+    refresh_batch(all_dirs, folders, check_destination);
 
     Ok(BatchOperationResult {
         operation_id: op_handle.operation_id,
@@ -763,6 +867,37 @@ where
         errors: Vec::new(),
         error_summary: None,
     })
+}
+
+// Refresh only attempted paths. Explorer notification helpers also touch
+// timestamps; they must not refresh skipped or replaced folders.
+fn refresh_batch(
+    attempted: &[PathBuf],
+    roots: &[PathBuf],
+    check_destination: Option<&FolderGuard<'_>>,
+) {
+    let root_keys: std::collections::HashSet<String> = roots
+        .iter()
+        .map(|f| crate::storage::db::canonical_folder_key(&f.to_string_lossy()))
+        .collect();
+    let mut refreshed = 0;
+    for dir in attempted {
+        if check_destination.is_some_and(|verify| verify(dir).is_err()) {
+            continue;
+        }
+        let key = crate::storage::db::canonical_folder_key(&dir.to_string_lossy());
+        if root_keys.contains(&key) {
+            notify::refresh_folder(dir);
+        } else {
+            notify::refresh_folder_lightweight(dir);
+        }
+        refreshed += 1;
+    }
+    if refreshed == 1 {
+        notify::broadcast_icon_repair();
+    } else if refreshed > 1 {
+        notify::broadcast_icon_change_nonblocking();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1089,16 +1224,18 @@ pub fn execute_undo_op_with_store(
     }
 
     let root = Path::new(&op.root_folder_path);
-    if op.recursive {
-        for item in &items {
-            let p = Path::new(&item.folder_path);
-            if p != root {
-                notify::refresh_folder_lightweight(p);
-            }
+    for item in &items {
+        let p = Path::new(&item.folder_path);
+        if p != root {
+            notify::refresh_folder_lightweight(p);
         }
     }
     notify::refresh_folder(root);
-    notify::broadcast_icon_repair();
+    if items.len() == 1 {
+        notify::broadcast_icon_repair();
+    } else {
+        notify::broadcast_icon_change_nonblocking();
+    }
 
     Ok(UndoActionOutcome {
         status: "completed".to_string(),
@@ -1219,12 +1356,10 @@ pub fn execute_redo_with_store(
     }
 
     let root = Path::new(&op.root_folder_path);
-    if op.recursive {
-        for item in &items {
-            let p = Path::new(&item.folder_path);
-            if p != root {
-                notify::refresh_folder_lightweight(p);
-            }
+    for item in &items {
+        let p = Path::new(&item.folder_path);
+        if p != root {
+            notify::refresh_folder_lightweight(p);
         }
     }
     notify::refresh_folder(root);
@@ -1341,7 +1476,7 @@ pub fn recover_interrupted_with_store(
                     )
                 })
                 .collect();
-            let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied);
+            let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied, None);
             let failed_count = rollback_errors.len() as u32;
             let skipped_count = (items.len() - applied.len()) as u32;
             let status = if failed_count == 0 {
@@ -2365,6 +2500,112 @@ mod tests {
                 .unwrap()
                 .contains("ALPHA")
         );
+    }
+
+    #[test]
+    fn reviewed_batch_cancel_before_second_write_rolls_back_first() {
+        let (tmp, svc) = test_service();
+        let roots = ["One", "Two", "Three"].map(|name| tmp.path().join(name));
+        for path in &roots {
+            fs::create_dir(path).unwrap();
+        }
+        let ico = tmp.path().join("target.ico");
+        fs::write(&ico, b"icon").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = execute_collected_batch_with_store(
+            &svc.store,
+            CollectedBatch {
+                roots: &roots,
+                dirs: &roots,
+                recursive: false,
+                skipped_reparse_count: 0,
+                check_destination: Some(&folder_icon::validate_target_folder),
+            },
+            Some(TrackedIcon {
+                path: ico.to_str().unwrap(),
+                portable: false,
+                design_json: None,
+                source_icon_id: None,
+            }),
+            &cancel,
+            |_| Ok(()),
+            |processed, _, _| {
+                if processed == 2 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result.status, "cancelled");
+        assert_eq!(
+            (result.succeeded, result.rolled_back, result.skipped),
+            (0, 1, 2)
+        );
+        assert!(roots.iter().all(|p| !p.join("desktop.ini").exists()));
+        let items = svc.store.get_operation_items(&result.operation_id).unwrap();
+        assert_eq!(items[0].state, "rolled_back");
+        assert_eq!(items[1].state, "skipped");
+        assert_eq!(items[2].state, "skipped");
+        assert!(!build_undo_state_info(&svc).unwrap().can_undo);
+    }
+
+    #[test]
+    fn unsafe_rollback_is_not_reported_as_successful_change_or_undoable() {
+        let (tmp, svc) = test_service();
+        let roots = ["One", "Two", "Three"].map(|name| tmp.path().join(name));
+        for path in &roots {
+            fs::create_dir(path).unwrap();
+        }
+        let ico = tmp.path().join("target.ico");
+        fs::write(&ico, b"icon").unwrap();
+        // Simulate an external replacement of the first target after its
+        // successful write. The guard must not attempt to restore it.
+        let changed = std::cell::Cell::new(false);
+        let check = |path: &Path| {
+            if path == roots[0] && changed.get() {
+                return Err("Target changed during the operation".to_owned());
+            }
+            Ok(())
+        };
+        let result = execute_collected_batch_with_store(
+            &svc.store,
+            CollectedBatch {
+                roots: &roots,
+                dirs: &roots,
+                recursive: false,
+                skipped_reparse_count: 0,
+                check_destination: Some(&check),
+            },
+            Some(TrackedIcon {
+                path: ico.to_str().unwrap(),
+                portable: false,
+                design_json: None,
+                source_icon_id: None,
+            }),
+            &AtomicBool::new(false),
+            |path| {
+                if path == roots[1] {
+                    changed.set(true);
+                    return Err("Simulated write denial".into());
+                }
+                Ok(())
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(result.status, "partial_failed");
+        assert_eq!((result.succeeded, result.failed, result.skipped), (0, 2, 1));
+        assert!(result.error_summary.unwrap().contains("Changes may remain"));
+        let items = svc.store.get_operation_items(&result.operation_id).unwrap();
+        assert_eq!(items[0].state, "rollback_failed");
+        assert!(items[0].error_message.as_deref().unwrap().contains("One"));
+        assert_eq!(items[1].state, "failed");
+        assert!(items[1].error_message.as_deref().unwrap().contains("Two"));
+        assert_eq!(items[2].state, "skipped");
+        assert!(roots[0].join("desktop.ini").exists());
+        assert!(!roots[1].join("desktop.ini").exists());
+        assert!(!roots[2].join("desktop.ini").exists());
+        assert!(!build_undo_state_info(&svc).unwrap().can_undo);
     }
 
     #[test]

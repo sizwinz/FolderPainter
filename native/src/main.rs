@@ -40,6 +40,7 @@ actions!(
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
     Destination,
+    AddDestinations,
     Import,
     ImportDirectory,
     Cover,
@@ -70,6 +71,12 @@ enum Cmd {
     Go(Page),
     Pick(Pick),
     ClearTarget,
+    Manage(usize),
+    CloseManager,
+    RemoveTarget(usize),
+    ShowResults(String),
+    ResultsPage(usize),
+    CloseResults,
     SetRecursive(bool),
     TogglePortable,
     SelectColor(usize),
@@ -129,12 +136,20 @@ fn from_url(s: &str) -> Option<Picture> {
 }
 const PAGE_SIZE: usize = 16;
 
+struct Results {
+    rows: Vec<NativeFolderResult>,
+    page: usize,
+}
+
 struct Studio {
     focus: FocusHandle,
     bridge: Option<NativeBridge>,
     active: Option<NativeBridge>,
     settings: LibrarySettings,
     history: Option<UndoStateInfo>,
+    results: Option<Results>,
+    reported: Option<(Notice, String)>,
+    selection_page: Option<usize>,
     page: Page,
     layer: Layer,
     showing_before: bool,
@@ -226,6 +241,9 @@ impl Studio {
                 ..Default::default()
             },
             history: None,
+            results: None,
+            reported: None,
+            selection_page: None,
             presets,
             swatches: vec![],
             page: Page::Colors,
@@ -289,7 +307,7 @@ impl Studio {
                         }
                         this.history = Some(history);
                         if let Some(target) = initial {
-                            this.select_target(target, false, cx);
+                            this.select_targets(vec![target], false, false, cx);
                         }
                     }
                     Err(e) => {
@@ -492,9 +510,13 @@ impl Studio {
     }
 
     fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
-        let folders = matches!(what, Pick::Destination | Pick::ImportDirectory);
+        let folders = matches!(
+            what,
+            Pick::Destination | Pick::AddDestinations | Pick::ImportDirectory
+        );
         let prompt = match what {
-            Pick::Destination => "Choose destination",
+            Pick::Destination => "Choose folders",
+            Pick::AddDestinations => "Add folders",
             Pick::Import => "Import into My Icons",
             Pick::ImportDirectory => "Import icons from folder",
             Pick::Cover => "Choose cover image",
@@ -504,7 +526,10 @@ impl Studio {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: !folders,
             directories: folders,
-            multiple: what == Pick::Import,
+            multiple: matches!(
+                what,
+                Pick::Import | Pick::Destination | Pick::AddDestinations
+            ),
             prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
@@ -533,7 +558,15 @@ impl Studio {
             return;
         };
         match what {
-            Pick::Destination => self.select_target(path, false, cx),
+            Pick::Destination => self.select_targets(paths, false, false, cx),
+            Pick::AddDestinations => {
+                let mut roots = self
+                    .target
+                    .as_ref()
+                    .map_or_else(Vec::new, |t| t.roots().to_vec());
+                roots.extend(paths);
+                self.select_targets(roots, false, true, cx);
+            }
             Pick::Import if paths.len() == 1 => self.run(
                 "Importing icon…",
                 false,
@@ -634,19 +667,68 @@ impl Studio {
     fn clear_target(&mut self) {
         self.showing_before = false;
         self.target = None;
+        self.selection_page = None;
         self.prior = None;
     }
-    fn select_target(&mut self, path: PathBuf, recursive: bool, cx: &mut Context<Self>) {
-        // Never fall back to the old selection after a rejected drop.
+    fn select_targets(
+        &mut self,
+        roots: Vec<PathBuf>,
+        recursive: bool,
+        manage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Changing the set always starts at selected folders only. A rejected
+        // replacement must never leave an old set armed for painting.
         self.clear_target();
         self.run(
-            "Checking destination…",
+            "Checking destinations…",
             false,
             cx,
-            move |b| Target::load(&b, path, recursive),
-            |this, t, _| {
-                this.notice = Notice::Quiet;
+            move |b| Target::load(&b, roots, recursive),
+            move |this, t, _| {
+                this.notice = if this
+                    .history
+                    .as_ref()
+                    .is_some_and(|h| !h.interrupted_operations.is_empty())
+                {
+                    Notice::Warn("Review interrupted changes in History before painting.".into())
+                } else {
+                    Notice::Quiet
+                };
+                if manage || t.multiple() {
+                    this.selection_page = Some(0);
+                }
+                if matches!(this.page, Page::Settings | Page::History)
+                    && this
+                        .history
+                        .as_ref()
+                        .is_some_and(|h| h.interrupted_operations.is_empty())
+                {
+                    this.page = match this.choice {
+                        Choice::Color(_) => Page::Colors,
+                        Choice::Design(..) => Page::Create,
+                        Choice::Saved { .. } => Page::Library,
+                    };
+                }
                 this.update_target(t);
+            },
+        );
+    }
+
+    fn show_results(&mut self, id: String, cx: &mut Context<Self>) {
+        self.run(
+            "Loading folder results…",
+            false,
+            cx,
+            move |bridge| {
+                let mut rows = bridge.batch_results(&id)?;
+                rows.sort_by_key(|r| r.error.is_none());
+                Ok(rows)
+            },
+            |this, rows, _| {
+                this.results = Some(Results { rows, page: 0 });
+                this.selection_page = None;
+                this.page = Page::History;
             },
         );
     }
@@ -692,11 +774,14 @@ impl Studio {
         .detach();
     }
     fn perform(&mut self, change: Change, cx: &mut Context<Self>) {
-        let current = self.target.as_ref().map(|t| (t.path.clone(), t.recursive));
+        let current = self
+            .target
+            .as_ref()
+            .map(|t| (t.roots().to_vec(), t.recursive));
         let cancellable = change.can_cancel();
-        if let Some(stamp) = change.fingerprint() {
-            self.active = self.bridge.as_ref().map(|b| b.for_scope(stamp));
-        }
+        self.active = self.bridge.as_ref().and_then(|b| change.reviewed_job(b));
+        self.results = None;
+        self.reported = None;
         self.run(
             "Updating folders…",
             cancellable,
@@ -710,7 +795,8 @@ impl Studio {
                 Ok((outcome, target, history))
             },
             |this, (outcome, target, history), _| {
-                this.notice = outcome.unwrap_or_else(Notice::Warn);
+                let (message, id) = outcome.unwrap_or_else(|err| (Notice::Warn(err), None));
+                this.notice = message;
                 match target {
                     Ok(Some(t)) => this.update_target(t),
                     Ok(None) => this.clear_target(),
@@ -730,6 +816,9 @@ impl Studio {
                         ));
                     }
                 }
+                this.reported = id
+                    .filter(|s| !s.is_empty())
+                    .map(|id| (this.notice.clone(), id));
             },
         );
     }
@@ -797,6 +886,8 @@ impl Studio {
         );
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        self.selection_page = None;
+        self.results = None;
         self.slider = None;
         self.showing_before = false;
         match p {
@@ -847,11 +938,44 @@ impl Studio {
                 self.clear_target();
                 self.notice = Notice::Quiet;
             }
+            Cmd::Manage(page) => {
+                if self.target.is_some() {
+                    self.showing_before = false;
+                    self.selection_page = Some(page);
+                }
+            }
+            Cmd::CloseManager => self.selection_page = None,
+            Cmd::RemoveTarget(i) => {
+                if let Some(t) = &self.target
+                    && i < t.roots().len()
+                {
+                    let mut roots = t.roots().to_vec();
+                    roots.remove(i);
+                    if roots.is_empty() {
+                        self.clear_target();
+                        self.notice = Notice::Quiet;
+                    } else {
+                        self.select_targets(roots, false, true, cx);
+                    }
+                }
+            }
+            Cmd::ShowResults(id) => self.show_results(id, cx),
+            Cmd::ResultsPage(page) => {
+                if let Some(results) = self.results.as_mut() {
+                    results.page = page;
+                }
+            }
+            Cmd::CloseResults => self.go(Page::History, cx),
             Cmd::SetRecursive(include) => {
                 if let Some(t) = &self.target
                     && t.recursive != include
                 {
-                    self.select_target(t.path.clone(), include, cx);
+                    self.select_targets(
+                        t.roots().to_vec(),
+                        include,
+                        self.selection_page.is_some(),
+                        cx,
+                    );
                 }
             }
             Cmd::TogglePortable => self.portable = !self.portable,
@@ -1003,7 +1127,9 @@ impl Studio {
                 }
             }
             Cmd::Paint => {
-                if self.can_change()
+                if self.selection_page.is_none()
+                    && !matches!(self.page, Page::History | Page::Settings)
+                    && self.can_change()
                     && !self.showing_before
                     && self.preview.is_some()
                     && let Some(t) = self.target.clone()

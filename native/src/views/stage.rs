@@ -56,9 +56,17 @@ impl Studio {
                 self.icon_button(
                     cx,
                     "add-target",
-                    "Choose folder",
+                    if self.target.is_some() {
+                        "Add folders"
+                    } else {
+                        "Choose folder"
+                    },
                     Glyph::Add,
-                    Cmd::Pick(Pick::Destination),
+                    Cmd::Pick(if self.target.is_some() {
+                        Pick::AddDestinations
+                    } else {
+                        Pick::Destination
+                    }),
                     self.bridge.is_some(),
                 )
                 .size(px(42.))
@@ -119,6 +127,26 @@ impl Studio {
     }
 
     fn primary_action(&self, cx: &Context<Self>) -> Stateful<Div> {
+        if self.selection_page.is_some() {
+            return self.button(
+                cx,
+                "selection-done",
+                "Back to preview",
+                Cmd::CloseManager,
+                Style::Primary,
+                true,
+            );
+        }
+        if matches!(self.page, Page::Settings | Page::History) {
+            return self.button(
+                cx,
+                "open-studio",
+                "Back to Colors",
+                Cmd::Go(Page::Colors),
+                Style::Normal,
+                true,
+            );
+        }
         if let Some(target) = &self.target {
             let name = if target.folders > 1 {
                 format!("Review {} folders", target.folders)
@@ -310,9 +338,43 @@ impl Studio {
             })
     }
 
+    pub(super) fn scope_switch(&self, cx: &Context<Self>, target: &Target) -> Div {
+        let single = !target.recursive;
+        self.segmented().children(
+            [
+                (
+                    true,
+                    if target.multiple() {
+                        "Selected only"
+                    } else {
+                        "Just this folder"
+                    },
+                ),
+                (false, "Include subfolders"),
+            ]
+            .map(|(one, name)| {
+                self.button(
+                    cx,
+                    name,
+                    name,
+                    Cmd::SetRecursive(!one),
+                    if one == single {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .aria_selected(one == single)
+                .flex_1()
+                .h(px(29.))
+                .px(px(4.))
+            }),
+        )
+    }
+
     fn scope_controls(&self, cx: &Context<Self>, target: &Target) -> Div {
         let t = self.theme;
-        let single = !target.recursive;
         let undo = self
             .history
             .as_ref()
@@ -325,36 +387,33 @@ impl Studio {
                 row()
                     .justify_between()
                     .gap(px(5.))
-                    .child(self.hint(target.path.to_string_lossy()).truncate().flex_1())
+                    .child(
+                        self.hint(if target.multiple() {
+                            format!("{} selected", count(target.roots().len()))
+                        } else {
+                            target.first().display().to_string()
+                        })
+                        .truncate()
+                        .flex_1(),
+                    )
+                    .child(self.button(
+                        cx,
+                        "manage-targets",
+                        "Manage",
+                        Cmd::Manage(0),
+                        Style::Normal,
+                        true,
+                    ))
                     .child(self.icon_button(
                         cx,
                         "clear",
-                        "Clear folder",
+                        "Clear selection",
                         Glyph::Close,
                         Cmd::ClearTarget,
                         true,
                     )),
             )
-            .child(self.segmented().children(
-                [(true, "Just this folder"), (false, "Include subfolders")].map(|(one, name)| {
-                    self.button(
-                        cx,
-                        name,
-                        name,
-                        Cmd::SetRecursive(!one),
-                        if one == single {
-                            Style::Active
-                        } else {
-                            Style::Ghost
-                        },
-                        true,
-                    )
-                    .aria_selected(one == single)
-                    .flex_1()
-                    .h(px(29.))
-                    .px(px(4.))
-                }),
-            ))
+            .child(self.scope_switch(cx, target))
             .child(
                 row()
                     .justify_between()
@@ -371,7 +430,8 @@ impl Studio {
                         .items_center()
                         .gap(px(7.))
                         .h(px(30.))
-                        .aria_selected(self.portable)
+                        .role(Role::CheckBox)
+                        .aria_toggled(self.portable.into())
                         .child(
                             div()
                                 .size(px(16.))
@@ -404,16 +464,19 @@ impl Studio {
                             true,
                         ))
                     })
-                    .when(target.current_png.is_some() || target.recursive, |e| {
-                        e.child(self.button(
-                            cx,
-                            "restore",
-                            "Restore default…",
-                            Cmd::Restore,
-                            Style::Ghost,
-                            self.can_change(),
-                        ))
-                    })
+                    .when(
+                        target.current_png.is_some() || target.recursive || target.multiple(),
+                        |e| {
+                            e.child(self.button(
+                                cx,
+                                "restore",
+                                "Restore default…",
+                                Cmd::Restore,
+                                Style::Ghost,
+                                self.can_change(),
+                            ))
+                        },
+                    )
                     .when_some(undo, |e, last| {
                         e.child(
                             self.button(
@@ -437,7 +500,9 @@ impl Studio {
     }
 
     pub(super) fn stage(&self, cx: &Context<Self>, side: f32, narrow: bool) -> Div {
-        let before = if self.target.is_some() {
+        let before = if self.target.as_ref().is_some_and(Target::multiple) {
+            "Current icon · first folder"
+        } else if self.target.is_some() {
             "Current icon"
         } else {
             self.sample
@@ -489,7 +554,7 @@ impl Studio {
             area = area.child(self.scope_controls(cx, target));
         } else {
             area = area.child(
-                self.hint("Drop a folder here when you’re ready.")
+                self.hint("Drop one or more folders here when you’re ready.")
                     .text_center()
                     .flex_none(),
             );

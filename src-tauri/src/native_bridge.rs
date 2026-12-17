@@ -14,9 +14,10 @@ use crate::storage::{
 };
 use image::ImageEncoder;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::{cell::Cell, collections::HashSet, sync::atomic::Ordering};
 
 pub use crate::commands::{
     builtin_packs::BuiltinPackSummary,
@@ -37,7 +38,20 @@ pub struct NativeBridge {
     service: Arc<undo::StorageService>,
     writing: Arc<Mutex<()>>,
     cancellation: undo::OperationCancelState,
-    reviewed_scope: Option<String>,
+    reviewed_scope: Option<ReviewedScope>,
+}
+
+#[derive(Clone)]
+struct ReviewedScope {
+    fingerprint: String,
+    roots: Option<Arc<[PathBuf]>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeFolderResult {
+    pub folder_path: String,
+    pub status: String,
+    pub error: Option<String>,
 }
 
 struct ApplyIcon {
@@ -144,9 +158,8 @@ impl NativeBridge {
 
     /// Eligible folders and skipped junctions, using the same traversal as Apply.
     pub fn scope(folder: &Path, recursive: bool) -> Result<(usize, usize), String> {
-        Self::validate(folder)?;
-        let tree = folder_icon::collect_directories_safe(folder, recursive)?;
-        Ok((tree.dirs.len(), tree.skipped_reparse.len()))
+        let (eligible, skipped, _) = Self::scope_snapshot(folder, recursive)?;
+        Ok((eligible, skipped))
     }
 
     /// Compare membership, not just a count, if the tree changes while the
@@ -155,18 +168,40 @@ impl NativeBridge {
         folder: &Path,
         recursive: bool,
     ) -> Result<(usize, usize, String), String> {
-        Self::validate(folder)?;
-        let tree = folder_icon::collect_directories_safe(folder, recursive)?;
-        let digest = scope_digest(&tree, recursive)?;
-        Ok((tree.dirs.len(), tree.skipped_reparse.len(), digest))
+        Self::scope_snapshot_many(&[folder.to_path_buf()], recursive)
+    }
+
+    /// Get the exact union of eligible directories. Duplicate roots, overlaps
+    /// and excluded junctions count once. Explicit root order binds the
+    /// primary name in confirmation and history.
+    pub fn scope_snapshot_many(
+        folders: &[PathBuf],
+        recursive: bool,
+    ) -> Result<(usize, usize, String), String> {
+        let scope = collect_scope(folders, recursive, || Ok(()))?;
+        Ok((scope.dirs.len(), scope.skipped_count, scope.fingerprint))
     }
 
     /// Create before dispatching a worker. The Cancel button targets this
     /// job, not another operation started on the same application's bridge.
     pub fn for_scope(&self, fingerprint: &str) -> Self {
+        self.with_review(fingerprint, None)
+    }
+
+    /// Bind the entire selection to one tracked operation. Pass the first
+    /// selected folder to Apply/Restore and the same recursive flag as the
+    /// review. Apply/Restore reject changed selections before the first write.
+    pub fn for_targets(&self, folders: &[PathBuf], fingerprint: &str) -> Self {
+        self.with_review(fingerprint, Some(Arc::from(folders)))
+    }
+
+    fn with_review(&self, fingerprint: &str, roots: Option<Arc<[PathBuf]>>) -> Self {
         Self {
             cancellation: undo::OperationCancelState::default(),
-            reviewed_scope: Some(fingerprint.to_owned()),
+            reviewed_scope: Some(ReviewedScope {
+                fingerprint: fingerprint.to_owned(),
+                roots,
+            }),
             ..self.clone()
         }
     }
@@ -190,6 +225,24 @@ impl NativeBridge {
         // background refresh show a recovery prompt during a live write.
         let _guard = self.lock()?;
         undo::build_undo_state_info(&self.service)
+    }
+
+    /// Journaled, per-folder results in execution order. Excluded junctions
+    /// never enter the journal; they are counted in the batch's skipped total.
+    pub fn batch_results(&self, operation_id: &str) -> Result<Vec<NativeFolderResult>, String> {
+        let _guard = self.lock()?;
+        let items = self.store().get_operation_items(operation_id)?;
+        if items.is_empty() {
+            return Err("No folder changes were recorded for this operation.".into());
+        }
+        Ok(items
+            .into_iter()
+            .map(|item| NativeFolderResult {
+                folder_path: item.folder_path,
+                status: item.state,
+                error: item.error_message,
+            })
+            .collect())
     }
 
     pub fn undo(&self, operation_id: Option<&str>) -> Result<UndoActionOutcome, String> {
@@ -305,55 +358,44 @@ impl NativeBridge {
             }
         };
         check_cancel()?;
+        let single = [folder.to_path_buf()];
+        let selected = self
+            .reviewed_scope
+            .as_ref()
+            .and_then(|scope| scope.roots.as_deref())
+            .unwrap_or(&single);
+        if selected.first().map(PathBuf::as_path) != Some(folder) {
+            return Err(SCOPE_CHANGED.into());
+        }
         Self::validate(folder)?;
         let icon = prepare()?;
-        check_cancel()?;
-        const CHANGED: &str = "The folder selection has changed. Review it again before applying.";
-        let approved: Option<HashSet<PathBuf>> = match self.reviewed_scope.as_deref() {
-            Some(expected) => {
-                let tree = folder_icon::collect_directories_safe(folder, recursive)?;
-                if scope_digest(&tree, recursive)? != expected {
-                    return Err(CHANGED.into());
-                }
-                Some(tree.dirs.into_iter().collect())
-            }
-            None => None,
-        };
-        check_cancel()?;
-        // The engine walks again when journaling. Refuse any newly added
-        // folder before touching it, so the engine can roll back safely.
-        let changed = Cell::new(false);
-        let before = |dir: &Path| {
-            if changed.get() || approved.as_ref().is_some_and(|paths| !paths.contains(dir)) {
-                return Err(CHANGED.into());
-            }
-            Self::validate(dir)
-        };
-        let progress = |_: usize, total: usize, _: &Path| {
-            changed.set(approved.as_ref().is_some_and(|paths| paths.len() != total));
-        };
-        match icon {
-            Some(selected) => undo::execute_tracked_apply_with_design_and_store(
-                self.store(),
-                folder,
-                &selected.path,
-                recursive,
-                portable,
-                selected.document.as_deref(),
-                selected.library_id.as_deref(),
-                &cancel,
-                before,
-                progress,
-            ),
-            None => undo::execute_tracked_restore_with_store(
-                self.store(),
-                folder,
-                recursive,
-                &cancel,
-                before,
-                progress,
-            ),
+        let scope = collect_scope(selected, recursive, check_cancel)?;
+        if let Some(approved) = &self.reviewed_scope
+            && scope.fingerprint != approved.fingerprint
+        {
+            return Err(SCOPE_CHANGED.into());
         }
+        check_cancel()?;
+        let check_destination = |dir: &Path| scope.check(dir);
+        undo::execute_collected_batch_with_store(
+            self.store(),
+            undo::CollectedBatch {
+                roots: &scope.roots,
+                dirs: &scope.dirs,
+                recursive,
+                skipped_reparse_count: scope.skipped_count as u32,
+                check_destination: Some(&check_destination),
+            },
+            icon.as_ref().map(|selected| undo::TrackedIcon {
+                path: &selected.path,
+                portable,
+                design_json: selected.document.as_deref(),
+                source_icon_id: selected.library_id.as_deref(),
+            }),
+            &cancel,
+            |_| Ok(()),
+            |_, _, _| {},
+        )
     }
 
     pub fn library(&self, query: &LibraryQuery) -> Result<Vec<LibraryIconView>, String> {
@@ -711,22 +753,169 @@ impl NativeBridge {
     }
 }
 
-fn scope_digest(tree: &folder_icon::CollectedTree, recursive: bool) -> Result<String, String> {
-    let normalize = |paths: &[PathBuf]| -> Result<Vec<String>, String> {
-        let mut keys = paths
-            .iter()
-            .map(|p| path_text(p).map(canonical_folder_key))
-            .collect::<Result<Vec<_>, _>>()?;
-        keys.sort_unstable();
-        Ok(keys)
-    };
-    let keys = (
-        recursive,
-        normalize(&tree.dirs)?,
-        normalize(&tree.skipped_reparse)?,
-    );
-    let bytes = serde_json::to_vec(&keys).map_err(|e| e.to_string())?;
-    Ok(sha256_hex(&bytes))
+const SCOPE_CHANGED: &str = "The folder selection has changed. Review it again before applying.";
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct FolderStamp {
+    location: String,
+    // Windows and filesystems that expose the birth time can distinguish a
+    // folder that was removed and replaced at the same path.
+    created: Option<(u64, u32)>,
+    #[cfg(unix)]
+    device_and_inode: (u64, u64),
+}
+
+struct NativeScope {
+    roots: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+    skipped_count: usize,
+    fingerprint: String,
+    stamps: HashMap<PathBuf, FolderStamp>,
+}
+
+impl NativeScope {
+    fn check(&self, dir: &Path) -> Result<(), String> {
+        if self.stamps.get(dir) != Some(&folder_stamp(dir)?) {
+            return Err(SCOPE_CHANGED.into());
+        }
+        for name in ["desktop.ini", undo::PORTABLE_ICON_FILENAME] {
+            if attributes::is_reparse_point_or_symlink(&dir.join(name)) {
+                return Err(format!(
+                    "Refusing to change linked folder metadata ({name})."
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn folder_stamp(folder: &Path) -> Result<FolderStamp, String> {
+    if attributes::is_reparse_point_or_symlink(folder) {
+        return Err(format!(
+            "Refusing to change a linked folder: {}",
+            folder.display()
+        ));
+    }
+    let location = std::fs::canonicalize(folder)
+        .map_err(|e| format!("Could not resolve {}: {e}", folder.display()))?;
+    let metadata = std::fs::metadata(&location)
+        .map_err(|e| format!("Could not inspect {}: {e}", folder.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("Not a directory: {}", folder.display()));
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(FolderStamp {
+        location: path_text(&location)?.to_owned(),
+        created: metadata
+            .created()
+            .ok()
+            .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| (since.as_secs(), since.subsec_nanos())),
+        #[cfg(unix)]
+        device_and_inode: (metadata.dev(), metadata.ino()),
+    })
+}
+
+fn friendly_location(location: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        // Use ordinary Explorer paths when they resolve to the same
+        // destination. Keep the extended prefix where Windows requires it.
+        let friendly = location
+            .strip_prefix(r"\\?\UNC\")
+            .map(|tail| format!(r"\\{tail}"))
+            .or_else(|| location.strip_prefix(r"\\?\").map(str::to_owned));
+        if let Some(candidate) = friendly
+            && std::fs::canonicalize(&candidate).as_deref().ok() == Some(Path::new(location))
+        {
+            return PathBuf::from(candidate);
+        }
+    }
+    PathBuf::from(location)
+}
+
+fn collect_scope(
+    selected: &[PathBuf],
+    recursive: bool,
+    check_cancel: impl Fn() -> Result<(), String>,
+) -> Result<NativeScope, String> {
+    if selected.is_empty() {
+        return Err("Choose at least one destination folder.".into());
+    }
+    let limit = folder_icon::MAX_RECURSIVE_DIRS;
+    if selected.len() > limit {
+        return Err(format!(
+            "Choose no more than {limit} destination folders at once."
+        ));
+    }
+    let mut roots = Vec::new();
+    let mut root_keys = BTreeSet::new();
+    let mut skipped_keys = BTreeSet::new();
+    let mut stamps = HashMap::<PathBuf, FolderStamp>::new();
+    let mut by_key = BTreeMap::<String, PathBuf>::new();
+    let mut dirs = Vec::new();
+    for root in selected {
+        check_cancel()?;
+        NativeBridge::validate(root)?;
+        let root_stamp = folder_stamp(root)?;
+        let location = friendly_location(&root_stamp.location);
+        if !root_keys.insert(location.clone()) {
+            continue;
+        }
+        let tree = folder_icon::collect_directories_checked(&location, recursive, &check_cancel)?;
+        if folder_stamp(&location)? != root_stamp {
+            return Err(SCOPE_CHANGED.into());
+        }
+        roots.push(location);
+        for dir in tree.dirs {
+            check_cancel()?;
+            let stamp = folder_stamp(&dir)?;
+            let key = canonical_folder_key(&stamp.location);
+            if let Some(duplicate) = by_key.get(&key) {
+                if stamps.get(duplicate) != Some(&stamp) {
+                    return Err(format!(
+                        "History cannot safely distinguish {} and {}.",
+                        duplicate.display(),
+                        dir.display()
+                    ));
+                }
+                continue;
+            }
+            if dirs.len() == limit {
+                return Err(format!(
+                    "This selection exceeds the {limit}-folder batch limit."
+                ));
+            }
+            let path = if canonical_folder_key(path_text(&dir)?) == key {
+                dir
+            } else {
+                friendly_location(&stamp.location)
+            };
+            by_key.insert(key, path.clone());
+            stamps.insert(path.clone(), stamp);
+            dirs.push(path);
+        }
+        for link in tree.skipped_reparse {
+            check_cancel()?;
+            skipped_keys.insert(path_text(&link)?.to_owned());
+        }
+    }
+    // Hash the exact writable paths, excluded junctions, explicit roots,
+    // and mode. Sorted keys make overlap traversal order irrelevant.
+    let unique = by_key
+        .values()
+        .map(|path| &stamps[path])
+        .collect::<Vec<_>>();
+    let bytes = serde_json::to_vec(&(recursive, &roots, unique, &skipped_keys))
+        .map_err(|e| e.to_string())?;
+    Ok(NativeScope {
+        roots,
+        dirs,
+        skipped_count: skipped_keys.len(),
+        fingerprint: sha256_hex(&bytes),
+        stamps,
+    })
 }
 
 fn inline_snapshot(raw: &str) -> Result<String, String> {
@@ -1103,6 +1292,226 @@ mod tests {
                 .recover_interrupted(&journal.operation_id, "keep")
                 .is_err()
         );
+        assert!(bridge.history().unwrap().interrupted_operations.is_empty());
+    }
+
+    fn selected_roots(root: &Path) -> Vec<PathBuf> {
+        let two = root.with_file_name("Separate \u{82b1}");
+        std::fs::create_dir(&two).unwrap();
+        vec![root.to_path_buf(), two]
+    }
+
+    #[test]
+    fn multiple_targets_are_one_operation_and_history_survives_reopen() {
+        let (_tmp, bridge, first) = isolated();
+        let mut roots = selected_roots(&first);
+        let second = roots[1].clone();
+        let nested = first.join("Nested");
+        fs::create_dir(&nested).unwrap();
+        roots.extend([nested.clone(), first.clone()]);
+        let outside = first.with_file_name("Unselected");
+        fs::create_dir(&outside).unwrap();
+        let ini = desktop_ini::encode_utf16le_bom("[ViewState]\r\nMode=1\r\n");
+        fs::write(nested.join("desktop.ini"), &ini).unwrap();
+
+        let (eligible, skipped, fingerprint) =
+            NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        assert_eq!((eligible, skipped), (3, 0));
+        let design = DesignOptions {
+            hue: 125.,
+            ..Default::default()
+        };
+        let result = bridge
+            .for_targets(&roots, &fingerprint)
+            .apply_design(&first, &design, true, true)
+            .unwrap();
+        assert_eq!((result.succeeded, result.failed), (3, 0));
+        assert!(!outside.join("desktop.ini").exists());
+        let journal = bridge.batch_results(&result.operation_id).unwrap();
+        assert_eq!(journal.len(), 3);
+        assert!(journal.iter().all(|item| item.status == "applied"));
+        let paths = bridge.store().paths.clone();
+        drop(bridge);
+
+        let bridge = NativeBridge::open_with_paths(paths).unwrap();
+        let before = bridge.history().unwrap();
+        assert_eq!(before.undo_count, 1);
+        let entry = before.last_undo.unwrap();
+        assert_eq!(entry.id, result.operation_id);
+        assert_eq!(entry.affected_count, 3);
+        assert!(entry.folder_name.ends_with("(+2)"));
+        for folder in [&first, &nested, &second] {
+            assert!(folder.join(undo::PORTABLE_ICON_FILENAME).exists());
+            let raw = bridge.current_design(folder).unwrap().design_json.unwrap();
+            assert_eq!(NativeBridge::load_design(&raw).unwrap().hue, design.hue);
+        }
+
+        assert_eq!(bridge.undo(Some(&entry.id)).unwrap().status, "completed");
+        assert_eq!(fs::read(nested.join("desktop.ini")).unwrap(), ini);
+        for folder in [&first, &nested, &second] {
+            assert!(!folder.join(undo::PORTABLE_ICON_FILENAME).exists());
+            assert!(desktop_ini::read_icon_resource(folder).unwrap().is_none());
+        }
+        assert_eq!(bridge.redo().unwrap().status, "completed");
+        let (_, _, review) = NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        let restore = bridge
+            .for_targets(&roots, &review)
+            .restore(&first, true)
+            .unwrap();
+        assert_eq!(restore.succeeded, 3);
+        assert_eq!(bridge.history().unwrap().undo_count, 2);
+        assert_eq!(
+            bridge.undo(Some(&restore.operation_id)).unwrap().status,
+            "completed"
+        );
+        for folder in [&first, &nested, &second] {
+            assert!(folder.join(undo::PORTABLE_ICON_FILENAME).exists());
+        }
+    }
+
+    #[test]
+    fn multiple_targets_require_same_root_order_and_reviewed_membership() {
+        let (_tmp, bridge, first) = isolated();
+        let roots = selected_roots(&first);
+        let second = &roots[1];
+        fs::create_dir(second.join("Old child")).unwrap();
+        let (eligible, _, review) = NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        assert_eq!(eligible, 3);
+        let job = bridge.for_targets(&roots, &review);
+        let color = &NativeBridge::presets()[0];
+
+        assert!(
+            job.apply_color(second, color, true, false)
+                .unwrap_err()
+                .contains("Review")
+        );
+        assert!(
+            job.apply_color(&first, color, false, false)
+                .unwrap_err()
+                .contains("Review")
+        );
+        let reversed = [second.clone(), first.clone()];
+        assert!(
+            bridge
+                .for_targets(&reversed, &review)
+                .apply_color(second, color, true, false)
+                .unwrap_err()
+                .contains("Review")
+        );
+
+        fs::rename(second.join("Old child"), second.join("New child")).unwrap();
+        let (next_count, _, next) = NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        assert_eq!(next_count, eligible);
+        assert_ne!(next, review);
+        assert!(
+            job.apply_color(&first, color, true, false)
+                .unwrap_err()
+                .contains("Review")
+        );
+
+        let cancelled = bridge.for_targets(&roots, &next);
+        cancelled.clone().cancel();
+        assert!(
+            cancelled
+                .restore(&first, true)
+                .unwrap_err()
+                .contains("Cancelled")
+        );
+        for folder in [&first, second, &second.join("New child")] {
+            assert!(!folder.join("desktop.ini").exists());
+        }
+        assert!(NativeBridge::scope_snapshot_many(&[], false).is_err());
+        assert!(!bridge.history().unwrap().can_undo);
+    }
+
+    #[test]
+    fn older_multi_target_undo_refuses_to_overwrite_newer_single_edit() {
+        let (_tmp, bridge, first) = isolated();
+        let roots = selected_roots(&first);
+        let second = &roots[1];
+        let original = &NativeBridge::presets()[0];
+        let (_, _, review) = NativeBridge::scope_snapshot_many(&roots, false).unwrap();
+        let applied = bridge
+            .for_targets(&roots, &review)
+            .apply_color(&first, original, false, false)
+            .unwrap();
+        let newer = bridge
+            .apply_color(second, &NativeBridge::presets()[2], false, false)
+            .unwrap();
+        let clash = bridge.undo(Some(&applied.operation_id)).unwrap();
+        assert_eq!(clash.status, "conflict");
+        assert_eq!(clash.conflicts.len(), 1);
+        assert_eq!(
+            canonical_folder_key(&clash.conflicts[0].folder_path),
+            canonical_folder_key(path_text(second).unwrap())
+        );
+        assert!(bridge.current_icon_preview(&first).unwrap().is_some());
+        assert_eq!(
+            bridge.undo(Some(&newer.operation_id)).unwrap().status,
+            "completed"
+        );
+        assert_eq!(
+            bridge.undo(Some(&applied.operation_id)).unwrap().status,
+            "completed"
+        );
+        assert!(bridge.current_icon_preview(&first).unwrap().is_none());
+        assert!(bridge.current_icon_preview(second).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_scope_rejects_replacement_and_deduplicates_excluded_symlinks() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, bridge, first) = isolated();
+        let child = first.join("Child");
+        let extra = first.with_file_name("Out of scope");
+        fs::create_dir(&child).unwrap();
+        fs::create_dir(&extra).unwrap();
+        symlink(&extra, child.join("Link")).unwrap();
+        let roots = [first.clone(), child.clone(), first.clone()];
+        let (eligible, skipped, before) = NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        assert_eq!((eligible, skipped), (2, 1));
+        let skipped_job = bridge
+            .for_targets(&roots, &before)
+            .apply_color(&first, &NativeBridge::presets()[4], true, false)
+            .unwrap();
+        assert_eq!(skipped_job.skipped, 1);
+        assert!(!extra.join("desktop.ini").exists());
+        assert_eq!(bridge.undo(None).unwrap().status, "completed");
+
+        fs::rename(&child, extra.join("Old child")).unwrap();
+        fs::create_dir(&child).unwrap();
+        symlink(&extra, child.join("Link")).unwrap();
+        let (eligible, skipped, after) = NativeBridge::scope_snapshot_many(&roots, true).unwrap();
+        assert_eq!((eligible, skipped), (2, 1));
+        assert_ne!(before, after);
+        assert!(
+            bridge
+                .for_targets(&roots, &before)
+                .apply_color(&first, &NativeBridge::presets()[4], true, false)
+                .unwrap_err()
+                .contains("Review")
+        );
+        assert!(!child.join("desktop.ini").exists());
+    }
+
+    #[test]
+    fn preflight_names_unwritable_target_without_touching_another() {
+        let (_tmp, bridge, first) = isolated();
+        let roots = selected_roots(&first);
+        let denied = &roots[1];
+        // A directory where Windows expects the ini file fails the snapshot
+        // before either of the selected folders is changed.
+        fs::create_dir(denied.join("desktop.ini")).unwrap();
+        let (_, _, review) = NativeBridge::scope_snapshot_many(&roots, false).unwrap();
+        let err = bridge
+            .for_targets(&roots, &review)
+            .apply_color(&first, &NativeBridge::presets()[0], false, true)
+            .unwrap_err();
+        assert!(err.contains(denied.file_name().unwrap().to_str().unwrap()));
+        assert!(!first.join("desktop.ini").exists());
+        assert!(!first.join(undo::PORTABLE_ICON_FILENAME).exists());
+        assert!(!bridge.history().unwrap().can_undo);
         assert!(bridge.history().unwrap().interrupted_operations.is_empty());
     }
 
