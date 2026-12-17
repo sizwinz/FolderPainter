@@ -323,6 +323,7 @@ impl Studio {
             .when(!artwork, |el| {
                 el.child(self.badge.clone())
                     .child(self.hint("Up to 16 characters. Short labels stay readable in Explorer."))
+                    .child(self.text_color_fields(cx))
             })
             .when(has_text, |e| {
                 e.children(

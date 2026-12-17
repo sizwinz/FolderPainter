@@ -51,6 +51,10 @@ pub struct DesignOptions {
     pub sticker_layers: Option<Vec<StickerLayer>>,
     #[serde(default)]
     pub text_overlay_data_url: Option<String>,
+    /// Editable native label fill. Its rendered PNG already includes the
+    /// glyph color and shadow; the compositor must not tint the whole layer.
+    #[serde(default)]
+    pub text_color_hex: Option<String>,
     /// Multiplier of the original label raster, relative to the 256px canvas.
     #[serde(default)]
     pub text_scale: Option<f32>,
@@ -94,6 +98,7 @@ impl Default for DesignOptions {
             selected_emoji: None,
             sticker_layers: None,
             text_overlay_data_url: None,
+            text_color_hex: None,
             text_scale: None,
             text_offset_x: None,
             text_offset_y: None,

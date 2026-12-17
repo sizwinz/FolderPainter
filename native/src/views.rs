@@ -14,6 +14,7 @@ mod folder_list;
 mod gallery_grid;
 pub(crate) mod history_conflict;
 mod inspector;
+mod label_color;
 mod legacy_review;
 mod library_admin;
 mod packs_local;
@@ -345,6 +346,7 @@ impl Studio {
             || [
                 &self.hex,
                 &self.badge,
+                &self.badge_hex,
                 &self.search,
                 &self.symbol_query,
                 &self.gallery_query,
@@ -419,6 +421,7 @@ impl Render for Studio {
         for field in [
             &self.hex,
             &self.badge,
+            &self.badge_hex,
             &self.search,
             &self.symbol_query,
             &self.gallery_query,

@@ -8,6 +8,7 @@ use image::{GrayImage, Luma, imageops};
 use resvg::{tiny_skia, usvg};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub const DEFAULT_FILL: &str = "#FFFFFF";
 const SIZE: u32 = 256;
 const MAX_GRAPHEMES: usize = 16;
 const NO_GLYPH: &str = "An installed font couldn't draw this label. Try different text or emoji.";
@@ -58,7 +59,7 @@ fn svg_runs(text: &str) -> String {
 
 /// Returns a transparent 256px PNG data URL for DesignOptions::text_overlay_data_url.
 /// The icon compositor uses this layer as-is, without any positioning or scaling.
-pub fn render_label(text: &str) -> Result<String, String> {
+pub fn render_label(text: &str, fill: &str) -> Result<String, String> {
     // Bound combining sequences too: one grapheme may contain many code points.
     if text.len() > 512 || text.graphemes(true).count() > MAX_GRAPHEMES {
         return Err(format!(
@@ -69,10 +70,12 @@ pub fn render_label(text: &str) -> Result<String, String> {
         return Err("Enter a single line of text or emoji.".into());
     }
 
+    // The only color interpolated into this SVG is canonical six-digit RGB.
+    let fill = folderpainter_lib::native_bridge::NativeBridge::normalize_text_color(fill)?;
     let runs = svg_runs(text.trim());
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
-        <text xml:space="preserve" fill="white" font-size="76" font-weight="700"
+        <text xml:space="preserve" fill="{fill}" font-size="76" font-weight="700"
         font-family="Segoe UI, Noto Sans, DejaVu Sans, Arial, sans-serif">{runs}</text></svg>"#
     );
     let tree = usvg::Tree::from_str(&svg, &FONTS).map_err(|e| format!("Can't draw label: {e}"))?;
@@ -137,8 +140,8 @@ pub fn render_label(text: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn rendered(text: &str) -> image::RgbaImage {
-        let url = render_label(text).expect("render label");
+    fn rendered(text: &str, fill: &str) -> image::RgbaImage {
+        let url = render_label(text, fill).expect("render label");
         let png = BASE64_STANDARD
             .decode(url.strip_prefix("data:image/png;base64,").unwrap())
             .unwrap();
@@ -157,7 +160,7 @@ mod tests {
             "12345678901234567",
             &"x\u{301}".repeat(200),
         ] {
-            assert!(render_label(bad).is_err());
+            assert!(render_label(bad, DEFAULT_FILL).is_err());
         }
     }
 
@@ -171,9 +174,76 @@ mod tests {
     }
 
     #[test]
+    fn exact_fill_preserves_alpha_and_rejects_injection() {
+        let white = rendered("WORK", DEFAULT_FILL);
+        let custom = rendered("WORK", "#12ABCD");
+        assert!(custom.pixels().any(|p| p.0 == [0x12, 0xab, 0xcd, 255]));
+        assert!(white.pixels().any(|p| p.0 == [255, 255, 255, 255]));
+        assert!(
+            white
+                .pixels()
+                .zip(custom.pixels())
+                .all(|(a, b)| a[3] == b[3])
+        );
+        assert_ne!(white.as_raw(), custom.as_raw());
+        assert!(render_label("WORK", "red\" stroke=\"green").is_err());
+    }
+
+    #[test]
+    fn a_colored_label_reopens_from_a_disposable_library() {
+        use folderpainter_lib::{native_bridge::*, storage::paths::AppPaths};
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_roots(temp.path().join("profile"), temp.path().join("legacy"));
+        let text = "WORK";
+        let fill = "#BB507C";
+        let draft = DesignOptions {
+            show_base: false,
+            show_text: true,
+            text_color_hex: Some(fill.into()),
+            text_overlay_data_url: Some(render_label(text, fill).unwrap()),
+            ..DesignOptions::default()
+        };
+        let expected = NativeBridge::preview_design_canvas(&draft).unwrap();
+        assert!(expected.pixels().any(|p| p.0 == [0xbb, 0x50, 0x7c, 255]));
+        let id = NativeBridge::open_with_paths(paths.clone())
+            .unwrap()
+            .save_design_with_badge(&draft, text)
+            .unwrap()
+            .id;
+        let bridge = NativeBridge::open_with_paths(paths).unwrap();
+        let saved = bridge
+            .library(&LibraryQuery::default())
+            .unwrap()
+            .into_iter()
+            .find(|icon| icon.id == id)
+            .unwrap();
+        let raw = saved.design_json.unwrap();
+        let mut reopened = NativeBridge::load_design(&raw).unwrap();
+        let badge = NativeBridge::badge_text(&raw).unwrap();
+        assert_eq!(badge, text);
+        assert_eq!(reopened.text_color_hex.as_deref(), Some(fill));
+        reopened.text_overlay_data_url = Some(render_label(&badge, fill).unwrap());
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&reopened).unwrap(),
+            expected
+        );
+
+        reopened.hue = 203.0;
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&reopened).unwrap(),
+            expected
+        );
+        reopened.text_rotation_deg = Some(90.0);
+        let rotated = NativeBridge::preview_design_canvas(&reopened).unwrap();
+        assert_ne!(rotated, expected);
+        assert!(rotated.pixels().any(|p| p.0 == [0xbb, 0x50, 0x7c, 255]));
+    }
+
+    #[test]
     fn fit_badges_to_the_front_pocket() {
         for text in ["WORK", "<R&D>", "WWWWWWWWWWWWWWWW", "e\u{301}"] {
-            let image = rendered(text);
+            let image = rendered(text, DEFAULT_FILL);
             assert_eq!(image.dimensions(), (SIZE, SIZE));
             let (mut x0, mut x1, mut y0, mut y1) = (SIZE, 0, SIZE, 0);
             for (x, y, p) in image.enumerate_pixels() {

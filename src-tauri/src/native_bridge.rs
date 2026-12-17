@@ -643,8 +643,17 @@ impl NativeBridge {
                 .or_else(|| source.get("selected_emoji"))
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-        let has_legacy_badge = source["badgeText"].as_str().is_some_and(|s| !s.is_empty())
-            && source["nativeBadgeVersion"] != 1;
+        let has_badge_text = source["badgeText"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
+        let badge_version = native.then(|| native_badge_version(&source)).flatten();
+        let has_legacy_badge = has_badge_text && badge_version.is_none();
+        if has_legacy_badge && native && source["nativeBadgeVersion"].is_number() {
+            return Err(
+                "This text badge needs a newer native editor. Its original icon is unchanged."
+                    .into(),
+            );
+        }
         if has_vector || has_legacy_badge || (has_emoji && !native) {
             return Err("Open this emoji, vector or text design in the original editor to preserve its layers.".into());
         }
@@ -666,6 +675,21 @@ impl NativeBridge {
         }
         if !has_emoji {
             normalized["selected_emoji"] = Value::Null;
+        }
+        // The older WebView editor also wrote badgeColor. Only a native
+        // editable label can use that metadata to regenerate its glyphs.
+        // Frozen and recovered legacy rasters must keep their existing ink.
+        if has_badge_text && let Some(version) = badge_version {
+            let color = source.get("badgeColor").filter(|value| !value.is_null());
+            if let Some(color) = color {
+                let color = color.as_str().ok_or_else(invalid_text_color)?;
+                normalized["text_color_hex"] = json!(Self::normalize_text_color(color)?);
+            } else if version == 2 {
+                return Err(
+                    "This colored text badge is missing its fill. Its original icon is unchanged."
+                        .into(),
+                );
+            }
         }
         // Built-in packs predate the v1 desktop document layout.
         if !stacked && source["base"].is_object() {
@@ -727,13 +751,22 @@ impl NativeBridge {
 
     pub fn badge_text(raw: &str) -> Option<String> {
         let doc: Value = serde_json::from_str(raw).ok()?;
-        if doc["nativeBadgeVersion"] != 1 {
-            return None;
-        }
+        native_badge_version(&doc)?;
         doc["badgeText"]
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
+    }
+
+    /// Canonical opaque text fill for the native renderer and document.
+    /// Restrict to RGB hex so it is also safe to use as an SVG fill value.
+    pub fn normalize_text_color(value: &str) -> Result<String, String> {
+        let value = value.trim();
+        let digits = value.strip_prefix('#').unwrap_or(value);
+        if digits.len() != 6 || !digits.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err(invalid_text_color());
+        }
+        Ok(format!("#{}", digits.to_ascii_uppercase()))
     }
 
     /// Capture manually selected layer images once; the editor should use
@@ -1190,6 +1223,17 @@ fn path_text(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| "This path cannot be saved without losing characters.".into())
 }
 
+fn invalid_text_color() -> String {
+    "Enter a text color as six hex digits, for example #60A5FA.".into()
+}
+
+fn native_badge_version(doc: &Value) -> Option<u64> {
+    match doc["nativeBadgeVersion"].as_u64() {
+        Some(version @ (1 | 2)) => Some(version),
+        _ => None,
+    }
+}
+
 fn validate_hsl(hue: f32, saturation: f32, lightness: f32) -> Result<(), String> {
     if !(0.0..=360.0).contains(&hue)
         || !(0.0..=1.0).contains(&saturation)
@@ -1280,12 +1324,28 @@ fn design_document(options: &DesignOptions, badge_text: &str) -> Result<String, 
     let stacked = options.sticker_layers.is_some();
     let version = if stacked { 2 } else { 1 };
     let mut doc = json!({"version":version, "nativeDesignerVersion":version});
-    if !badge_text.is_empty() {
+    if !badge_text.trim().is_empty() {
         if options.show_text && options.text_overlay_data_url.is_none() {
             return Err("Finish rendering the label before saving this design.".into());
         }
         doc["badgeText"] = json!(badge_text);
-        doc["nativeBadgeVersion"] = json!(1);
+        let color = options
+            .text_color_hex
+            .as_deref()
+            .map(NativeBridge::normalize_text_color)
+            .transpose()?;
+        // Older native builds regenerate editable v1 labels in white. A
+        // colored v2 badge makes them decline editing instead of flattening
+        // the color on the next save. The enclosing design version stays.
+        let badge_version = if color.as_deref().is_some_and(|c| c != "#FFFFFF") {
+            2
+        } else {
+            1
+        };
+        doc["nativeBadgeVersion"] = json!(badge_version);
+        if let Some(color) = color {
+            doc["badgeColor"] = json!(color);
+        }
     }
     for &(field, key) in DESIGN_FIELDS {
         if (stacked && is_single_sticker_field(field)) || (!stacked && field == "sticker_layers") {
@@ -1313,6 +1373,11 @@ fn prepare_design_impl(
     validate_hsl(options.hue, options.saturation, options.lightness)?;
     icon_designer::validate_layer_transforms(options)?;
     let mut prepared = options.clone();
+    prepared.text_color_hex = options
+        .text_color_hex
+        .as_deref()
+        .map(NativeBridge::normalize_text_color)
+        .transpose()?;
     if let Some(layers) = &prepared.sticker_layers {
         if validate_stack_images || !prepared.show_sticker {
             for layer in layers {
@@ -1958,6 +2023,172 @@ mod tests {
         );
         let doc = bridge.current_design(&folder).unwrap().design_json.unwrap();
         assert_eq!(NativeBridge::badge_text(&doc).as_deref(), Some("v1"));
+    }
+
+    fn synthetic_badge_design(color: Option<&str>, ink: image::Rgba<u8>) -> DesignOptions {
+        let mut raster = image::RgbaImage::new(256, 256);
+        raster.put_pixel(116, 154, ink);
+        raster.put_pixel(125, 171, image::Rgba([0, 0, 0, 96])); // Existing shadow.
+        raster.put_pixel(138, 156, image::Rgba([253, 198, 54, 255])); // Other embedded ink.
+        DesignOptions {
+            show_base: false,
+            show_cover: false,
+            show_sticker: false,
+            text_color_hex: color.map(str::to_owned),
+            text_overlay_data_url: Some(color_icons::encode_png_data_url(&raster).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn native_text_fill_round_trips_through_preview_save_reopen_update_apply_and_undo() {
+        let (_tmp, bridge, folder) = isolated();
+        let blue = image::Rgba([0x12, 0xA4, 0xEF, 255]);
+        let design = synthetic_badge_design(Some("  #12a4ef  "), blue);
+        assert_eq!(
+            NativeBridge::prepare_design(&design)
+                .unwrap()
+                .text_color_hex
+                .as_deref(),
+            Some("#12A4EF")
+        );
+        let preview = NativeBridge::preview_design_canvas(&design).unwrap();
+        assert_eq!(*preview.get_pixel(116, 154), blue);
+        assert_eq!(*preview.get_pixel(125, 171), image::Rgba([0, 0, 0, 96]));
+        assert_eq!(
+            *preview.get_pixel(138, 156),
+            image::Rgba([253, 198, 54, 255])
+        );
+
+        let saved = bridge.save_design_with_badge(&design, "Roadmap").unwrap();
+        let (raw, revision) = bridge.open_saved_design(&saved.id).unwrap();
+        let document: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(document["version"], 1);
+        assert_eq!(document["nativeBadgeVersion"], 2);
+        assert_eq!(document["badgeColor"], "#12A4EF");
+        assert_eq!(NativeBridge::badge_text(&raw).as_deref(), Some("Roadmap"));
+        let restored = NativeBridge::load_design(&raw).unwrap();
+        assert_eq!(restored.text_overlay_data_url, design.text_overlay_data_url);
+        assert_eq!(restored.text_color_hex.as_deref(), Some("#12A4EF"));
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&restored).unwrap(),
+            preview
+        );
+        let original = fs::read(&saved.file_path).unwrap();
+        assert_eq!(
+            icon_convert::decode_image_bytes_sniffed(&original).unwrap(),
+            preview
+        );
+
+        let applied = bridge
+            .apply_design_with_badge(&folder, &restored, "Roadmap", false, true)
+            .unwrap();
+        assert_eq!(applied.status, "completed");
+        let current = bridge.current_design(&folder).unwrap().design_json.unwrap();
+        assert_eq!(
+            NativeBridge::load_design(&current)
+                .unwrap()
+                .text_color_hex
+                .as_deref(),
+            Some("#12A4EF")
+        );
+        let folder_ico = folder.join(undo::PORTABLE_ICON_FILENAME);
+        assert_eq!(fs::read(&folder_ico).unwrap(), original);
+
+        let green = image::Rgba([20, 180, 120, 255]);
+        let recolored = synthetic_badge_design(Some("14b478"), green);
+        let changes = bridge
+            .update_reviewed_design(&revision.unwrap(), &recolored, "Roadmap")
+            .unwrap();
+        assert_eq!(changes.id, saved.id);
+        let reloaded = NativeBridge::load_design(changes.design_json.as_deref().unwrap()).unwrap();
+        assert_eq!(reloaded.text_color_hex.as_deref(), Some("#14B478"));
+        assert_eq!(
+            *NativeBridge::preview_design_canvas(&reloaded)
+                .unwrap()
+                .get_pixel(116, 154),
+            green
+        );
+        assert_eq!(fs::read(&folder_ico).unwrap(), original);
+        assert_eq!(
+            bridge.undo(Some(&applied.operation_id)).unwrap().status,
+            "completed"
+        );
+        assert!(!folder_ico.exists());
+    }
+
+    #[test]
+    fn text_fill_keeps_old_white_badges_editable_and_frozen_rasters_unchanged() {
+        let white = image::Rgba([255, 255, 255, 255]);
+        let existing = synthetic_badge_design(None, white);
+        let old_native = design_document(&existing, "Existing white").unwrap();
+        let parsed: Value = serde_json::from_str(&old_native).unwrap();
+        assert_eq!(parsed["nativeBadgeVersion"], 1);
+        assert!(parsed.get("badgeColor").is_none());
+        assert_eq!(
+            NativeBridge::badge_text(&old_native).as_deref(),
+            Some("Existing white")
+        );
+        assert_eq!(
+            NativeBridge::load_design(&old_native)
+                .unwrap()
+                .text_color_hex,
+            None
+        );
+        let selected_white =
+            design_document(&synthetic_badge_design(Some("#ffffff"), white), "White").unwrap();
+        let selected_white: Value = serde_json::from_str(&selected_white).unwrap();
+        assert_eq!(selected_white["nativeBadgeVersion"], 1);
+        assert_eq!(selected_white["badgeColor"], "#FFFFFF");
+
+        // Legacy docs carry a historical style field. It is not an
+        // instruction to recolor an exact recovered PNG without editable text.
+        let baked = synthetic_badge_design(None, image::Rgba([150, 21, 42, 255]));
+        let mut frozen: Value =
+            serde_json::from_str(&design_document(&baked, "").unwrap()).unwrap();
+        frozen["badgeColor"] = json!("#FFF000");
+        let recovered = NativeBridge::load_design(&frozen.to_string()).unwrap();
+        assert!(recovered.text_color_hex.is_none());
+        assert_eq!(recovered.text_overlay_data_url, baked.text_overlay_data_url);
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&recovered).unwrap(),
+            NativeBridge::preview_design_canvas(&baked).unwrap()
+        );
+        frozen["badgeText"] = json!("Styled WebView badge");
+        frozen
+            .as_object_mut()
+            .unwrap()
+            .remove("nativeDesignerVersion");
+        assert!(
+            NativeBridge::load_design(&frozen.to_string())
+                .unwrap_err()
+                .contains("original editor")
+        );
+    }
+
+    #[test]
+    fn invalid_or_missing_colored_text_fill_never_falls_back_to_white() {
+        for bad in ["#abc", "#ff000080", "white", "rgb(1, 2, 3)", "#ababag"] {
+            assert!(NativeBridge::normalize_text_color(bad).is_err());
+            let options = synthetic_badge_design(Some(bad), image::Rgba([255, 0, 0, 255]));
+            assert!(NativeBridge::prepare_design(&options).is_err());
+        }
+        let red = synthetic_badge_design(Some("#ff0000"), image::Rgba([255, 0, 0, 255]));
+        let mut doc: Value =
+            serde_json::from_str(&design_document(&red, "Red label").unwrap()).unwrap();
+        doc.as_object_mut().unwrap().remove("badgeColor");
+        assert!(
+            NativeBridge::load_design(&doc.to_string())
+                .unwrap_err()
+                .contains("missing its fill")
+        );
+        doc["badgeColor"] = json!("#FF0000");
+        doc["nativeBadgeVersion"] = json!(3);
+        assert!(
+            NativeBridge::load_design(&doc.to_string())
+                .unwrap_err()
+                .contains("newer native editor")
+        );
     }
 
     fn png_pixels(data: &[u8]) -> image::RgbaImage {

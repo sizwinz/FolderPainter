@@ -107,6 +107,8 @@ enum Cmd {
     TogglePortable,
     SelectColor(usize),
     CommitHex,
+    BadgeColor(&'static str),
+    CommitBadgeColor,
     Save,
     ChooseIcon(usize),
     EditIcon(usize),
@@ -223,6 +225,13 @@ impl SliderDrag {
     }
 }
 
+struct LabelRaster {
+    text: String,
+    fill: String,
+    png: String,
+    shape: AssetShape,
+}
+
 enum Modal {
     Import(launch_ui::ImportReview),
     Legacy(Box<legacy_ui::LegacyReview>),
@@ -272,6 +281,8 @@ struct Studio {
     preview_job: Option<Task<()>>,
     hex: Entity<TextInput>,
     badge: Entity<TextInput>,
+    badge_hex: Entity<TextInput>,
+    badge_hex_error: bool,
     search: Entity<TextInput>,
     symbol_query: Entity<TextInput>,
     gallery_query: Entity<TextInput>,
@@ -319,6 +330,19 @@ impl Studio {
         let hex = cx.new(|cx| TextInput::new("#1E88E5", &base.hex, cx));
         hex.update(cx, |input, cx| input.set_label("Folder color hex", cx));
         let badge = cx.new(|cx| TextInput::new("Text or emoji", "", cx));
+        let badge_hex = cx.new(|cx| TextInput::new("e.g. #FACC15", label::DEFAULT_FILL, cx));
+        badge_hex.update(cx, |input, cx| input.set_label("Text color hex", cx));
+        cx.subscribe(&badge_hex, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Submitted if this.busy.is_none() && this.modal.is_none() => {
+                this.commit_badge_color(cx);
+            }
+            InputEvent::Changed if this.badge_hex_error => {
+                this.badge_hex_error = false;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         let search = cx.new(|cx| TextInput::new("Search your icons", "", cx));
         let placement_field = cx.new(|cx| TextInput::new("Exact value", "", cx));
         cx.subscribe(&placement_field, |this, _, event: &InputEvent, cx| {
@@ -430,6 +454,8 @@ impl Studio {
             preview_job: None,
             hex,
             badge,
+            badge_hex,
+            badge_hex_error: false,
             search,
             symbol_query,
             gallery_query,
@@ -585,7 +611,7 @@ impl Studio {
             return;
         }
         self.preview_job = Some(cx.spawn(async move |this, cx| {
-            let mut label_cache: Option<(String, String, AssetShape)> = None;
+            let mut label_cache: Option<LabelRaster> = None;
             loop {
                 let Ok(Some((request, mut choice))) = this.update(cx, |this, cx| {
                     let request = this.preview_updates.next()?;
@@ -607,15 +633,18 @@ impl Studio {
                             if let Choice::Design(options, text) = &mut choice
                                 && !text.trim().is_empty()
                             {
-                                    if label_cache.as_ref().is_none_or(|(previous, _, _)| previous != text) {
-                                        let png = label::render_label(text)?;
-                                        let shape = AssetShape::from_url(&png)?;
-                                        label_cache = Some((text.clone(), png, shape));
-                                    }
-                                    if let Some((_, png, shape)) = &label_cache {
-                                        options.text_overlay_data_url = Some(png.clone());
-                                        text_shape = Some(*shape);
-                                    }
+                                let fill = options.text_color_hex.as_deref().unwrap_or(label::DEFAULT_FILL);
+                                if label_cache.as_ref().is_none_or(|previous| previous.text != *text || previous.fill != fill) {
+                                    let png = label::render_label(text, fill)?;
+                                    let shape = AssetShape::from_url(&png)?;
+                                    label_cache = Some(LabelRaster {
+                                        text: text.clone(), fill: fill.to_owned(), png, shape,
+                                    });
+                                }
+                                if let Some(raster) = &label_cache {
+                                    options.text_overlay_data_url = Some(raster.png.clone());
+                                    text_shape = Some(raster.shape);
+                                }
                             }
                             let pixels = choice.pixels()?;
                             let empty = matches!(&choice, Choice::Design(..))
@@ -824,6 +853,7 @@ impl Studio {
         self.emoji_picker = None;
         self.page = Page::Create;
         self.badge.update(cx, |input, cx| input.set_value(text, cx));
+        self.sync_badge_color(cx);
         self.sync_hex(cx);
         self.choose_design(cx);
         self.notice = Notice::Hint(if self.edit_origin.is_some() {
@@ -835,6 +865,43 @@ impl Studio {
 
     fn label_is_artwork(&self, cx: &Context<Self>) -> bool {
         self.badge.read(cx).value().is_empty() && self.design.text_overlay_data_url.is_some()
+    }
+
+    fn label_fill(&self) -> &str {
+        self.design
+            .text_color_hex
+            .as_deref()
+            .unwrap_or(label::DEFAULT_FILL)
+    }
+
+    fn sync_badge_color(&mut self, cx: &mut Context<Self>) {
+        self.badge_hex_error = false;
+        let fill = self.label_fill().to_owned();
+        self.badge_hex
+            .update(cx, |field, cx| field.set_value(&fill, cx));
+    }
+
+    fn change_badge_color(&mut self, raw: &str, cx: &mut Context<Self>) {
+        if self.page != Page::Create || self.layer != Layer::Label || self.label_is_artwork(cx) {
+            return;
+        }
+        match NativeBridge::normalize_text_color(raw) {
+            Ok(fill) => {
+                let changed = fill != self.label_fill();
+                self.design.text_color_hex = Some(fill);
+                self.sync_badge_color(cx);
+                if changed {
+                    self.choose_design(cx);
+                }
+            }
+            Err(_) => self.badge_hex_error = true,
+        }
+        cx.notify();
+    }
+
+    fn commit_badge_color(&mut self, cx: &mut Context<Self>) {
+        let input = self.badge_hex.read(cx).value().to_owned();
+        self.change_badge_color(&input, cx);
     }
 
     fn sync_hex(&self, cx: &mut Context<Self>) {
@@ -1687,6 +1754,8 @@ impl Studio {
                 }
             }
             Cmd::CommitHex => self.commit_hex(cx),
+            Cmd::BadgeColor(fill) => self.change_badge_color(fill, cx),
+            Cmd::CommitBadgeColor => self.commit_badge_color(cx),
             Cmd::ChooseIcon(i) => {
                 if self.library_admin.selecting {
                     self.mark_library_icon(i, cx);
@@ -1952,6 +2021,7 @@ impl Studio {
                 self.placement_edit = None;
                 tint(&mut self.design, &c);
                 self.badge.update(cx, |i, cx| i.set_value("", cx));
+                self.sync_badge_color(cx);
                 self.choose_design(cx);
             }
             // A virtual preview can never be promoted into a real operation.

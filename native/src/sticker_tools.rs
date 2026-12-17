@@ -16,6 +16,7 @@ pub(super) enum RemovedLayer {
     },
     Label {
         text: String,
+        fill: Option<String>,
         url: Option<String>,
         visible: bool,
         shape: Option<AssetShape>,
@@ -215,6 +216,7 @@ impl Studio {
                 let shape = self.layer_assets.label.take();
                 RemovedLayer::Label {
                     text,
+                    fill: self.design.text_color_hex.clone(),
                     url,
                     visible: self.design.show_text,
                     shape,
@@ -270,12 +272,15 @@ impl Studio {
             }
             RemovedLayer::Label {
                 text,
+                fill,
                 url,
                 visible,
                 shape,
             } => {
                 self.design.text_overlay_data_url = url;
                 self.design.show_text = visible;
+                self.design.text_color_hex = fill;
+                self.sync_badge_color(cx);
                 self.layer_assets.label = shape;
                 self.badge
                     .update(cx, |input, cx| input.set_value(&text, cx));
