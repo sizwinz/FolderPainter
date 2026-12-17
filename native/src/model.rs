@@ -1,0 +1,528 @@
+//! Editor and review state. No path is a target until it passes the native validator.
+use folderpainter_lib::native_bridge::{
+    BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor,
+    UndoActionOutcome,
+};
+use gpui::{Hsla, hsla, rgb};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Page {
+    Colors,
+    Create,
+    Library,
+    Packs,
+    History,
+    Settings,
+}
+
+impl Page {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Colors => "Colors",
+            Self::Create => "Create",
+            Self::Library => "My Icons",
+            Self::Packs => "Icons & Packs",
+            Self::History => "History",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Channel {
+    Hue,
+    Saturation,
+    Lightness,
+    CoverSize,
+    CoverX,
+    CoverY,
+    StickerSize,
+    StickerX,
+    StickerY,
+    Opacity,
+}
+
+impl Channel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Lightness => "Lightness",
+            Self::CoverSize => "Zoom",
+            Self::StickerSize => "Size",
+            Self::CoverX | Self::StickerX => "Horizontal",
+            Self::CoverY | Self::StickerY => "Vertical",
+            Self::Opacity => "Opacity",
+        }
+    }
+
+    pub fn limits(self) -> (i32, i32) {
+        match self {
+            Self::Hue => (0, 359),
+            Self::CoverSize => (20, 300),
+            Self::StickerSize => (15, 100),
+            Self::CoverX | Self::CoverY | Self::StickerX | Self::StickerY => (-100, 100),
+            _ => (0, 100),
+        }
+    }
+
+    pub fn clamp(self, v: i32) -> i32 {
+        let (min, max) = self.limits();
+        v.clamp(min, max)
+    }
+
+    pub fn read(self, d: &DesignOptions) -> i32 {
+        match self {
+            Self::Hue => d.hue,
+            Self::Saturation => d.saturation * 100.,
+            Self::Lightness => d.lightness * 100.,
+            Self::CoverSize => d.cover_scale.unwrap_or(1.) * 100.,
+            Self::CoverX => d.cover_offset_x.unwrap_or(0.),
+            Self::CoverY => d.cover_offset_y.unwrap_or(0.),
+            Self::StickerSize => d.sticker_scale * 100.,
+            Self::StickerX => d.sticker_offset_x,
+            Self::StickerY => d.sticker_offset_y,
+            Self::Opacity => d.sticker_opacity * 100.,
+        }
+        .round() as i32
+    }
+
+    pub fn write(self, d: &mut DesignOptions, value: i32) {
+        let v = self.clamp(value) as f32;
+        match self {
+            Self::Hue => d.hue = v,
+            Self::Saturation => d.saturation = v / 100.,
+            Self::Lightness => d.lightness = v / 100.,
+            Self::CoverSize => d.cover_scale = Some(v / 100.),
+            Self::CoverX => d.cover_offset_x = Some(v),
+            Self::CoverY => d.cover_offset_y = Some(v),
+            Self::StickerSize => d.sticker_scale = v / 100.,
+            Self::StickerX => d.sticker_offset_x = v,
+            Self::StickerY => d.sticker_offset_y = v,
+            Self::Opacity => d.sticker_opacity = v / 100.,
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Hue => "°",
+            Self::CoverX | Self::CoverY | Self::StickerX | Self::StickerY => "px",
+            _ => "%",
+        }
+    }
+}
+
+pub fn from_hex(value: &str) -> Result<Hsla, String> {
+    let raw = value.trim();
+    let v = raw.strip_prefix('#').unwrap_or(raw);
+    if v.len() != 6 || !v.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Use six digits, like #1E88E5.".into());
+    }
+    Ok(rgb(u32::from_str_radix(v, 16).map_err(|e| e.to_string())?).into())
+}
+
+pub fn color_for(d: &DesignOptions) -> PresetColor {
+    let color = hsla(d.hue / 360., d.saturation, d.lightness, 1.).to_rgb();
+    let hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        (color.r * 255.).round() as u8,
+        (color.g * 255.).round() as u8,
+        (color.b * 255.).round() as u8
+    );
+    PresetColor {
+        name: format!("Custom {hex}"),
+        hex,
+        hue: d.hue,
+        saturation: d.saturation,
+        lightness: d.lightness,
+    }
+}
+
+pub fn tint(d: &mut DesignOptions, p: &PresetColor) {
+    d.hue = p.hue;
+    d.saturation = p.saturation;
+    d.lightness = p.lightness;
+}
+
+#[derive(Clone, Debug)]
+pub enum Choice {
+    Color(PresetColor),
+    Design(Box<DesignOptions>, String),
+    Saved {
+        id: String,
+        name: String,
+        preview: Option<String>,
+    },
+}
+
+impl Choice {
+    pub fn saved(icon: &LibraryIconView) -> Result<Self, String> {
+        if !icon.file_exists {
+            return Err("Icon file missing. Import it again to continue.".into());
+        }
+        Ok(Self::Saved {
+            id: icon.id.clone(),
+            name: icon.display_name.clone(),
+            preview: icon.preview_data_url.clone(),
+        })
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Color(p) => &p.name,
+            Self::Design(..) => "Custom design",
+            Self::Saved { name, .. } => name,
+        }
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Color(p) => NativeBridge::preview(p),
+            Self::Design(d, _) => NativeBridge::preview_design(d),
+            Self::Saved { preview, .. } => NativeBridge::decode_preview(
+                preview
+                    .as_deref()
+                    .ok_or("This icon has no preview. Re-import it before painting.")?,
+            ),
+        }
+    }
+}
+
+/// Only a checked, concrete target can be turned into a reviewed write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub recursive: bool,
+    pub folders: usize,
+    pub skipped: usize,
+    pub fingerprint: String,
+    pub current_png: Option<Vec<u8>>,
+    pub design_json: Option<String>,
+}
+
+impl Target {
+    pub fn load(b: &NativeBridge, p: PathBuf, recursive: bool) -> Result<Self, String> {
+        NativeBridge::validate(&p)?;
+        let (folders, skipped, fingerprint) = NativeBridge::scope_snapshot(&p, recursive)?;
+        if folders == 0 {
+            return Err("No eligible folders here. Choose another folder.".into());
+        }
+        let current_png = b.current_icon_preview(&p)?;
+        let design_json = if current_png.is_some() {
+            b.current_design(&p).ok().and_then(|d| d.design_json)
+        } else {
+            None
+        };
+        Ok(Self {
+            path: p,
+            recursive,
+            folders,
+            skipped,
+            fingerprint,
+            current_png,
+            design_json,
+        })
+    }
+    pub fn name(&self) -> String {
+        basename(&self.path)
+    }
+    pub fn scope(&self) -> String {
+        if self.recursive {
+            let skipped = if self.skipped > 0 {
+                format!(" · {} links skipped", self.skipped)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} total, including subfolders{skipped}",
+                count(self.folders)
+            )
+        } else {
+            "This folder only".into()
+        }
+    }
+}
+
+pub fn basename(p: &Path) -> String {
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+pub fn count(n: usize) -> String {
+    format!("{n} folder{}", if n == 1 { "" } else { "s" })
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Paint {
+        target: Box<Target>,
+        choice: Choice,
+        portable: bool,
+    },
+    Restore(Box<Target>),
+    Undo {
+        id: String,
+        path: String,
+        affected: u32,
+    },
+    Redo {
+        id: String,
+        path: String,
+        affected: u32,
+    },
+    Recover {
+        id: String,
+        path: String,
+        applied: usize,
+        total: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    Hint(String),
+    Good(String),
+    Warn(String),
+}
+
+impl Notice {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Good(s) | Self::Hint(s) | Self::Warn(s) => s,
+        }
+    }
+    pub fn batch(r: &BatchOperationResult, action: &str, root: &str) -> Self {
+        if r.status == "completed"
+            && !r.cancelled
+            && r.failed == 0
+            && r.skipped == 0
+            && r.rolled_back == 0
+            && r.succeeded > 0
+        {
+            return Self::Good(format!(
+                "{action} · {root} · {}",
+                count(r.succeeded as usize)
+            ));
+        }
+        let reason = r
+            .error_summary
+            .as_deref()
+            .or_else(|| r.errors.first().map(String::as_str))
+            .unwrap_or("Check the folder and History before retrying.");
+        Self::Warn(format!(
+            "{root} · {} · {} succeeded, {} failed, {} skipped, {} rolled back. {reason}",
+            r.status.replace('_', " "),
+            r.succeeded,
+            r.failed,
+            r.skipped,
+            r.rolled_back
+        ))
+    }
+    pub fn history(r: &UndoActionOutcome, action: &str, root: &str) -> Self {
+        if r.status == "completed" && r.conflicts.is_empty() {
+            return Self::Good(format!("{action} · {root}"));
+        }
+        Self::Warn(format!(
+            "{root} · {} ({} conflicts). {}",
+            r.status.replace('_', " "),
+            r.conflicts.len(),
+            r.message
+                .as_deref()
+                .unwrap_or("Check History before retrying.")
+        ))
+    }
+}
+
+impl Change {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Paint { target, .. } => format!("Paint {}?", count(target.folders)),
+            Self::Restore(target) => {
+                format!("Restore the default icon on {}?", count(target.folders))
+            }
+            Self::Undo { affected, .. } => {
+                format!("Undo the change to {}?", count(*affected as usize))
+            }
+            Self::Redo { affected, .. } => {
+                format!("Redo the change to {}?", count(*affected as usize))
+            }
+            Self::Recover { .. } => "Keep recorded changes?".into(),
+        }
+    }
+    pub fn details(&self) -> String {
+        match self {
+            Self::Paint {
+                target,
+                choice,
+                portable,
+            } => format!(
+                "{}\n{}\nNew icon: {}\n{}\n\nThis changes real Windows folder icons.",
+                target.path.display(),
+                target.scope(),
+                choice.label(),
+                if *portable {
+                    "Copy the icon into each destination."
+                } else {
+                    "Use the icon from the preview library."
+                }
+            ),
+            Self::Restore(t) => format!(
+                "{}\n{}\nThis removes the custom icon. Undo is separate.",
+                t.path.display(),
+                t.scope()
+            ),
+            Self::Undo { path, .. } | Self::Redo { path, .. } => {
+                format!("{path}\nThis affects the recorded folders, not the current selection.")
+            }
+            Self::Recover {
+                path,
+                applied,
+                total,
+                ..
+            } => format!(
+                "{path}\n{applied} of {total} changes were recorded. Keep them and skip unfinished items. Unrecorded changes may remain; check the folders in Explorer."
+            ),
+        }
+    }
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Self::Paint { .. } => "Paint",
+            Self::Restore(_) => "Restore default",
+            Self::Undo { .. } => "Undo",
+            Self::Redo { .. } => "Redo",
+            Self::Recover { .. } => "Keep changes",
+        }
+    }
+    pub fn fingerprint(&self) -> Option<&str> {
+        match self {
+            Self::Paint { target: t, .. } | Self::Restore(t) => Some(&t.fingerprint),
+            _ => None,
+        }
+    }
+    pub fn can_cancel(&self) -> bool {
+        matches!(self, Self::Paint { .. } | Self::Restore(_))
+    }
+    pub fn run(self, b: &NativeBridge) -> Result<Notice, String> {
+        match self {
+            Self::Paint {
+                target: t,
+                choice,
+                portable,
+            } => {
+                let checked = Target::load(b, t.path.clone(), t.recursive)?;
+                if checked != *t {
+                    return Err(
+                        "The destination changed. Choose it again to review the new scope.".into(),
+                    );
+                }
+                let result = match choice {
+                    Choice::Color(c) => b.apply_color(&t.path, &c, t.recursive, portable),
+                    Choice::Design(d, badge) => {
+                        b.apply_design_with_badge(&t.path, &d, &badge, t.recursive, portable)
+                    }
+                    Choice::Saved { id, .. } => {
+                        b.apply_library(&t.path, &id, t.recursive, portable)
+                    }
+                }?;
+                Ok(Notice::batch(&result, "Painted", &t.name()))
+            }
+            Self::Restore(t) => {
+                let checked = Target::load(b, t.path.clone(), t.recursive)?;
+                if checked != *t {
+                    return Err(
+                        "The destination changed. Choose it again to review the new scope.".into(),
+                    );
+                }
+                Ok(Notice::batch(
+                    &b.restore(&t.path, t.recursive)?,
+                    "Restored default",
+                    &t.name(),
+                ))
+            }
+            Self::Undo { id, path, .. } => {
+                Ok(Notice::history(&b.undo(Some(&id))?, "Undone", &path))
+            }
+            Self::Redo { id, path, .. } => {
+                if b.history()?.last_redo.as_ref().map(|x| &x.id) != Some(&id) {
+                    return Err(
+                        "History changed. Reopen History and review the latest change.".into(),
+                    );
+                }
+                Ok(Notice::history(&b.redo()?, "Redone", &path))
+            }
+            Self::Recover { id, path, .. } => {
+                let result = b.recover_interrupted(&id, "keep")?;
+                Ok(Notice::Warn(format!(
+                    "{path} · Kept {} recorded changes. Check the folders in Explorer.",
+                    result.succeeded
+                )))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn color_values_stay_in_bounds() {
+        let mut d = DesignOptions::default();
+        Channel::Hue.write(&mut d, 900);
+        Channel::Opacity.write(&mut d, -4);
+        assert_eq!(d.hue, 359.);
+        assert_eq!(d.sticker_opacity, 0.);
+        assert!(from_hex("12").is_err());
+        assert!(from_hex("€€").is_err());
+        let h = from_hex("#9173E8").unwrap();
+        d.hue = h.h * 360.;
+        d.saturation = h.s;
+        d.lightness = h.l;
+        assert_eq!(color_for(&d).hex, "#9173E8");
+    }
+    #[test]
+    fn recursive_review_names_root_and_scope() {
+        let t = Target {
+            path: "Projects/Fonts".into(),
+            recursive: true,
+            folders: 9,
+            skipped: 2,
+            fingerprint: "test".into(),
+            current_png: None,
+            design_json: None,
+        };
+        let r = Change::Restore(Box::new(t));
+        assert!(r.title().contains("9 folders"));
+        assert!(r.details().contains("Fonts"));
+        assert!(r.details().contains("2 links skipped"));
+        assert!(r.details().contains("including subfolders"));
+    }
+    #[test]
+    fn rollback_is_not_presented_as_success() {
+        let mut r = BatchOperationResult {
+            operation_id: "op".into(),
+            status: "partial_failed".into(),
+            succeeded: 5,
+            failed: 2,
+            skipped: 1,
+            rolled_back: 5,
+            cancelled: false,
+            is_atomic: true,
+            errors: vec!["Access denied".into()],
+            error_summary: None,
+        };
+        let n = Notice::batch(&r, "Applied", "Photos");
+        assert!(matches!(n, Notice::Warn(_)));
+        assert!(n.text().contains("5 rolled back"));
+        assert!(n.text().contains("Access denied"));
+        r.status = "completed".into();
+        r.failed = 0;
+        r.skipped = 0;
+        r.rolled_back = 0;
+        assert!(matches!(
+            Notice::batch(&r, "Applied", "Photos"),
+            Notice::Good(_)
+        ));
+    }
+}

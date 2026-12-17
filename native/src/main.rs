@@ -1,0 +1,1098 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod input;
+mod label;
+mod model;
+mod views;
+
+use folderpainter_lib::native_bridge::*;
+use gpui::{
+    Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
+    PromptButton, PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    prelude::*, px, size,
+};
+use gpui_platform::application;
+use input::{InputEvent, TextInput};
+use model::*;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use views::Theme;
+
+actions!(
+    native,
+    [Next, Previous, ChooseFolder, ShowHistory, ReviewPaint]
+);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Destination,
+    Import,
+    ImportDirectory,
+    Cover,
+    Sticker,
+}
+
+#[derive(Clone, PartialEq, Default)]
+enum Filter {
+    #[default]
+    All,
+    Favorites,
+    Recent,
+    Collection(String),
+}
+
+#[derive(Clone)]
+enum Cmd {
+    Go(Page),
+    Pick(Pick),
+    ClearTarget,
+    ToggleRecursive,
+    TogglePortable,
+    SelectColor(usize),
+    CommitHex,
+    Save,
+    ChooseIcon(usize),
+    EditIcon(usize),
+    EditCurrent,
+    Favorite(usize),
+    Filter(Filter),
+    LibraryPage(usize),
+    Install(String),
+    OfflineIcon(String, String),
+    RemoveCover,
+    RemoveSticker,
+    ToggleFit,
+    ToggleTint,
+    RemoveLabel,
+    NewDesign,
+    Paint,
+    Restore,
+    Undo(String),
+    Redo,
+    Recover(String),
+    Cancel,
+    Theme(&'static str),
+    FocusContrast,
+    SkipDuplicates,
+    ImportRecursive,
+    Reload,
+    Reopen,
+    ShowNotice,
+}
+
+#[derive(Default)]
+struct Library {
+    icons: Vec<LibraryIconView>,
+    collections: Vec<LibraryCollection>,
+    filter: Filter,
+    page: usize,
+}
+#[derive(Default)]
+struct Packs {
+    items: Vec<BuiltinPackSummary>,
+    offline: Vec<OfflineDownloadedCollection>,
+}
+
+type Picture = Arc<Image>;
+fn picture(png: Vec<u8>) -> Picture {
+    Arc::new(Image::from_bytes(ImageFormat::Png, png))
+}
+fn from_url(s: &str) -> Option<Picture> {
+    NativeBridge::decode_preview(s).ok().map(picture)
+}
+const PAGE_SIZE: usize = 16;
+
+struct Studio {
+    focus: FocusHandle,
+    bridge: Option<NativeBridge>,
+    active: Option<NativeBridge>,
+    settings: LibrarySettings,
+    history: Option<UndoStateInfo>,
+    page: Page,
+    presets: Vec<PresetColor>,
+    swatches: Vec<Picture>,
+    default_icon: Picture,
+    logo: Picture,
+    design: DesignOptions,
+    choice: Choice,
+    preview: Option<Picture>,
+    preview_job: Option<Task<()>>,
+    hex: Entity<TextInput>,
+    badge: Entity<TextInput>,
+    search: Entity<TextInput>,
+    target: Option<Target>,
+    portable: bool,
+    prior: Option<Picture>,
+    library: Library,
+    packs: Packs,
+    notice: Notice,
+    busy: Option<&'static str>,
+    can_cancel: bool,
+    theme: Theme,
+    slider: Option<Channel>,
+}
+
+impl Studio {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        initial: Option<PathBuf>,
+        smoke: bool,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let presets = NativeBridge::presets();
+        let base = presets
+            .iter()
+            .find(|p| p.name == "Cobalt Blue")
+            .unwrap_or(&presets[0])
+            .clone();
+        let mut design = DesignOptions::default();
+        tint(&mut design, &base);
+        let hex = cx.new(|cx| TextInput::new("#1E88E5", &base.hex, cx));
+        hex.update(cx, |input, cx| input.set_label("Folder color hex", cx));
+        let badge = cx.new(|cx| TextInput::new("Text or emoji", "", cx));
+        let search = cx.new(|cx| TextInput::new("Search your icons", "", cx));
+        cx.subscribe(&hex, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submitted) && this.busy.is_none() {
+                this.commit_hex(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&badge, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Changed)
+                && this.page == Page::Create
+                && this.busy.is_none()
+            {
+                this.choose_design(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&search, |this, _, _: &InputEvent, cx| {
+            this.library.page = 0;
+            cx.notify();
+        })
+        .detach();
+        let entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            entity
+                .update(cx, |this, cx| {
+                    if this.busy.is_some() {
+                        this.notice = Notice::Hint(
+                            "Wait for this operation to finish before closing.".into(),
+                        );
+                        cx.notify();
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .unwrap_or(true)
+        });
+        let mut this = Self {
+            focus,
+            bridge: None,
+            active: None,
+            settings: LibrarySettings {
+                theme: "system".into(),
+                ..Default::default()
+            },
+            history: None,
+            presets,
+            swatches: vec![],
+            page: Page::Colors,
+            default_icon: picture(
+                include_bytes!("../../src-tauri/assets/windows_default_folder.png").to_vec(),
+            ),
+            logo: picture(include_bytes!("../../src-tauri/icons/64x64.png").to_vec()),
+            design,
+            choice: Choice::Color(base),
+            preview: None,
+            preview_job: None,
+            hex,
+            badge,
+            search,
+            target: None,
+            portable: false,
+            prior: None,
+            library: Library::default(),
+            packs: Packs::default(),
+            notice: Notice::Hint("Preview only. Choose a folder when you're ready.".into()),
+            busy: None,
+            can_cancel: false,
+            theme: Theme::new(false, false),
+            slider: None,
+        };
+        this.refresh_preview(cx);
+        if !smoke {
+            this.open(initial, cx);
+        }
+        this
+    }
+
+    fn open(&mut self, initial: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.busy = Some("Opening your preview library…");
+        let job = cx.background_spawn(async move {
+            let b = NativeBridge::open_preview()?;
+            let s = b.settings()?;
+            let history = b.history()?;
+            Ok::<_, String>((b, s, history))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok((b, s, history)) => {
+                        this.bridge = Some(b);
+                        this.settings = s;
+                        if !history.interrupted_operations.is_empty() {
+                            this.notice = Notice::Warn(
+                                "A change was interrupted. Review it in History before painting."
+                                    .into(),
+                            );
+                            this.page = Page::History;
+                        } else if let Some(message) = history.storage_warning.clone() {
+                            this.notice = Notice::Warn(message);
+                        }
+                        this.history = Some(history);
+                        if let Some(target) = initial {
+                            this.select_target(target, false, cx);
+                        }
+                    }
+                    Err(e) => {
+                        this.notice =
+                            Notice::Warn(format!("Couldn't open the preview library: {e}"))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let colors = self.presets.clone();
+        let job = cx.background_spawn(async move {
+            colors
+                .iter()
+                .map(|p| NativeBridge::preview(p).map(picture))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(swatches) = job.await {
+                this.update(cx, |this, cx| {
+                    this.swatches = swatches;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn run<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        cancel: bool,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(NativeBridge) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let Some(b) = self.active.clone().or_else(|| self.bridge.clone()) else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(label);
+        self.can_cancel = cancel;
+        self.slider = None;
+        self.active = Some(b.clone());
+        let task = cx.background_spawn(async move { job(b) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.can_cancel = false;
+                this.active = None;
+                match result {
+                    Ok(v) => done(this, v, cx),
+                    Err(e) => this.notice = Notice::Warn(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        // Dropping the previous foreground task keeps an older, slower render from winning.
+        self.preview = None;
+        let mut choice = self.choice.clone();
+        self.preview_job = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            let result = cx
+                .background_spawn(async move {
+                    if let Choice::Design(options, text) = &mut choice
+                        && !text.trim().is_empty()
+                    {
+                        options.text_overlay_data_url = Some(label::render_label(text)?);
+                        options.show_text = true;
+                    }
+                    let png = choice.png()?;
+                    Ok::<_, String>((choice, picture(png)))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.preview_job = None;
+                match result {
+                    Ok((choice, png)) => {
+                        this.choice = choice;
+                        this.preview = Some(png);
+                    }
+                    Err(e) => this.notice = Notice::Warn(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn choose_design(&mut self, cx: &mut Context<Self>) {
+        let text = self.badge.read(cx).value().to_owned();
+        self.choice = Choice::Design(Box::new(self.design.clone()), text);
+        self.refresh_preview(cx);
+    }
+    fn edit(&mut self, raw: String, cx: &mut Context<Self>) {
+        self.run(
+            "Opening editable layers…",
+            false,
+            cx,
+            move |_| {
+                Ok((
+                    NativeBridge::load_design(&raw)?,
+                    NativeBridge::badge_text(&raw).unwrap_or_default(),
+                ))
+            },
+            |this, (mut d, text), cx| {
+                if !text.is_empty() {
+                    d.text_overlay_data_url = None;
+                }
+                this.design = d;
+                this.page = Page::Create;
+                this.badge
+                    .update(cx, |input, cx| input.set_value(&text, cx));
+                this.sync_hex(cx);
+                this.choose_design(cx);
+                this.notice = Notice::Hint(
+                    "Editing a copy. Save it to My Icons or paint to apply it.".into(),
+                );
+            },
+        );
+    }
+    fn sync_hex(&self, cx: &mut Context<Self>) {
+        let c = color_for(&self.design);
+        self.hex.update(cx, |i, cx| i.set_value(&c.hex, cx));
+    }
+    fn commit_hex(&mut self, cx: &mut Context<Self>) {
+        match from_hex(self.hex.read(cx).value()) {
+            Ok(c) => {
+                self.design.hue = c.h * 360.;
+                self.design.saturation = c.s;
+                self.design.lightness = c.l;
+                self.customize(cx);
+            }
+            Err(e) => {
+                self.notice = Notice::Warn(e);
+                cx.notify();
+            }
+        }
+    }
+    fn customize(&mut self, cx: &mut Context<Self>) {
+        self.sync_hex(cx);
+        if self.page == Page::Create {
+            self.choose_design(cx);
+        } else {
+            self.choice = Choice::Color(color_for(&self.design));
+            self.refresh_preview(cx);
+        }
+    }
+    fn set_channel(&mut self, ch: Channel, value: i32, cx: &mut Context<Self>) {
+        if self.busy.is_some() || ch.read(&self.design) == ch.clamp(value) {
+            return;
+        }
+        ch.write(&mut self.design, value);
+        self.customize(cx);
+    }
+
+    fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
+        let folders = matches!(what, Pick::Destination | Pick::ImportDirectory);
+        let prompt = match what {
+            Pick::Destination => "Choose destination",
+            Pick::Import => "Import into My Icons",
+            Pick::ImportDirectory => "Import icons from folder",
+            Pick::Cover => "Choose cover image",
+            Pick::Sticker => "Choose sticker image",
+        };
+        self.busy = Some("Waiting for selection…");
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: !folders,
+            directories: folders,
+            multiple: what == Pick::Import,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => this.accept_paths(what, paths, cx),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        this.notice = Notice::Warn(format!("Couldn't open the file picker: {e}"))
+                    }
+                    Err(_) => {
+                        this.notice = Notice::Warn("The file picker closed unexpectedly.".into())
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn accept_paths(&mut self, what: Pick, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(path) = paths.first().cloned() else {
+            return;
+        };
+        match what {
+            Pick::Destination => self.select_target(path, false, cx),
+            Pick::Import if paths.len() == 1 => self.run(
+                "Importing icon…",
+                false,
+                cx,
+                move |b| b.import_file(&path),
+                Self::imported,
+            ),
+            Pick::Import | Pick::ImportDirectory => {
+                let Ok(paths) = paths
+                    .into_iter()
+                    .map(|p| p.into_os_string().into_string())
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    self.notice =
+                        Notice::Warn("This path can't be read. Try a different folder.".into());
+                    return;
+                };
+                let opts = BulkImportOptions {
+                    paths,
+                    recursive: what == Pick::ImportDirectory
+                        && self.settings.default_import_recursive,
+                    preserve_folder_collections: what == Pick::ImportDirectory,
+                    target_collection_id: None,
+                    skip_duplicates: self.settings.default_skip_duplicates,
+                };
+                self.run(
+                    "Importing icons into My Icons…",
+                    true,
+                    cx,
+                    move |b| b.import_files(&opts),
+                    |this, r, cx| {
+                        let text = format!(
+                            "{} added · {} duplicates · {} failed · {} skipped",
+                            r.imported_count, r.duplicate_count, r.failed_count, r.skipped_count
+                        );
+                        this.notice = if r.failed_count > 0 || r.cancelled {
+                            Notice::Warn(format!(
+                                "{text}. {}",
+                                r.warnings
+                                    .first()
+                                    .map(String::as_str)
+                                    .unwrap_or("Check the original files.")
+                            ))
+                        } else {
+                            Notice::Good(text)
+                        };
+                        this.load_library(Filter::All, cx);
+                    },
+                );
+            }
+            Pick::Cover | Pick::Sticker => {
+                let Some(p) = path.to_str().map(str::to_owned) else {
+                    self.notice = Notice::Warn("The image path isn't supported.".into());
+                    return;
+                };
+                let mut d = self.design.clone();
+                if what == Pick::Cover {
+                    d.custom_cover_path = Some(p);
+                    d.show_cover = true;
+                } else {
+                    d.sticker_path = Some(p);
+                    d.show_sticker = true;
+                }
+                self.run(
+                    "Preparing image…",
+                    false,
+                    cx,
+                    move |_| NativeBridge::prepare_design(&d),
+                    |this, d, cx| {
+                        this.design = d;
+                        this.choose_design(cx);
+                    },
+                );
+            }
+        }
+    }
+
+    fn update_target(&mut self, t: Target) {
+        self.prior = Some(
+            t.current_png
+                .clone()
+                .map(picture)
+                .unwrap_or_else(|| self.default_icon.clone()),
+        );
+        self.target = Some(t);
+    }
+    fn clear_target(&mut self) {
+        self.target = None;
+        self.prior = None;
+    }
+    fn select_target(&mut self, path: PathBuf, recursive: bool, cx: &mut Context<Self>) {
+        // Never fall back to the old selection after a rejected drop.
+        self.clear_target();
+        self.run(
+            "Checking destination…",
+            false,
+            cx,
+            move |b| Target::load(&b, path, recursive),
+            |this, t, _| {
+                this.notice = Notice::Hint(format!(
+                    "{} · {}. Review before painting.",
+                    t.name(),
+                    t.scope()
+                ));
+                this.update_target(t);
+            },
+        );
+    }
+    fn can_change(&self) -> bool {
+        cfg!(windows)
+            && self.busy.is_none()
+            && self.bridge.is_some()
+            && self
+                .history
+                .as_ref()
+                .is_some_and(|h| h.interrupted_operations.is_empty())
+    }
+
+    fn review(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_change() && !matches!(change, Change::Recover { .. }) {
+            return;
+        }
+        if !cfg!(windows) {
+            return;
+        }
+        let response = window.prompt(
+            PromptLevel::Warning,
+            &change.title(),
+            Some(&change.details()),
+            &[
+                PromptButton::cancel("Cancel"),
+                PromptButton::ok(change.verb()),
+            ],
+            cx,
+        );
+        self.busy = Some("Review the change…");
+        cx.spawn(async move |this, cx| {
+            let confirmed = matches!(response.await, Ok(1));
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if confirmed {
+                    this.perform(change, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    fn perform(&mut self, change: Change, cx: &mut Context<Self>) {
+        let current = self.target.as_ref().map(|t| (t.path.clone(), t.recursive));
+        let cancellable = change.can_cancel();
+        if let Some(stamp) = change.fingerprint() {
+            self.active = self.bridge.as_ref().map(|b| b.for_scope(stamp));
+        }
+        self.run(
+            "Updating folders…",
+            cancellable,
+            cx,
+            move |b| {
+                let outcome = change.run(&b);
+                let target = current
+                    .map(|(path, recursive)| Target::load(&b, path, recursive))
+                    .transpose();
+                let history = b.history();
+                Ok((outcome, target, history))
+            },
+            |this, (outcome, target, history), _| {
+                this.notice = outcome.unwrap_or_else(Notice::Warn);
+                match target {
+                    Ok(Some(t)) => this.update_target(t),
+                    Ok(None) => this.clear_target(),
+                    Err(err) => {
+                        this.clear_target();
+                        this.notice =
+                            Notice::Warn(format!("{} · Refresh failed: {err}", this.notice.text()));
+                    }
+                }
+                match history {
+                    Ok(h) => this.history = Some(h),
+                    Err(e) => {
+                        this.history = None;
+                        this.notice = Notice::Warn(format!(
+                            "{} · History unavailable: {e}",
+                            this.notice.text()
+                        ));
+                    }
+                }
+            },
+        );
+    }
+    fn imported(&mut self, icon: LibraryIconView, cx: &mut Context<Self>) {
+        match Choice::saved(&icon) {
+            Ok(c) => {
+                self.choice = c;
+                self.refresh_preview(cx);
+                self.notice = Notice::Good(format!("{} is ready in My Icons.", icon.display_name));
+            }
+            Err(e) => self.notice = Notice::Warn(e),
+        }
+        self.search.update(cx, |i, cx| i.set_value("", cx));
+        self.load_library(Filter::All, cx);
+    }
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.preview.is_none() {
+            return;
+        }
+        match self.choice.clone() {
+            Choice::Color(c) => self.run(
+                "Saving color…",
+                false,
+                cx,
+                move |b| b.save_color(&c),
+                |this, _, _| this.notice = Notice::Good("Color saved to My Icons.".into()),
+            ),
+            Choice::Design(d, text) => self.run(
+                "Saving design…",
+                false,
+                cx,
+                move |b| b.save_design_with_badge(&d, &text),
+                |this, icon, _| {
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                },
+            ),
+            Choice::Saved { .. } => {}
+        }
+    }
+
+    fn load_library(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        let q = LibraryQuery {
+            collection_id: match &filter {
+                Filter::Collection(id) => Some(id.clone()),
+                _ => None,
+            },
+            favorites_only: filter == Filter::Favorites,
+            recent_only: filter == Filter::Recent,
+            ..Default::default()
+        };
+        self.run(
+            "Opening My Icons…",
+            false,
+            cx,
+            move |b| Ok((b.library(&q)?, b.collections()?)),
+            move |this, (items, collections), _| {
+                this.library = Library {
+                    icons: items,
+                    collections,
+                    filter,
+                    page: 0,
+                };
+                this.page = Page::Library;
+            },
+        );
+    }
+    fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        self.slider = None;
+        match p {
+            Page::Library => self.load_library(Filter::All, cx),
+            Page::Packs => self.run(
+                "Loading offline packs…",
+                false,
+                cx,
+                |b| Ok((b.builtin_packs()?, b.offline_gallery()?)),
+                |this, (items, offline), _| {
+                    this.packs = Packs { items, offline };
+                    this.page = Page::Packs;
+                },
+            ),
+            Page::History => self.run(
+                "Opening history…",
+                false,
+                cx,
+                |b| b.history(),
+                |this, h, _| {
+                    this.history = Some(h);
+                    this.page = Page::History;
+                },
+            ),
+            Page::Create => {
+                self.page = p;
+                self.choose_design(cx);
+            }
+            Page::Colors => {
+                self.page = p;
+                if !matches!(self.choice, Choice::Color(_)) {
+                    self.customize(cx);
+                }
+            }
+            Page::Settings => self.page = p,
+        }
+    }
+    fn command(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() && !matches!(cmd, Cmd::Cancel) {
+            return;
+        }
+        match cmd {
+            Cmd::Go(page) => self.go(page, cx),
+            Cmd::Pick(what) => self.pick(what, cx),
+            Cmd::ClearTarget => {
+                self.clear_target();
+                self.notice = Notice::Hint("Preview only. No destination selected.".into());
+            }
+            Cmd::ToggleRecursive => {
+                if let Some(t) = &self.target {
+                    self.select_target(t.path.clone(), !t.recursive, cx);
+                }
+            }
+            Cmd::TogglePortable => self.portable = !self.portable,
+            Cmd::SelectColor(i) => {
+                if let Some(p) = self.presets.get(i).cloned() {
+                    tint(&mut self.design, &p);
+                    self.hex.update(cx, |input, cx| input.set_value(&p.hex, cx));
+                    if self.page == Page::Create {
+                        self.choose_design(cx);
+                    } else {
+                        self.choice = Choice::Color(p);
+                        self.refresh_preview(cx);
+                    }
+                }
+            }
+            Cmd::CommitHex => self.commit_hex(cx),
+            Cmd::ChooseIcon(i) => {
+                if let Some(icon) = self.library.icons.get(i) {
+                    match Choice::saved(icon) {
+                        Ok(choice) => {
+                            self.choice = choice;
+                            self.refresh_preview(cx);
+                        }
+                        Err(e) => self.notice = Notice::Warn(e),
+                    }
+                }
+            }
+            Cmd::Save => self.save(cx),
+            Cmd::EditIcon(i) => {
+                if let Some(raw) = self
+                    .library
+                    .icons
+                    .get(i)
+                    .and_then(|i| i.design_json.clone())
+                {
+                    self.edit(raw, cx);
+                }
+            }
+            Cmd::EditCurrent => {
+                if let Some(raw) = self.target.as_ref().and_then(|t| t.design_json.clone()) {
+                    self.edit(raw, cx);
+                }
+            }
+            Cmd::Favorite(i) => {
+                if let Some(icon) = self.library.icons.get(i) {
+                    let id = icon.id.clone();
+                    let favorite = !icon.is_favorite;
+                    self.run(
+                        "Updating favorites…",
+                        false,
+                        cx,
+                        move |b| b.set_favorite(&id, favorite),
+                        move |this, _, cx| {
+                            if let Some(icon) = this.library.icons.get_mut(i) {
+                                icon.is_favorite = favorite;
+                            }
+                            if this.library.filter == Filter::Favorites {
+                                this.load_library(Filter::Favorites, cx);
+                            }
+                        },
+                    );
+                }
+            }
+            Cmd::Filter(f) => self.load_library(f, cx),
+            Cmd::LibraryPage(n) => self.library.page = n,
+            Cmd::Install(id) => self.run(
+                "Installing into My Icons…",
+                true,
+                cx,
+                move |b| b.install_builtin(&id),
+                |this, r, cx| {
+                    let summary = format!(
+                        "{} · {} added, {} updated, {} skipped",
+                        r.status.replace('_', " "),
+                        r.imported_count,
+                        r.updated_count,
+                        r.skipped_count
+                    );
+                    this.notice = if let Some(w) = r.warnings.first() {
+                        Notice::Warn(format!("{summary}. {w}"))
+                    } else {
+                        Notice::Hint(summary)
+                    };
+                    this.load_library(Filter::All, cx);
+                },
+            ),
+            Cmd::OfflineIcon(collection, id) => self.run(
+                "Adding offline icon…",
+                false,
+                cx,
+                move |b| b.save_offline_icon(&collection, &id),
+                Self::imported,
+            ),
+            Cmd::RemoveCover => {
+                self.design.custom_cover_data_url = None;
+                self.design.custom_cover_path = None;
+                self.choose_design(cx);
+            }
+            Cmd::RemoveSticker => {
+                self.design.sticker_data_url = None;
+                self.design.sticker_path = None;
+                self.choose_design(cx);
+            }
+            Cmd::ToggleFit => {
+                self.design.cover_fit_mode = Some(
+                    if self.design.cover_fit_mode.as_deref() == Some("contain") {
+                        "cover"
+                    } else {
+                        "contain"
+                    }
+                    .into(),
+                );
+                self.choose_design(cx);
+            }
+            Cmd::ToggleTint => {
+                self.design.sticker_tint_hex = if self.design.sticker_tint_hex.is_some() {
+                    None
+                } else {
+                    Some("#FFFFFF".into())
+                };
+                self.choose_design(cx);
+            }
+            Cmd::RemoveLabel => {
+                self.design.text_overlay_data_url = None;
+                self.badge.update(cx, |i, cx| i.set_value("", cx));
+                self.choose_design(cx);
+            }
+            Cmd::NewDesign => {
+                let c = color_for(&self.design);
+                self.design = Default::default();
+                tint(&mut self.design, &c);
+                self.badge.update(cx, |i, cx| i.set_value("", cx));
+                self.choose_design(cx);
+            }
+            Cmd::Paint => {
+                if self.can_change()
+                    && self.preview.is_some()
+                    && let Some(t) = self.target.clone()
+                {
+                    self.review(
+                        Change::Paint {
+                            target: Box::new(t),
+                            choice: self.choice.clone(),
+                            portable: self.portable,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Cmd::Restore => {
+                if let Some(t) = self.target.clone() {
+                    self.review(Change::Restore(Box::new(t)), window, cx);
+                }
+            }
+            Cmd::Undo(id) => {
+                if let Some(e) = self.history.as_ref().and_then(|h| {
+                    h.undo_stack
+                        .iter()
+                        .find(|e| e.id == id && !e.is_legacy_unrecoverable)
+                }) {
+                    self.review(
+                        Change::Undo {
+                            id,
+                            path: e.folder_path.clone(),
+                            affected: e.affected_count,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Cmd::Redo => {
+                if let Some(e) = self.history.as_ref().and_then(|h| h.last_redo.as_ref()) {
+                    self.review(
+                        Change::Redo {
+                            id: e.id.clone(),
+                            path: e.folder_path.clone(),
+                            affected: e.affected_count,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Cmd::Recover(id) => {
+                if let Some(e) = self
+                    .history
+                    .as_ref()
+                    .and_then(|h| h.interrupted_operations.iter().find(|e| e.id == id))
+                {
+                    self.review(
+                        Change::Recover {
+                            id,
+                            path: e.root_folder_path.clone(),
+                            applied: e.applied_items,
+                            total: e.total_items,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Cmd::Cancel => {
+                if self.can_cancel
+                    && let Some(b) = &self.active
+                {
+                    b.cancel();
+                    self.can_cancel = false;
+                    self.busy = Some("Stopping safely…");
+                }
+            }
+            Cmd::Theme(_) | Cmd::FocusContrast | Cmd::SkipDuplicates | Cmd::ImportRecursive => {
+                let mut settings = self.settings.clone();
+                match cmd {
+                    Cmd::Theme(name) => settings.theme = name.into(),
+                    Cmd::FocusContrast => {
+                        settings.high_contrast_focus = !settings.high_contrast_focus
+                    }
+                    Cmd::SkipDuplicates => {
+                        settings.default_skip_duplicates = !settings.default_skip_duplicates
+                    }
+                    Cmd::ImportRecursive => {
+                        settings.default_import_recursive = !settings.default_import_recursive
+                    }
+                    _ => unreachable!(),
+                }
+                self.run(
+                    "Saving preferences…",
+                    false,
+                    cx,
+                    move |b| {
+                        b.save_settings(&settings)?;
+                        Ok(settings)
+                    },
+                    |this, s, _| this.settings = s,
+                );
+            }
+            Cmd::Reload => self.go(self.page, cx),
+            Cmd::Reopen => self.open(None, cx),
+            Cmd::ShowNotice => {
+                let response = window.prompt(
+                    PromptLevel::Info,
+                    "FolderPainter",
+                    Some(self.notice.text()),
+                    &[PromptButton::ok("Close")],
+                    cx,
+                );
+                cx.spawn(async move |_, _| {
+                    let _ = response.await;
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let smoke = args.iter().any(|a| a == "--smoke-test");
+    let initial = match folderpainter_lib::cli::parse_cli_args(&args) {
+        folderpainter_lib::cli::CliAction::OpenFolder(path) => Some(PathBuf::from(path)),
+        _ => None,
+    };
+    application().run(move |cx| {
+        input::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", Next, None),
+            KeyBinding::new("shift-tab", Previous, None),
+            KeyBinding::new("ctrl-o", ChooseFolder, None),
+            KeyBinding::new("ctrl-h", ShowHistory, None),
+            KeyBinding::new("ctrl-enter", ReviewPaint, None),
+        ]);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let available = cx
+            .primary_display()
+            .map(|d| d.visible_bounds().size)
+            .unwrap_or(size(px(1280.), px(800.)));
+        let bounds = Bounds::centered(
+            None,
+            size(
+                px(1120.).min(available.width * 0.94),
+                px(746.).min(available.height * 0.91),
+            ),
+            cx,
+        );
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(540.), px(430.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("FolderPainter · Native Preview".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| Studio::new(window, cx, initial, smoke)),
+        );
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_window) => cx.update(|cx| {
+                if smoke {
+                    cx.quit();
+                } else {
+                    cx.activate(true);
+                }
+            }),
+            Err(error) => {
+                eprintln!("FolderPainter could not open a GPUI window: {error}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    });
+}
