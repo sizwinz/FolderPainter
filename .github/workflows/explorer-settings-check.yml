@@ -1,0 +1,29 @@
+name: Explorer Settings installed-shell check only
+
+on:
+  push:
+    branches: ['test/explorer-settings-ci']
+
+permissions:
+  contents: read
+
+jobs:
+  installed-shell:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Check installed-shell feature on Windows
+        run: cargo check --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets
+      - name: Test pure Explorer registration decisions
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib context_menu::native::tests
+      - name: Lint the feature-enabled native app
+        run: cargo clippy --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets -- -D warnings

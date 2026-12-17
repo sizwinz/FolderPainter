@@ -526,6 +526,106 @@ impl Studio {
         body
     }
 
+    pub(crate) fn explorer_controls_available(&self) -> bool {
+        self.profile
+            .as_ref()
+            .is_some_and(launch_ui::Profile::explorer_available)
+            && self.bridge.is_some()
+            && self.page == Page::Settings
+            && self.modal.is_none()
+            && self.busy.is_none()
+    }
+
+    fn explorer_settings(&self, cx: &Context<Self>) -> Div {
+        let available = self.explorer_controls_available();
+        let mut panel = column().gap(px(8.)).child(label("Windows Explorer"));
+        if !cfg!(all(windows, feature = "installed-shell")) {
+            return panel
+                .child(self.hint("Explorer right-click controls are unavailable in this build."));
+        }
+        if let Some(action) = self.explorer_review {
+            let title = match action {
+                NativeExplorerAction::EnableClassic => "Enable the Classic FolderPainter menu?",
+                NativeExplorerAction::DisableClassic => "Disable the Classic FolderPainter menu?",
+                NativeExplorerAction::RefreshMenu => {
+                    "Repair or refresh the detected FolderPainter menu?"
+                }
+            };
+            return panel.child(label(title)).child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(self.button(
+                        cx,
+                        "explorer-cancel",
+                        "Cancel",
+                        Cmd::CancelExplorer,
+                        Style::Normal,
+                        available,
+                    ))
+                    .child(self.button(
+                        cx,
+                        "explorer-confirm",
+                        "Confirm",
+                        Cmd::ConfirmExplorer,
+                        Style::Normal,
+                        available,
+                    )),
+            );
+        }
+        panel = panel.child(self.button(
+            cx,
+            "explorer-read",
+            "Check Explorer status",
+            Cmd::InspectExplorer,
+            Style::Normal,
+            available,
+        ));
+        if let Some(status) = &self.explorer_status {
+            panel = panel.child(self.hint(format!(
+                "Mode: {:?} · Classic: {:?} · Modern package: {}",
+                status.preference,
+                status.classic,
+                if status.modern_registered {
+                    "registered"
+                } else {
+                    "not registered"
+                },
+            )));
+            let mut actions = row().gap(px(8.)).flex_wrap();
+            for (id, title, action) in [
+                (
+                    "explorer-enable",
+                    "Enable Classic…",
+                    NativeExplorerAction::EnableClassic,
+                ),
+                (
+                    "explorer-disable",
+                    "Disable Classic…",
+                    NativeExplorerAction::DisableClassic,
+                ),
+                (
+                    "explorer-refresh",
+                    "Repair / Refresh…",
+                    NativeExplorerAction::RefreshMenu,
+                ),
+            ] {
+                actions = actions.child(self.button(
+                    cx,
+                    id,
+                    title,
+                    Cmd::ReviewExplorer(action),
+                    Style::Normal,
+                    available && status.permits(action),
+                ));
+            }
+            panel = panel
+                .child(actions)
+                .child(self.hint("The matching installer manages Windows 11 menu registration."));
+        }
+        panel
+    }
+
     pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let settings = &self.settings;
@@ -583,8 +683,7 @@ impl Studio {
             .child(self.hint("Ctrl+O   Choose folder     ·     Ctrl+Enter   Review paint     ·     Ctrl+H   History"))
             .child(self.hint("Ctrl+1–4   Switch tools     ·     Ctrl+Z / Ctrl+Y   Undo / redo     ·     Ctrl+,   Settings"))
             .child(self.divider())
-            .child(label("Offline preview"))
-            .child(self.hint("The library and history are separate from the installed app. Folder changes are real. No Explorer integration or online providers are enabled here."))
+            .child(self.explorer_settings(cx))
             .child(self.divider())
             .child(self.about_section(cx))
     }
