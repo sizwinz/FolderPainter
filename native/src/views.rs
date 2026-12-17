@@ -21,6 +21,8 @@ mod label_color;
 mod legacy_review;
 mod library_admin;
 mod packs_local;
+#[cfg(feature = "personal-community-testing")]
+pub(super) mod personal_community;
 mod placement_hold;
 mod placement_overlay;
 mod review;

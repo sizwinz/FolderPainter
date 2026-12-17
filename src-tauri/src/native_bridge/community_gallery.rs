@@ -3,6 +3,9 @@
 //! profile setting or legacy manifest can introduce a host, provider or asset
 //! path. Opening/searching the page is offline; enabled downloads are explicit.
 
+#[cfg(feature = "personal-community-testing")]
+pub mod personal;
+
 use super::NativeBridge;
 use crate::commands::{
     color_icons::encode_png_data_url,

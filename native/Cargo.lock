@@ -1431,6 +1431,7 @@ dependencies = [
  "dirs",
  "image",
  "resvg",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

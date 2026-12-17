@@ -49,6 +49,8 @@ pub struct NativeBridge {
     writing: Arc<Mutex<()>>,
     cancellation: undo::OperationCancelState,
     reviewed_scope: Option<ReviewedScope>,
+    #[cfg(feature = "personal-community-testing")]
+    personal_community_lab: bool,
 }
 
 #[derive(Clone)]
@@ -83,7 +85,16 @@ impl NativeBridge {
     /// Preview data and its history must stay separate from the installed
     /// build. Portable launches still keep all data next to the executable.
     pub fn open_preview() -> Result<Self, String> {
-        Self::open_with_paths(preview_paths(AppPaths::default_local()?))
+        let paths = preview_paths(AppPaths::default_local()?);
+        #[cfg(feature = "personal-community-testing")]
+        {
+            let paths = community_gallery::personal::isolated_preview_paths(paths)?;
+            let mut bridge = Self::open_with_paths(paths)?;
+            bridge.personal_community_lab = true;
+            Ok(bridge)
+        }
+        #[cfg(not(feature = "personal-community-testing"))]
+        Self::open_with_paths(paths)
     }
 
     /// Compatibility entry point, not for a preview build or a test.
@@ -107,6 +118,8 @@ impl NativeBridge {
             writing: Arc::new(Mutex::new(())),
             cancellation: undo::OperationCancelState::default(),
             reviewed_scope: None,
+            #[cfg(feature = "personal-community-testing")]
+            personal_community_lab: false,
         })
     }
 
