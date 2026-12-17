@@ -64,13 +64,6 @@ impl Studio {
             },
         )
         .size_full();
-        let position = move |x: Pixels| {
-            let b = geometry.get();
-            let fraction =
-                (f32::from(x - b.origin.x) - 8.) / (f32::from(b.size.width) - 16.).max(1.);
-            min + ((max - min) as f32 * fraction.clamp(0., 1.)).round() as i32
-        };
-        let down = position.clone();
         let track = div()
             .id(format!("slider-{ch:?}"))
             .role(Role::Slider)
@@ -92,15 +85,14 @@ impl Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.slider = Some(ch);
-                    this.set_channel(ch, down(e.position.x), cx);
+                    let drag = SliderDrag {
+                        channel: ch,
+                        bounds: geometry.get(),
+                    };
+                    this.slider = Some(drag);
+                    this.set_channel(ch, drag.value(e.position.x), cx);
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if e.dragging() && this.slider == Some(ch) {
-                    this.set_channel(ch, position(e.position.x), cx);
-                }
-            }))
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
                 let step = if e.keystroke.modifiers.shift { 10 } else { 1 };
                 let value = ch.read(&this.design);
@@ -507,7 +499,7 @@ impl Studio {
                         "Save to My Icons",
                         Cmd::Save,
                         Style::Normal,
-                        self.preview.is_some() && self.bridge.is_some() && !self.showing_before,
+                        self.preview_ready() && self.bridge.is_some() && !self.showing_before,
                     )
                     .flex_1()
                     .h(px(37.)),

@@ -303,7 +303,7 @@ impl Studio {
                         "Save to My Icons",
                         Cmd::Save,
                         Style::Normal,
-                        self.preview.is_some() && !self.showing_before && self.bridge.is_some(),
+                        self.preview_ready() && !self.showing_before && self.bridge.is_some(),
                     )),
             )
             .child(

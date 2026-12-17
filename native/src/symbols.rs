@@ -160,7 +160,7 @@ mod tests {
             entries
                 .tiles
                 .iter()
-                .all(|(_, image)| image.bytes.starts_with(b"\x89PNG"))
+                .all(|(_, image)| matches!(image, Picture::Encoded(png) if png.bytes.starts_with(b"\x89PNG")))
         );
         assert!(ResultsPage::fetch("", None, usize::MAX, LIGHT_INK).is_err());
     }

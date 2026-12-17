@@ -281,6 +281,15 @@ pub async fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIc
 }
 
 pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, String), String> {
+    let canvas = render_designed_icon_canvas(options)?;
+    // Encode multi-resolution ICO & preview data URL cleanly
+    let preview_data_url = encode_png_data_url(&canvas)?;
+    let ico_bytes = encode_multi_res_ico(&canvas)
+        .map_err(|e| format!("Failed to encode designed ICO file: {}", e))?;
+    Ok((ico_bytes, preview_data_url))
+}
+
+pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage, String> {
     // 1. Base Folder Canvas (256x256): authentic Windows default folder tinted with HSL, or transparent when base layer is hidden
     let mut canvas: RgbaImage = if options.show_base {
         tint_windows_folder(options.hue, options.saturation, options.lightness)
@@ -410,11 +419,7 @@ pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, S
         }
     }
 
-    // Encode multi-resolution ICO & preview data URL cleanly
-    let preview_data_url = encode_png_data_url(&canvas)?;
-    let ico_bytes = encode_multi_res_ico(&canvas)
-        .map_err(|e| format!("Failed to encode designed ICO file: {}", e))?;
-    Ok((ico_bytes, preview_data_url))
+    Ok(canvas)
 }
 
 pub fn generate_designed_icon_to_dir(

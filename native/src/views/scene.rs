@@ -1,11 +1,11 @@
-//! Original paper-cut horizon, painted with the current folder hue.
+//! Original paper-cut horizon. Its fixed palette provides a stable field\n//! against which to judge small color changes.
 //! The neutral center keeps the swatch readable; the curves are decorative
 //! and are never composited into the saved folder image.
 use super::*;
 use gpui::{PathBuilder, linear_color_stop, linear_gradient};
 
-pub(super) fn landscape(hue: f32, dark: bool) -> Div {
-    let h = hue / 360.;
+pub(super) fn landscape(dark: bool) -> Div {
+    let h = 208. / 360.;
     let tint = move |offset: f32, sat: f32, light: f32, alpha: f32| {
         hsla((h + offset).rem_euclid(1.), sat, light, alpha)
     };

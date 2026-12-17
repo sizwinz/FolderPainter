@@ -4,20 +4,24 @@ mod glyph;
 mod input;
 mod label;
 mod model;
+mod picture;
+mod preview;
 mod sample;
 mod symbols;
 mod views;
 
 use folderpainter_lib::native_bridge::*;
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
-    PromptButton, PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    prelude::*, px, size,
+    Bounds, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, PromptButton,
+    PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*,
+    px, size,
 };
 use gpui_platform::application;
 use input::{InputEvent, TextInput};
 use model::*;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use picture::{Picture, picture};
+use preview::{Frame, Latest, Mode, Source};
+use std::{path::PathBuf, time::Duration};
 use views::Theme;
 
 actions!(
@@ -135,10 +139,6 @@ struct Packs {
     offline: Vec<OfflineDownloadedCollection>,
 }
 
-type Picture = Arc<Image>;
-fn picture(png: Vec<u8>) -> Picture {
-    Arc::new(Image::from_bytes(ImageFormat::Png, png))
-}
 fn from_url(s: &str) -> Option<Picture> {
     NativeBridge::decode_preview(s).ok().map(picture)
 }
@@ -147,6 +147,20 @@ const PAGE_SIZE: usize = 16;
 struct Results {
     rows: Vec<NativeFolderResult>,
     page: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SliderDrag {
+    channel: Channel,
+    bounds: Bounds<Pixels>,
+}
+impl SliderDrag {
+    fn value(self, x: Pixels) -> i32 {
+        let (min, max) = self.channel.limits();
+        let travel = (f32::from(self.bounds.size.width) - 16.).max(1.);
+        let fraction = ((f32::from(x - self.bounds.origin.x) - 8.) / travel).clamp(0., 1.);
+        min + ((max - min) as f32 * fraction).round() as i32
+    }
 }
 
 struct Studio {
@@ -168,7 +182,8 @@ struct Studio {
     design: DesignOptions,
     choice: Choice,
     preview: Option<Picture>,
-    previous_frame: Option<Picture>,
+    preview_updates: Latest,
+    preview_problem: Option<String>,
     preview_job: Option<Task<()>>,
     hex: Entity<TextInput>,
     badge: Entity<TextInput>,
@@ -185,7 +200,7 @@ struct Studio {
     busy: Option<&'static str>,
     can_cancel: bool,
     theme: Theme,
-    slider: Option<Channel>,
+    slider: Option<SliderDrag>,
 }
 
 impl Studio {
@@ -273,7 +288,8 @@ impl Studio {
             design,
             choice: Choice::Color(base),
             preview: None,
-            previous_frame: None,
+            preview_updates: Latest::default(),
+            preview_problem: None,
             preview_job: None,
             hex,
             badge,
@@ -396,51 +412,101 @@ impl Studio {
     }
 
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        // Dropping the previous foreground task keeps an older, slower render from winning.
+        self.request_preview(Source::Selection, Mode::Replace, cx);
+    }
+
+    fn preview_ready(&self) -> bool {
+        self.preview.is_some() && !self.preview_updates.waiting() && self.preview_problem.is_none()
+    }
+
+    fn request_preview(&mut self, source: Source, mode: Mode, cx: &mut Context<Self>) {
         self.showing_before = false;
-        // Retain only visual continuity; pending previews are never actionable.
-        if let Some(last) = self.preview.take() {
-            self.previous_frame = Some(last);
+        self.preview_updates.submit(source, mode);
+        cx.notify(); // Every input updates its slider and numeric value immediately.
+        if self.preview_job.is_some() {
+            return;
         }
-        let mut choice = self.choice.clone();
         self.preview_job = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(50))
-                .await;
-            let result = cx
-                .background_spawn(async move {
-                    if let Choice::Design(options, text) = &mut choice
-                        && !text.trim().is_empty()
-                    {
-                        options.text_overlay_data_url = Some(label::render_label(text)?);
-                        options.show_text = true;
-                    }
-                    let png = choice.png()?;
-                    Ok::<_, String>((choice, picture(png)))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.preview_job = None;
-                this.previous_frame = None;
-                match result {
-                    Ok((choice, png)) => {
-                        this.choice = choice;
-                        this.preview = Some(png);
-                    }
-                    Err(e) => this.notice = Notice::Warn(e),
+            let mut label_cache: Option<(String, String)> = None;
+            loop {
+                let Ok(Some((request, mut choice))) = this.update(cx, |this, cx| {
+                    let request = this.preview_updates.next()?;
+                    let choice = match request.source {
+                        Source::Selection => this.choice.clone(),
+                        Source::Draft => Choice::Design(
+                            Box::new(this.design.clone()),
+                            this.badge.read(cx).value().trim().to_owned(),
+                        ),
+                    };
+                    Some((request, choice))
+                }) else {
+                    return;
+                };
+                let (result, returned_cache) = cx
+                    .background_spawn(async move {
+                        let result = (|| -> Result<_, String> {
+                            if let Choice::Design(options, text) = &mut choice
+                                && !text.trim().is_empty()
+                            {
+                                if label_cache
+                                    .as_ref()
+                                    .is_none_or(|(previous, _)| previous != text)
+                                {
+                                    label_cache = Some((text.clone(), label::render_label(text)?));
+                                }
+                                options.text_overlay_data_url =
+                                    label_cache.as_ref().map(|(_, png)| png.clone());
+                                options.show_text = true;
+                            }
+                            let surface = Picture::rgba(choice.pixels()?);
+                            Ok((choice, surface))
+                        })();
+                        (result, label_cache)
+                    })
+                    .await;
+                label_cache = returned_cache;
+                let more = this
+                    .update(cx, |this, cx| {
+                        let disposition = this.preview_updates.finish(request);
+                        if disposition == Frame::Latest {
+                            this.preview_job = None;
+                            // Clear only the warning issued by the previous preview.
+                            if let Some(previous) = this.preview_problem.take()
+                                && this.notice == Notice::Warn(previous)
+                            {
+                                this.notice = Notice::Quiet;
+                            }
+                        }
+                        match (disposition, result) {
+                            (Frame::Latest, Ok((choice, frame))) => {
+                                this.choice = choice;
+                                this.preview = Some(frame);
+                            }
+                            (Frame::Progress, Ok((_, frame))) => {
+                                // Intermediate frames are visible but never actionable.
+                                this.preview = Some(frame);
+                            }
+                            (Frame::Latest, Err(err)) => {
+                                this.preview_problem = Some(err.clone());
+                                this.notice = Notice::Warn(err);
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                        this.preview_updates.waiting()
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    return;
                 }
-                cx.notify();
-            })
-            .ok();
+            }
         }));
-        cx.notify();
     }
 
     fn choose_design(&mut self, cx: &mut Context<Self>) {
-        let text = self.badge.read(cx).value().trim().to_owned();
-        self.choice = Choice::Design(Box::new(self.design.clone()), text);
-        self.refresh_preview(cx);
+        self.request_preview(Source::Draft, Mode::Replace, cx);
     }
+
     fn edit(&mut self, raw: String, cx: &mut Context<Self>) {
         enum EditSource {
             Local(Box<DesignOptions>, String),
@@ -539,7 +605,15 @@ impl Studio {
             return;
         }
         ch.write(&mut self.design, value);
-        self.customize(cx);
+        if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness) {
+            self.sync_hex(cx);
+        }
+        if self.page == Page::Create {
+            self.request_preview(Source::Draft, Mode::Adjust, cx);
+        } else {
+            self.choice = Choice::Color(self.committed_color());
+            self.request_preview(Source::Selection, Mode::Adjust, cx);
+        }
     }
 
     fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
@@ -869,7 +943,7 @@ impl Studio {
         self.load_library(Filter::All, cx);
     }
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.preview.is_none() || self.showing_before {
+        if !self.preview_ready() || self.showing_before {
             return;
         }
         match self.choice.clone() {
@@ -953,7 +1027,7 @@ impl Studio {
             }
             Page::Colors => {
                 self.page = p;
-                if !matches!(self.choice, Choice::Color(_)) {
+                if !matches!(self.choice, Choice::Color(_)) || self.preview_updates.waiting() {
                     self.customize(cx);
                 }
             }
@@ -1178,6 +1252,7 @@ impl Studio {
             // Choosing a destination is a separate action, followed by review.
             Cmd::TrySample => {
                 if self.target.is_none()
+                    && self.preview_ready()
                     && !self.showing_before
                     && let Some(image) = self.preview.as_ref()
                     && self.sample.try_on(self.choice.label(), image)
@@ -1195,7 +1270,7 @@ impl Studio {
                     && !matches!(self.page, Page::History | Page::Settings)
                     && self.can_change()
                     && !self.showing_before
-                    && self.preview.is_some()
+                    && self.preview_ready()
                     && let Some(t) = self.target.clone()
                 {
                     self.review(

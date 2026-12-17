@@ -448,6 +448,15 @@ fn design(id: &str, color: &PresetColor, rgb: u32) -> Result<(DesignOptions, Str
 }
 
 impl NativeBridge {
+    pub fn preview_bundled_icon_canvas(
+        id: &str,
+        color: &PresetColor,
+        rgb: u32,
+    ) -> Result<image::RgbaImage, String> {
+        let (options, _) = design(id, color, rgb)?;
+        crate::commands::icon_designer::render_designed_icon_canvas(&options)
+    }
+
     pub fn preview_bundled_icon(
         id: &str,
         color: &PresetColor,

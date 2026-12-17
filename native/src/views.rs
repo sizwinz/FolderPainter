@@ -463,7 +463,7 @@ impl Render for Studio {
             .border_1()
             .border_color(rgb(t.edge));
         if !compact && (painting || browsing) {
-            workspace = workspace.child(scene::landscape(self.design.hue, t.dark));
+            workspace = workspace.child(scene::landscape(t.dark));
         }
         workspace = workspace
             .child(self.toolbar(cx, width, compact))
@@ -522,9 +522,22 @@ impl Render for Studio {
                     this.command(Cmd::Redo, w, cx);
                 }
             }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(drag) = this.slider {
+                    if event.dragging() {
+                        this.set_channel(drag.channel, drag.value(event.position.x), cx);
+                    } else {
+                        this.slider = None;
+                    }
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.slider = None),
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    if let Some(drag) = this.slider.take() {
+                        this.set_channel(drag.channel, drag.value(event.position.x), cx);
+                    }
+                }),
             )
             .drag_over::<ExternalPaths>(move |s, _, _, _| {
                 s.bg(rgb(t.tint)).border_2().border_color(rgb(t.focus))

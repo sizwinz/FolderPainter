@@ -159,7 +159,7 @@ impl Studio {
                 name,
                 Cmd::Paint,
                 Style::Primary,
-                self.can_change() && self.preview.is_some() && !self.showing_before,
+                self.can_change() && self.preview_ready() && !self.showing_before,
             )
             .aria_keyshortcuts("Control+Enter")
         } else {
@@ -289,7 +289,7 @@ impl Studio {
         let image = if self.showing_before {
             Some(self.before_image().clone())
         } else {
-            self.preview.clone().or_else(|| self.previous_frame.clone())
+            self.preview.clone()
         };
         div()
             .size(px(side))
@@ -309,10 +309,11 @@ impl Studio {
 
     fn sample_tools(&self, cx: &Context<Self>) -> Div {
         let active = self.sample.current().is_some();
-        let applied = self
-            .preview
-            .as_ref()
-            .is_some_and(|p| self.sample.matches(p));
+        let applied = self.preview_ready()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|p| self.sample.matches(p));
         row()
             .justify_center()
             .flex_wrap()
@@ -333,7 +334,7 @@ impl Studio {
                     "Try on sample",
                     Cmd::TrySample,
                     Style::Normal,
-                    self.preview.is_some() && !self.showing_before,
+                    self.preview_ready() && !self.showing_before,
                 ))
             })
     }

@@ -127,10 +127,19 @@ impl NativeBridge {
         color_icons::list_preset_colors()
     }
 
-    /// Generate a PNG for GPUI without touching storage or the target.
-    pub fn preview(color: &PresetColor) -> Result<Vec<u8>, String> {
+    /// Preview the exact folder pixels without PNG/ICO serialization.
+    pub fn preview_canvas(color: &PresetColor) -> Result<image::RgbaImage, String> {
         validate_hsl(color.hue, color.saturation, color.lightness)?;
-        let canvas = color_icons::tint_windows_folder(color.hue, color.saturation, color.lightness);
+        Ok(color_icons::tint_windows_folder(
+            color.hue,
+            color.saturation,
+            color.lightness,
+        ))
+    }
+
+    /// Generate a PNG without touching storage or the target.
+    pub fn preview(color: &PresetColor) -> Result<Vec<u8>, String> {
+        let canvas = Self::preview_canvas(color)?;
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
             .write_image(
@@ -684,6 +693,11 @@ impl NativeBridge {
     /// these same embedded bytes for preview, save and apply.
     pub fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
         prepare_design(options)
+    }
+
+    /// The same composed pixels used for Apply and Save, with no encoding.
+    pub fn preview_design_canvas(options: &DesignOptions) -> Result<image::RgbaImage, String> {
+        icon_designer::render_designed_icon_canvas(&prepare_design(options)?)
     }
 
     pub fn preview_design(options: &DesignOptions) -> Result<Vec<u8>, String> {

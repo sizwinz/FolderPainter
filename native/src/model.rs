@@ -185,16 +185,23 @@ impl Choice {
         }
     }
 
-    pub fn png(&self) -> Result<Vec<u8>, String> {
+    pub fn pixels(&self) -> Result<image::RgbaImage, String> {
         match self {
-            Self::Color(p) => NativeBridge::preview(p),
-            Self::Symbol(s) => NativeBridge::preview_bundled_icon(&s.icon.id, &s.color, s.ink),
-            Self::Design(d, _) => NativeBridge::preview_design(d),
-            Self::Saved { preview, .. } => NativeBridge::decode_preview(
-                preview
-                    .as_deref()
-                    .ok_or("This icon has no preview. Re-import it before painting.")?,
-            ),
+            Self::Symbol(s) => {
+                NativeBridge::preview_bundled_icon_canvas(&s.icon.id, &s.color, s.ink)
+            }
+            Self::Color(p) => NativeBridge::preview_canvas(p),
+            Self::Design(options, _) => NativeBridge::preview_design_canvas(options),
+            Self::Saved { preview, .. } => {
+                let png = NativeBridge::decode_preview(
+                    preview
+                        .as_deref()
+                        .ok_or("This icon has no preview. Re-import it before painting.")?,
+                )?;
+                image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                    .map(image::DynamicImage::into_rgba8)
+                    .map_err(|e| format!("Could not load this icon's preview: {e}"))
+            }
         }
     }
 }
@@ -556,6 +563,36 @@ mod tests {
         d.saturation = h.s;
         d.lightness = h.l;
         assert_eq!(color_for(&d).hex, "#9173E8");
+    }
+    #[test]
+    fn live_frame_pixels_match_the_same_previews_used_when_saving() {
+        for hue in [0.0, 44.0, 126.0, 221.0, 359.0] {
+            let d = DesignOptions {
+                hue,
+                saturation: 0.88,
+                lightness: 0.51,
+                ..DesignOptions::default()
+            };
+            let c = color_for(&d);
+            let live = Choice::Color(c.clone()).pixels().unwrap();
+            let stored = image::load_from_memory(&NativeBridge::preview(&c).unwrap())
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(live, stored);
+        }
+        let d = DesignOptions {
+            hue: 273.0,
+            saturation: 0.83,
+            lightness: 0.46,
+            ..DesignOptions::default()
+        };
+        let stored = image::load_from_memory(&NativeBridge::preview_design(&d).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(
+            Choice::Design(Box::new(d), String::new()).pixels().unwrap(),
+            stored
+        );
     }
     #[test]
     fn recursive_review_names_root_and_scope() {
