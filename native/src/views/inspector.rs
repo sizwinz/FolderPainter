@@ -296,6 +296,7 @@ impl Studio {
     }
 
     fn label_fields(&self, cx: &Context<Self>) -> Div {
+        let artwork = self.label_is_artwork(cx);
         let has_text =
             self.design.text_overlay_data_url.is_some() || !self.badge.read(cx).value().is_empty();
         column()
@@ -304,7 +305,7 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(label("Text or emoji"))
+                    .child(label(if artwork { "Preserved label artwork" } else { "Text or emoji" }))
                     .when(has_text, |e| {
                         e.child(self.button(
                             cx,
@@ -316,8 +317,13 @@ impl Studio {
                         ))
                     }),
             )
-            .child(self.badge.clone())
-            .child(self.hint("Up to 16 characters. Short labels stay readable in Explorer."))
+            .when(artwork, |el| el.child(self.hint(
+                "Move, resize or rotate these exact pixels. Remove the artwork before adding new text."
+            ).whitespace_normal()))
+            .when(!artwork, |el| {
+                el.child(self.badge.clone())
+                    .child(self.hint("Up to 16 characters. Short labels stay readable in Explorer."))
+            })
             .when(has_text, |e| {
                 e.children(
                     [

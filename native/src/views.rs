@@ -14,6 +14,7 @@ mod folder_list;
 mod gallery_grid;
 pub(crate) mod history_conflict;
 mod inspector;
+mod legacy_review;
 mod library_admin;
 mod packs_local;
 mod placement_hold;
@@ -651,6 +652,7 @@ impl Render for Studio {
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)
             .when_some(self.modal.as_ref(), |el, modal| match modal {
+                Modal::Legacy(review) => el.child(legacy_review::dialog(cx, self, review, compact)),
                 Modal::Import(request) => el.child(review::dialog(
                     cx,
                     self,

@@ -317,6 +317,13 @@ pub struct Target {
     pub fingerprint: String,
     pub current_png: Option<Vec<u8>>,
     pub design_json: Option<String>,
+    pub saved_source: Option<TrackedDesign>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackedDesign {
+    pub id: String,
+    pub ico_sha256: String,
 }
 
 impl Target {
@@ -336,11 +343,21 @@ impl Target {
             return Err("Two selected paths refer to the same folder. Choose it only once.".into());
         }
         let current_png = b.current_icon_preview(first)?;
-        let design_json = if current_png.is_some() && roots.len() == 1 {
-            b.current_design(first).ok().and_then(|d| d.design_json)
+        let details = if current_png.is_some() && roots.len() == 1 {
+            b.current_design(first).ok()
         } else {
             None
         };
+        let saved_source = details
+            .as_ref()
+            .filter(|info| info.is_library_icon_current)
+            .and_then(|info| {
+                Some(TrackedDesign {
+                    id: info.source_icon_id.clone()?,
+                    ico_sha256: info.ico_sha256.clone()?,
+                })
+            });
+        let design_json = details.and_then(|info| info.design_json);
         Ok(Self {
             roots,
             recursive,
@@ -349,6 +366,7 @@ impl Target {
             fingerprint,
             current_png,
             design_json,
+            saved_source,
         })
     }
 
@@ -733,6 +751,7 @@ mod tests {
             fingerprint: "test".into(),
             current_png: None,
             design_json: None,
+            saved_source: None,
         };
         let r = Change::Restore(Box::new(t));
         assert!(r.title().contains("9 folders"));
@@ -750,6 +769,7 @@ mod tests {
             fingerprint: "two".into(),
             current_png: None,
             design_json: None,
+            saved_source: None,
         };
         assert_eq!(t.scope(), "2 folders · selected only");
         assert_eq!(t.name(), "Fonts + 1 more");

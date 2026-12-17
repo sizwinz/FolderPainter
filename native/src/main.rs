@@ -8,6 +8,7 @@ mod label;
 mod launch;
 mod launch_ui;
 mod layer_assets;
+mod legacy_ui;
 mod library_admin;
 mod model;
 mod pack_hub;
@@ -222,6 +223,7 @@ impl SliderDrag {
 
 enum Modal {
     Import(launch_ui::ImportReview),
+    Legacy(Box<legacy_ui::LegacyReview>),
     Change(Box<Change>),
     Notice(String),
     Conflict(views::history_conflict::ConflictDialog),
@@ -659,7 +661,15 @@ impl Studio {
         self.request_preview(Source::Draft, Mode::Replace, cx);
     }
 
-    fn edit(&mut self, raw: String, saved_id: Option<String>, cx: &mut Context<Self>) {
+    fn edit(
+        &mut self,
+        raw: String,
+        saved: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use folderpainter_lib::native_bridge::legacy_design as older;
+
         enum EditSource {
             Local(
                 Box<(DesignOptions, LayerAssets, Option<SavedDesignRevision>)>,
@@ -667,85 +677,148 @@ impl Studio {
             ),
             Catalog(Box<Symbol>),
             Artwork(Box<gallery::GalleryItem>),
+            Legacy(Box<legacy_ui::LegacyReview>),
         }
-        self.run(
-            "Opening editable layers…",
-            false,
-            cx,
-            move |bridge| {
-                let (raw, revision) = if let Some(id) = saved_id {
-                    bridge.open_saved_design(&id)?
-                } else {
-                    (raw, None)
-                };
-                if let Some(item) = bridge.gallery_saved_selection(&raw)? {
-                    return Ok(EditSource::Artwork(Box::new(item)));
+
+        let Some(bridge) = self.bridge.clone().filter(|_| self.busy.is_none()) else {
+            return;
+        };
+        let prior = self.prior.clone();
+        let folder = self
+            .target
+            .as_ref()
+            .map(|t| (t.name(), t.saved_source.clone()));
+        self.busy = Some("Opening editable layers…");
+        self.slider = None;
+        let job = cx.background_spawn(async move {
+            let (raw, revision) = if let Some((id, _)) = &saved {
+                bridge.open_saved_design(id)?
+            } else {
+                (raw, None)
+            };
+            if let Some(item) = bridge.gallery_saved_selection(&raw)? {
+                return Ok(EditSource::Artwork(Box::new(item)));
+            }
+            if let Some((icon, color, ink)) = catalog::saved_selection(&raw)? {
+                return Ok(EditSource::Catalog(Box::new(Symbol { icon, color, ink })));
+            }
+            match older::assess_legacy_design(&raw, None) {
+                Ok(assessment) => {
+                    let review = if let Some((id, name)) = saved {
+                        match bridge.review_legacy_saved_design(&id, None) {
+                            Ok(result) => legacy_ui::LegacyReview::prepared(name, result)?,
+                            Err(error) => legacy_ui::LegacyReview::view_only(
+                                name,
+                                None,
+                                assessment,
+                                Some(error.to_string()),
+                            ),
+                        }
+                    } else {
+                        let (name, source) =
+                            folder.unwrap_or_else(|| ("Current folder".into(), None));
+                        let reviewed = source.map(|source| {
+                            bridge.review_tracked_legacy_saved_design(
+                                &source.id,
+                                &raw,
+                                &source.ico_sha256,
+                                None,
+                            )
+                        });
+                        match reviewed {
+                            Some(Ok(result)) => legacy_ui::LegacyReview::prepared(name, result)?,
+                            Some(Err(error)) => legacy_ui::LegacyReview::view_only(
+                                name,
+                                prior,
+                                assessment,
+                                Some(error.to_string()),
+                            ),
+                            None => {
+                                legacy_ui::LegacyReview::view_only(name, prior, assessment, None)
+                            }
+                        }
+                    };
+                    return Ok(EditSource::Legacy(Box::new(review)));
                 }
-                if let Some((icon, color, ink)) = catalog::saved_selection(&raw)? {
-                    return Ok(EditSource::Catalog(Box::new(Symbol { icon, color, ink })));
-                }
-                let mut design = NativeBridge::load_design(&raw)?;
-                let layers = NativeBridge::editable_sticker_layers(&design)?;
-                if design.sticker_layers.is_some() || !layers.is_empty() {
-                    design.sticker_layers = Some(layers);
-                    design.sticker_path = None;
-                    design.sticker_data_url = None;
-                    design.selected_emoji = None;
-                }
-                let assets = LayerAssets::from_design(&design);
-                Ok(EditSource::Local(
-                    Box::new((design, assets, revision)),
-                    NativeBridge::badge_text(&raw).unwrap_or_default(),
-                ))
-            },
-            |this, source, cx| {
-                let ((mut d, assets, origin), text) = match source {
-                    EditSource::Artwork(item) => {
-                        this.show_gallery_item(*item, cx);
-                        return;
+                Err(older::LegacyReviewError::UnsupportedDocument) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            let (design, assets) = legacy_ui::editable_layers(NativeBridge::load_design(&raw)?)?;
+            Ok(EditSource::Local(
+                Box::new((design, assets, revision)),
+                NativeBridge::badge_text(&raw).unwrap_or_default(),
+            ))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match result {
+                    Ok(EditSource::Artwork(item)) => this.show_gallery_item(*item, cx),
+                    Ok(EditSource::Catalog(symbol)) => this.show_symbol(*symbol, cx),
+                    Ok(EditSource::Legacy(review)) => {
+                        this.open_modal(Modal::Legacy(review), window, cx);
                     }
-                    EditSource::Catalog(symbol) => {
-                        this.show_symbol(*symbol, cx);
-                        return;
+                    Ok(EditSource::Local(draft, text)) => {
+                        let (design, assets, origin) = *draft;
+                        this.open_editor_draft(design, assets, origin, &text, cx);
                     }
-                    EditSource::Local(d, text) => (*d, text),
-                };
-                if !text.is_empty() {
-                    d.text_overlay_data_url = None;
+                    Err(error) => this.notice = Notice::Warn(error),
                 }
-                this.active_sticker = d
-                    .sticker_layers
-                    .as_deref()
-                    .and_then(|layers| layers.len().checked_sub(1));
-                this.layer = if !text.is_empty() || d.text_overlay_data_url.is_some() {
-                    Layer::Label
-                } else if this.active_sticker.is_some() {
-                    Layer::Sticker
-                } else if d.custom_cover_data_url.is_some() {
-                    Layer::Photo
-                } else {
-                    Layer::Color
-                };
-                this.design = d;
-                this.edit_origin = origin;
-                this.layer_assets = assets;
-                this.removed_layer = None;
-                this.placement_undo = None;
-                this.placement_edit = None;
-                this.page = Page::Create;
-                this.badge
-                    .update(cx, |input, cx| input.set_value(&text, cx));
-                this.sync_hex(cx);
-                this.choose_design(cx);
-                this.notice = Notice::Hint(if this.edit_origin.is_some() {
-                    "Editing a saved design. Updating it won’t change folders already painted."
-                        .into()
-                } else {
-                    "Editing a copy. Save it to My Icons or paint to apply it.".into()
-                });
-            },
-        );
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
+
+    fn open_editor_draft(
+        &mut self,
+        mut design: DesignOptions,
+        assets: LayerAssets,
+        origin: Option<SavedDesignRevision>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !text.is_empty() {
+            design.text_overlay_data_url = None;
+        }
+        self.active_sticker = design
+            .sticker_layers
+            .as_deref()
+            .and_then(|layers| layers.len().checked_sub(1));
+        self.layer = if !text.is_empty() || design.text_overlay_data_url.is_some() {
+            Layer::Label
+        } else if self.active_sticker.is_some() {
+            Layer::Sticker
+        } else if design.custom_cover_data_url.is_some() {
+            Layer::Photo
+        } else {
+            Layer::Color
+        };
+        self.design = design;
+        self.edit_origin = origin;
+        self.layer_assets = assets;
+        self.removed_layer = None;
+        self.placement_undo = None;
+        self.placement_edit = None;
+        self.emoji_picker = None;
+        self.page = Page::Create;
+        self.badge.update(cx, |input, cx| input.set_value(text, cx));
+        self.sync_hex(cx);
+        self.choose_design(cx);
+        self.notice = Notice::Hint(if self.edit_origin.is_some() {
+            "Editing a saved design. Updating it won’t change folders already painted.".into()
+        } else {
+            "Editing a copy. Save it to My Icons or paint to apply it.".into()
+        });
+    }
+
+    fn label_is_artwork(&self, cx: &Context<Self>) -> bool {
+        self.badge.read(cx).value().is_empty() && self.design.text_overlay_data_url.is_some()
+    }
+
     fn sync_hex(&self, cx: &mut Context<Self>) {
         let hex = self.committed_color().hex;
         self.hex.update(cx, |i, cx| i.set_value(&hex, cx));
@@ -1228,22 +1301,21 @@ impl Studio {
         Some(dialog)
     }
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.modal {
-            Some(Modal::Change(_) | Modal::Import(_)) => {
-                if self.cancel_focus.is_focused(window) {
-                    self.confirm_focus.focus(window, cx);
-                } else {
-                    self.cancel_focus.focus(window, cx);
-                }
+        if let Some(modal) = self.modal.as_ref() {
+            let can_confirm = match modal {
+                Modal::Change(_) | Modal::Import(_) => true,
+                Modal::Legacy(review) => review.draft.is_some(),
+                Modal::Notice(_) | Modal::Conflict(_) => false,
+            };
+            if can_confirm && self.cancel_focus.is_focused(window) {
+                self.confirm_focus.focus(window, cx);
+            } else {
+                self.cancel_focus.focus(window, cx);
             }
-            Some(Modal::Notice(_) | Modal::Conflict(_)) => self.cancel_focus.focus(window, cx),
-            None => {
-                if reverse {
-                    window.focus_prev(cx)
-                } else {
-                    window.focus_next(cx)
-                }
-            }
+        } else if reverse {
+            window.focus_prev(cx)
+        } else {
+            window.focus_next(cx)
         }
     }
     fn perform(&mut self, change: Change, cx: &mut Context<Self>) {
@@ -1460,6 +1532,13 @@ impl Studio {
                         self.confirm_import(request, cx);
                     }
                 }
+                Cmd::ConfirmReview if matches!(self.modal.as_ref(), Some(Modal::Legacy(review)) if review.draft.is_some()) => {
+                    if let Some(Modal::Legacy(review)) = self.dismiss_modal(window, cx)
+                        && let Some(copy) = review.draft
+                    {
+                        self.open_editor_draft(copy.options, copy.assets, None, "", cx);
+                    }
+                }
                 Cmd::ConfirmReview if matches!(self.modal, Some(Modal::Change(_))) => {
                     if let Some(Modal::Change(change)) = self.dismiss_modal(window, cx) {
                         // Perform exactly what the modal displayed, never the
@@ -1507,7 +1586,7 @@ impl Studio {
             }
             Cmd::ReorderSticker(forward) => self.reorder_sticker(forward, cx),
             Cmd::FocusLabel => {
-                if self.layer == Layer::Label {
+                if self.layer == Layer::Label && !self.label_is_artwork(cx) {
                     let focus = gpui::Focusable::focus_handle(&self.badge, cx);
                     focus.focus(window, cx);
                 }
@@ -1621,12 +1700,17 @@ impl Studio {
                     .get(i)
                     .filter(|icon| icon.design_json.is_some())
                 {
-                    self.edit(String::new(), Some(icon.id.clone()), cx);
+                    self.edit(
+                        String::new(),
+                        Some((icon.id.clone(), icon.display_name.clone())),
+                        window,
+                        cx,
+                    );
                 }
             }
             Cmd::EditCurrent => {
                 if let Some(raw) = self.target.as_ref().and_then(|t| t.design_json.clone()) {
-                    self.edit(raw, None, cx);
+                    self.edit(raw, None, window, cx);
                 }
             }
             Cmd::Favorite(i) => {
