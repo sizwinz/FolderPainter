@@ -481,8 +481,9 @@ impl Studio {
         let t = self.theme;
         let settings = &self.settings;
         let mut appearance = self.segmented();
+        let selected_theme = preferences::theme_choice(&settings.theme);
         for (id, name) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
-            let active = settings.theme == id;
+            let active = selected_theme == id;
             appearance = appearance.child(
                 self.button(
                     cx,

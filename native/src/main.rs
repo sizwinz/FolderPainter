@@ -15,6 +15,7 @@ mod pack_hub;
 mod picture;
 mod placement;
 mod placement_ctl;
+mod preferences;
 mod preview;
 mod sample;
 mod sticker_tools;
@@ -386,10 +387,7 @@ impl Studio {
             return_focus: None,
             bridge: None,
             active: None,
-            settings: LibrarySettings {
-                theme: "system".into(),
-                ..Default::default()
-            },
+            settings: LibrarySettings::default(),
             history: None,
             results: None,
             reported: None,
@@ -453,6 +451,7 @@ impl Studio {
         let Some(profile) = self.profile.clone() else {
             return;
         };
+        let restore_workspace = profile.restores_workspace();
         self.busy = Some("Opening your library…");
         let job = cx.background_spawn(async move {
             let b = profile.open()?;
@@ -466,9 +465,14 @@ impl Studio {
                 this.busy = None;
                 match result {
                     Ok((b, s, history)) => {
+                        let initial_page = preferences::initial_page(
+                            &s,
+                            restore_workspace,
+                            !history.interrupted_operations.is_empty(),
+                        );
                         this.bridge = Some(b);
                         this.settings = s;
-                        if !history.interrupted_operations.is_empty() {
+                        if initial_page == Some(Page::History) {
                             this.notice = Notice::Warn(
                                 "A change was interrupted. Review it in History before painting."
                                     .into(),
@@ -478,6 +482,11 @@ impl Studio {
                             this.notice = Notice::Warn(message);
                         }
                         this.history = Some(history);
+                        if let Some(page) = initial_page
+                            && page != this.page
+                        {
+                            this.go(page, cx);
+                        }
                     }
                     Err(e) => {
                         this.notice = Notice::Warn(format!("Couldn't open your library: {e}"))
@@ -1449,15 +1458,7 @@ impl Studio {
     }
 
     fn load_library(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        let q = LibraryQuery {
-            collection_id: match &filter {
-                Filter::Collection(id) => Some(id.clone()),
-                _ => None,
-            },
-            favorites_only: filter == Filter::Favorites,
-            recent_only: filter == Filter::Recent,
-            ..Default::default()
-        };
+        let q = preferences::library_query(&filter);
         self.run(
             "Opening My Icons…",
             false,

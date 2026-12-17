@@ -13,9 +13,14 @@ pub(super) const TITLE: &str = "FolderPainter · Native Preview";
 pub(super) struct Profile {
     #[cfg(feature = "installed-shell")]
     paths: AppPaths,
+    restore_workspace: bool,
 }
 
 impl Profile {
+    pub(super) fn restores_workspace(&self) -> bool {
+        self.restore_workspace
+    }
+
     pub(super) fn open(self) -> Result<NativeBridge, String> {
         #[cfg(feature = "installed-shell")]
         {
@@ -51,6 +56,8 @@ pub(super) fn prepare() -> Result<Option<(Profile, Session)>, String> {
             paths,
         } => Ok(Some((
             Profile {
+                // An explicit Explorer target/import keeps its own flow.
+                restore_workspace: matches!(initial, Intent::Focus),
                 #[cfg(feature = "installed-shell")]
                 paths,
             },

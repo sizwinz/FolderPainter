@@ -384,14 +384,13 @@ impl Studio {
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = match self.settings.theme.as_str() {
-            "light" => false,
-            "dark" => true,
-            _ => matches!(
+        let dark = preferences::dark_mode(
+            &self.settings.theme,
+            matches!(
                 window.appearance(),
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
-        };
+        );
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
         self.pack_hub.theme_fields(t.dark, cx);
