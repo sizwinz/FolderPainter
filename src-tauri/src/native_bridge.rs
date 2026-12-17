@@ -1508,14 +1508,27 @@ mod tests {
         let newer = bridge
             .apply_color(second, &NativeBridge::presets()[2], false, false)
             .unwrap();
+        let before_first = bridge.current_icon_preview(&first).unwrap().unwrap();
+        let before_second = bridge.current_icon_preview(second).unwrap().unwrap();
         let clash = bridge.undo(Some(&applied.operation_id)).unwrap();
         assert_eq!(clash.status, "conflict");
         assert_eq!(clash.conflicts.len(), 1);
+        // On Windows the temp directory may be spelled with an 8.3 alias.
+        // Compare resolved destinations, not lexical Windows path keys.
         assert_eq!(
-            canonical_folder_key(&clash.conflicts[0].folder_path),
-            canonical_folder_key(path_text(second).unwrap())
+            folder_stamp(Path::new(&clash.conflicts[0].folder_path)).unwrap(),
+            folder_stamp(second).unwrap(),
         );
-        assert!(bridge.current_icon_preview(&first).unwrap().is_some());
+        assert!(
+            bridge.current_icon_preview(&first).unwrap().as_deref()
+                == Some(before_first.as_slice()),
+            "a conflicted undo must leave the other folder untouched"
+        );
+        assert!(
+            bridge.current_icon_preview(second).unwrap().as_deref()
+                == Some(before_second.as_slice()),
+            "a conflicted undo must not overwrite the newer icon"
+        );
         assert_eq!(
             bridge.undo(Some(&newer.operation_id)).unwrap().status,
             "completed"
