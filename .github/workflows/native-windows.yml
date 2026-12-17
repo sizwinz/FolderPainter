@@ -89,6 +89,7 @@ jobs:
           --no-default-features --features bundled-catalog --no-fail-fast
           --test phase2_library_e2e --test phase4_icon_packs_e2e
           --test phase5_production_quality_e2e
+          --test phase6_profile_upgrade_e2e
 
       - name: Check the window-smoke guard with synthetic fixtures
         run: python -B native/tests/test_windows_smoke.py -v
