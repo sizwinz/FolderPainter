@@ -4,7 +4,7 @@ use super::*;
 use folderpainter_lib::native_bridge::community_gallery as source;
 use gpui::{Div, Focusable};
 use std::time::Instant;
-mod thumb_queue;
+pub(crate) mod thumb_queue;
 use thumb_queue::ThumbQueue;
 
 #[derive(Clone, Copy)]
@@ -116,6 +116,8 @@ impl Studio {
     }
 
     pub(super) fn open_community(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "personal-community-testing")]
+        self.preload_personal_catalogs(cx);
         if !self.in_community() {
             return;
         }
@@ -130,10 +132,12 @@ impl Studio {
             return;
         }
         self.community.grid = grid;
+        #[cfg(feature = "personal-community-testing")]
+        self.close_personal_thumbnails();
         if self.in_community() && previous.capacity != grid.capacity {
             let offset = self.community_offset() / grid.capacity * grid.capacity;
             self.load_community_page(offset, false, cx);
-        } else if self.in_community() {
+        } else if self.page == Page::Community {
             cx.notify();
         }
     }
@@ -511,11 +515,11 @@ impl Studio {
     }
 }
 
-fn visible_ids(
-    ids: &[&'static str],
+pub(super) fn visible_ids<Id: Copy>(
+    ids: &[Id],
     bounds: &[Bounds<Pixels>],
     clip: &Bounds<Pixels>,
-) -> Vec<&'static str> {
+) -> Vec<Id> {
     if ids.len() != bounds.len() || clip.size.width <= px(0.) || clip.size.height <= px(0.) {
         return vec![];
     }

@@ -1,8 +1,10 @@
 //! Explicit personal test mode for two legacy community catalogs.
-//! A pinned index/tree is metadata, not artwork clearance. All asset requests
-//! require a fresh deliberate one-item selection and a private preview profile.
+//! A pinned index/tree is metadata, not artwork clearance. Artwork requires
+//! a deliberate one-item selection or explicit visible-preview consent.
 
-use super::check_local_directory;
+mod cache;
+
+use super::{ThumbnailFailure, check_local_directory, tile_thumbnail};
 use crate::{
     commands::{
         color_icons::encode_png_data_url,
@@ -23,7 +25,7 @@ use crate::{
 use image::{ImageDecoder, RgbaImage, codecs::ico::IcoDecoder};
 use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use rusqlite::OptionalExtension;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
@@ -36,6 +38,7 @@ const API: &str = "api.github.com";
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
 const MAX_ICO: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
+const VISIBLE_CONSENT: &str = ":visible-preview-v1";
 const FOLDER11_INDEX_SIZE: u64 = 1_308_613;
 const FOLDER11_INDEX_BLOB: &str = "aa142bd0b55060bef31cb3f984bcabc59011f0d6";
 
@@ -43,9 +46,10 @@ const FOLDER11_INDEX_BLOB: &str = "aa142bd0b55060bef31cb3f984bcabc59011f0d6";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersonalAccess {
     pub opted_in: bool,
+    pub automatic_previews: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum Provider {
     Folder11,
     Minecraft11,
@@ -531,6 +535,23 @@ pub(in crate::native_bridge) fn isolated_preview_paths(
     Ok(paths)
 }
 
+type PersonalArtwork = (Vec<u8>, (u32, u32, RgbaImage));
+
+fn check_ico(item: &PersonalItem, ico: &[u8]) -> Result<(u32, u32, RgbaImage), String> {
+    if ico.len() as u64 != item.size || git_blob_sha(ico) != item.git_blob {
+        return Err(
+            "The selected icon doesn't match the pinned Git blob. Nothing was saved.".into(),
+        );
+    }
+    let decoder = IcoDecoder::new(Cursor::new(ico))
+        .map_err(|e| format!("This upstream ICO couldn't be decoded: {e}"))?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return Err("This upstream ICO exceeds the personal-preview image limit.".into());
+    }
+    validate_ico_container(ico)
+}
+
 impl NativeBridge {
     fn check_personal_lab(&self) -> Result<(), String> {
         if !self.personal_community_lab {
@@ -541,9 +562,14 @@ impl NativeBridge {
 
     pub fn personal_community_access(&self, provider: Provider) -> Result<PersonalAccess, String> {
         self.check_personal_lab()?;
+        let consent = self.store().get_meta(provider.consent_key())?;
+        let automatic_previews = consent
+            .as_deref()
+            .and_then(|value| value.strip_suffix(VISIBLE_CONSENT))
+            == Some(provider.revision());
         Ok(PersonalAccess {
-            opted_in: self.store().get_meta(provider.consent_key())?.as_deref()
-                == Some(provider.revision()),
+            opted_in: automatic_previews || consent.as_deref() == Some(provider.revision()),
+            automatic_previews,
         })
     }
 
@@ -552,16 +578,29 @@ impl NativeBridge {
         provider: Provider,
         enabled: bool,
     ) -> Result<PersonalAccess, String> {
+        self.set_personal_community_mode(provider, enabled, false)
+    }
+
+    /// The old revision-only consent remains manual. The automatic mode is a
+    /// separate affirmative choice, persisted atomically with source consent.
+    pub fn set_personal_community_mode(
+        &self,
+        provider: Provider,
+        enabled: bool,
+        automatic_previews: bool,
+    ) -> Result<PersonalAccess, String> {
         let _guard = self.lock()?;
         self.check_personal_lab()?;
-        self.store().set_meta(
-            provider.consent_key(),
-            if enabled { provider.revision() } else { "" },
-        )?;
+        let value = match (enabled, automatic_previews) {
+            (true, true) => format!("{}{}", provider.revision(), VISIBLE_CONSENT),
+            (true, false) => provider.revision().into(),
+            (false, _) => String::new(),
+        };
+        self.store().set_meta(provider.consent_key(), &value)?;
         self.personal_community_access(provider)
     }
 
-    fn require_personal_network(&self, provider: Provider) -> Result<(), String> {
+    fn require_personal_source(&self, provider: Provider) -> Result<PersonalAccess, String> {
         let access = self.personal_community_access(provider)?;
         if !access.opted_in {
             return Err(format!(
@@ -569,11 +608,20 @@ impl NativeBridge {
                 provider.label()
             ));
         }
+        Ok(access)
+    }
+
+    fn require_personal_network(&self, provider: Provider) -> Result<(), String> {
+        self.require_personal_source(provider)?;
+        if self.store().get_library_settings()?.hide_online_collections {
+            return Err(
+                "Online collections are hidden. Available cached icons can still be used.".into(),
+            );
+        }
         Ok(())
     }
 
     pub fn load_personal_catalog(&self, provider: Provider) -> Result<PersonalCatalog, String> {
-        let _guard = self.lock()?;
         self.load_personal_catalog_with(provider, direct_github)
     }
 
@@ -582,17 +630,26 @@ impl NativeBridge {
         provider: Provider,
         fetch: impl Fn(&str, &'static str, u64) -> Result<Vec<u8>, String>,
     ) -> Result<PersonalCatalog, String> {
-        self.require_personal_network(provider)?;
-        // Each explicit browse fetches metadata only; another process can
-        // change consent between requests, so recheck before each.
-        metadata_catalog(provider, |url, host, max| {
+        self.require_personal_source(provider)?;
+        if let Some(catalog) = cache::read_catalog(self.store(), provider) {
+            self.require_personal_source(provider)?;
+            return Ok(catalog);
+        }
+        // Only pinned metadata here. Recheck settings before each request in
+        // case the personal source is revoked by another instance.
+        let catalog = metadata_catalog(provider, |url, host, max| {
             self.require_personal_network(provider)?;
             fetch(url, host, max)
+        })?;
+        self.require_personal_network(provider)?;
+        cache::write_catalog(self.store(), &catalog, || {
+            self.require_personal_network(provider)
         })
+        .ok();
+        Ok(catalog)
     }
 
     pub fn prepare_personal_icon(&self, item: &PersonalItem) -> Result<PersonalPreview, String> {
-        let _guard = self.lock()?;
         self.prepare_personal_icon_with(item, direct_github)
     }
 
@@ -601,24 +658,8 @@ impl NativeBridge {
         item: &PersonalItem,
         fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
     ) -> Result<PersonalPreview, String> {
-        self.require_personal_network(item.provider)?;
-        if !valid_ico_path(&item.path) || item.size > MAX_ICO || !hex40(&item.git_blob) {
-            return Err("This item is not a valid pinned personal icon.".into());
-        }
-        let ico = fetch(&item.provider.raw_url(&item.path)?, RAW, item.size)?;
-        if ico.len() as u64 != item.size || git_blob_sha(&ico) != item.git_blob {
-            return Err(
-                "The selected icon doesn't match the pinned Git blob. Nothing was saved.".into(),
-            );
-        }
-        self.require_personal_network(item.provider)?;
-        let decoder = IcoDecoder::new(Cursor::new(&ico))
-            .map_err(|e| format!("This upstream ICO couldn't be decoded: {e}"))?;
-        let (width, height) = decoder.dimensions();
-        if width == 0 || height == 0 || width > 256 || height > 256 {
-            return Err("This upstream ICO exceeds the personal-preview image limit.".into());
-        }
-        let (variant_count, max_dimension, rgba) = validate_ico_container(&ico)?;
+        let (ico, (variant_count, max_dimension, rgba)) =
+            self.read_personal_artwork(item, false, || true, fetch)?;
         Ok(PersonalPreview {
             item: item.clone(),
             lab_root: self.store().paths.data_root.clone(),
@@ -627,6 +668,80 @@ impl NativeBridge {
             variant_count,
             max_dimension,
         })
+    }
+
+    /// Only thumbnail rendering: does not stage Apply, select or save a
+    /// library icon. The caller supplies a permit tied to an intersecting tile.
+    pub fn personal_thumbnail(
+        &self,
+        item: &PersonalItem,
+        visible: impl Fn() -> bool,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
+        self.personal_thumbnail_with(item, visible, direct_github)
+    }
+
+    fn personal_thumbnail_with(
+        &self,
+        item: &PersonalItem,
+        visible: impl Fn() -> bool,
+        fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
+    ) -> Result<RgbaImage, ThumbnailFailure> {
+        let mut transport_failed = false;
+        self.read_personal_artwork(item, true, visible, |url, host, max| {
+            fetch(url, host, max).inspect_err(|_| transport_failed = true)
+        })
+        .map(|(_, (_, _, image))| tile_thumbnail(image))
+        .map_err(|_| {
+            if transport_failed {
+                ThumbnailFailure::Transport
+            } else {
+                ThumbnailFailure::Unavailable
+            }
+        })
+    }
+
+    fn read_personal_artwork(
+        &self,
+        item: &PersonalItem,
+        automatic: bool,
+        visible: impl Fn() -> bool,
+        fetch: impl FnOnce(&str, &'static str, u64) -> Result<Vec<u8>, String>,
+    ) -> Result<PersonalArtwork, String> {
+        // Serialize at most matching cache stripes and never hold the app's
+        // write lock while waiting on HTTP, so navigation and revoke stay live.
+        static STRIPES: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+        let slot = cache::slot(item)?;
+        let _cache_guard = STRIPES[slot % STRIPES.len()]
+            .lock()
+            .map_err(|_| "The personal preview cache is unavailable.")?;
+        let permission = || {
+            if !visible() {
+                return Err("This tile is no longer visible.".into());
+            }
+            let access = self.require_personal_source(item.provider)?;
+            Ok::<_, String>(access)
+        };
+        permission()?;
+        if let Some(ico) = cache::read_icon(self.store(), item) {
+            let decoded = check_ico(item, &ico)?;
+            permission()?;
+            return Ok((ico, decoded));
+        }
+        let network_allowed = || {
+            if automatic && !permission()?.automatic_previews {
+                return Err("Enable automatic previews for this personal source first.".into());
+            }
+            self.require_personal_network(item.provider)?;
+            permission()?;
+            Ok::<_, String>(())
+        };
+        network_allowed()?;
+        let ico = fetch(&item.provider.raw_url(&item.path)?, RAW, item.size)?;
+        let decoded = check_ico(item, &ico)?;
+        network_allowed()?;
+        cache::write_icon(self.store(), item, &ico, &network_allowed).ok();
+        network_allowed()?;
+        Ok((ico, decoded))
     }
 
     /// Apply exactly one already-verified, user-selected preview. No download
@@ -828,6 +943,133 @@ mod tests {
                 {"path":"ico/preview.png","type":"blob","mode":"100644","size":45,"sha":"4444444444444444444444444444444444444444"}
             ]
         })).unwrap()
+    }
+
+    #[test]
+    fn pinned_catalog_preloads_no_artwork_and_reopens_without_network() {
+        let (_dir, bridge) = fixture();
+        let provider = Provider::Minecraft11;
+        unlock(&bridge, provider);
+        let ico = normal_ico(19);
+        let metadata = make_tree(provider, "ico/Cached-A.ico", &ico);
+        let catalog = bridge
+            .load_personal_catalog_with(provider, |url, host, limit| {
+                assert_eq!(url, provider.tree_url());
+                assert_eq!(host, API);
+                assert_eq!(limit, MAX_METADATA);
+                Ok(metadata.clone())
+            })
+            .unwrap();
+        assert_eq!(catalog.items.len(), 1);
+        assert!(
+            !bridge
+                .personal_community_access(provider)
+                .unwrap()
+                .automatic_previews
+        );
+        let mut reopened = NativeBridge::open_with_paths(bridge.store().paths.clone()).unwrap();
+        reopened.personal_community_lab = true;
+        let cached = reopened
+            .load_personal_catalog_with(provider, |_, _, _| panic!("read local cache first"))
+            .unwrap();
+        assert_eq!(cached.items[0].id(), catalog.items[0].id());
+        assert!(cache::read_icon(reopened.store(), &cached.items[0]).is_none());
+        reopened
+            .set_personal_community_enabled(provider, false)
+            .unwrap();
+        assert!(
+            reopened
+                .load_personal_catalog_with(provider, |_, _, _| panic!("revoked source"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn personal_auto_previews_require_new_consent_visibility_and_exact_bytes() {
+        let (_dir, bridge) = fixture();
+        let provider = Provider::Folder11;
+        let ico = normal_ico(118);
+        let item = PersonalItem {
+            provider,
+            path: "ico/Fixture.ico".into(),
+            name: "Fixture".into(),
+            author: "Fixture artist".into(),
+            category: "Test".into(),
+            tags: vec![],
+            size: ico.len() as u64,
+            git_blob: git_blob_sha(&ico),
+        };
+        unlock(&bridge, provider);
+        assert_eq!(
+            bridge.personal_thumbnail_with(&item, || true, |_, _, _| panic!("old consent")),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        bridge
+            .set_personal_community_mode(provider, true, true)
+            .unwrap();
+        assert_eq!(
+            bridge.personal_thumbnail_with(&item, || false, |_, _, _| panic!("off screen")),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        let visible = Cell::new(true);
+        assert_eq!(
+            bridge.personal_thumbnail_with(
+                &item,
+                || visible.get(),
+                |_, _, _| {
+                    visible.set(false);
+                    Ok(ico.clone())
+                }
+            ),
+            Err(ThumbnailFailure::Unavailable)
+        );
+        assert!(cache::read_icon(bridge.store(), &item).is_none());
+        let result = bridge
+            .personal_thumbnail_with(
+                &item,
+                || true,
+                |url, host, max| {
+                    assert_eq!(url, provider.raw_url(item.id()).unwrap());
+                    assert_eq!(host, RAW);
+                    assert_eq!(max, item.size);
+                    Ok(ico.clone())
+                },
+            )
+            .unwrap();
+        assert_eq!(*result.get_pixel(0, 0), Rgba([118, 9, 17, 128]));
+        assert!(result.width() <= 144);
+        assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
+        bridge
+            .set_personal_community_mode(provider, true, false)
+            .unwrap();
+        assert!(
+            bridge
+                .personal_thumbnail_with(&item, || true, |_, _, _| panic!("cache only"))
+                .is_ok()
+        );
+        let preview = bridge
+            .prepare_personal_icon_with(&item, |_, _, _| panic!("offline selection"))
+            .unwrap();
+        assert_eq!(preview.ico, ico);
+        let alias = bridge
+            .store()
+            .save_icon_to_library(SaveIconInput {
+                display_name: "Imported cached bytes".into(),
+                ico_bytes: ico,
+                source_type: "imported_ico".into(),
+                provider_id: "local-library".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .icon;
+        assert!(inspect_export_with_store(bridge.store(), None, &[alias.id], false).is_err());
+        bridge
+            .set_personal_community_mode(provider, false, false)
+            .unwrap();
+        assert_eq!(
+            bridge.personal_thumbnail_with(&item, || true, |_, _, _| panic!("revoked source")),
+            Err(ThumbnailFailure::Unavailable)
+        );
     }
 
     #[test]

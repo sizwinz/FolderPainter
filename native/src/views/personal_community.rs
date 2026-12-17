@@ -1,8 +1,17 @@
 use super::*;
-use folderpainter_lib::native_bridge::community_gallery::personal::{
-    PersonalAccess, PersonalCatalog, PersonalPreview, Provider,
+use crate::community_gallery::{thumb_queue::ThumbQueue, visible_ids};
+use folderpainter_lib::native_bridge::community_gallery::{
+    ThumbnailFailure,
+    personal::{PersonalAccess, PersonalCatalog, PersonalPreview, Provider},
 };
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
@@ -10,34 +19,287 @@ pub(crate) enum Action {
     Sameera,
     Notice,
     Original(usize),
-    OptIn(bool),
-    Load,
+    OptIn(bool, bool),
+    Retry,
     Page(usize),
     Preview(usize),
     Keep,
 }
 
 #[derive(Default)]
+struct SourceState {
+    access: Option<PersonalAccess>,
+    catalog: Option<Arc<PersonalCatalog>>,
+    loading: bool,
+    revision: u64,
+    error: Option<String>,
+}
+
+type TileId = (Provider, usize);
+
+#[derive(Default)]
 pub(crate) struct State {
     pub(super) provider: Option<Provider>,
     pub(super) query: Option<Entity<TextInput>>,
     notice: bool,
-    access: Option<PersonalAccess>,
-    catalog: Option<PersonalCatalog>,
+    sources: HashMap<Provider, SourceState>,
     offset: usize,
     preview: Option<(Arc<PersonalPreview>, Picture)>,
+    revision: u64,
+    thumbs: ThumbQueue<TileId>,
+    permits: HashMap<TileId, Arc<AtomicBool>>,
+    images: HashMap<TileId, Picture>,
+    timer: Option<Task<()>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.update_visibility(vec![]);
+    }
+}
+
+impl State {
+    fn source(&self) -> Option<&SourceState> {
+        self.sources.get(&self.provider?)
+    }
+
+    fn permitted(&self) -> bool {
+        self.source()
+            .and_then(|s| s.access)
+            .is_some_and(|a| a.opted_in)
+    }
+
+    pub(crate) fn view_empty(&self) -> bool {
+        self.thumbs.visible.is_empty() && self.timer.is_none()
+    }
+
+    fn update_visibility(&mut self, visible: Vec<TileId>) {
+        for (key, permit) in &self.permits {
+            if !visible.contains(key) {
+                permit.store(false, Ordering::Release);
+            }
+        }
+        self.images.retain(|key, _| visible.contains(key));
+        self.thumbs.visible = visible;
+    }
 }
 
 impl Studio {
     pub(crate) fn current_personal_selection(&self, selected: &Arc<PersonalPreview>) -> bool {
         self.page == Page::Community
             && self.personal_community.provider == Some(selected.item().provider())
-            && self.personal_community.access.is_some_and(|a| a.opted_in)
+            && self.personal_community.permitted()
             && self
                 .personal_community
                 .preview
                 .as_ref()
                 .is_some_and(|(p, _)| Arc::ptr_eq(selected, p))
+    }
+
+    pub(crate) fn close_personal_thumbnails(&mut self) {
+        let state = &mut self.personal_community;
+        state.revision = state.revision.wrapping_add(1);
+        state.update_visibility(vec![]);
+        state.timer = None;
+    }
+
+    pub(crate) fn reset_personal_source(&mut self) {
+        self.close_personal_thumbnails();
+        let state = &mut self.personal_community;
+        state.provider = None;
+        state.query = None;
+        state.notice = false;
+        state.offset = 0;
+        state.preview = None;
+        state.thumbs.reset_failures();
+    }
+
+    pub(crate) fn preload_personal_catalogs(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Community {
+            for provider in Provider::ALL {
+                self.load_personal_source(provider, cx);
+            }
+        }
+    }
+
+    fn load_personal_source(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let source = self.personal_community.sources.entry(provider).or_default();
+        if source.loading {
+            return;
+        }
+        source.loading = true;
+        source.error = None;
+        source.revision = source.revision.wrapping_add(1);
+        let revision = source.revision;
+        cx.spawn(async move |this, cx| {
+            let read_access = bridge.clone();
+            let access = cx
+                .background_spawn(async move { read_access.personal_community_access(provider) })
+                .await;
+            let load_index = this
+                .update(cx, |this, cx| {
+                    let source = this.personal_community.sources.entry(provider).or_default();
+                    if source.revision != revision {
+                        return false;
+                    }
+                    match access {
+                        Ok(access) => source.access = Some(access),
+                        Err(error) => {
+                            source.access = None;
+                            source.error = Some(error);
+                        }
+                    }
+                    if !source.access.is_some_and(|access| access.opted_in) {
+                        source.catalog = None;
+                    }
+                    let load_index =
+                        source.access.is_some_and(|a| a.opted_in) && source.catalog.is_none();
+                    source.loading = load_index;
+                    cx.notify();
+                    load_index
+                })
+                .unwrap_or(false);
+            if !load_index {
+                return;
+            }
+            let catalog = cx
+                .background_spawn(async move { bridge.load_personal_catalog(provider) })
+                .await;
+            this.update(cx, |this, cx| {
+                let source = this.personal_community.sources.entry(provider).or_default();
+                if source.revision != revision {
+                    return;
+                }
+                source.loading = false;
+                match catalog {
+                    Ok(catalog) => source.catalog = Some(Arc::new(catalog)),
+                    Err(error) => source.error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn observe_personal_tiles(&self, grid: Div, ids: Vec<TileId>, cx: &Context<Self>) -> Div {
+        let revision = self.personal_community.revision;
+        let active = self.personal_community.provider;
+        let view = cx.weak_entity();
+        grid.on_children_prepainted(move |bounds, window, cx| {
+            let visible = visible_ids(&ids, &bounds, &window.content_mask().bounds);
+            if !view
+                .read_with(cx, |this, _| {
+                    let state = &this.personal_community;
+                    this.page == Page::Community
+                        && state.provider == active
+                        && state.revision == revision
+                        && state.thumbs.visible != visible
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let view = view.clone();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| {
+                    let state = &mut this.personal_community;
+                    if this.page != Page::Community
+                        || state.provider != active
+                        || state.revision != revision
+                    {
+                        return;
+                    }
+                    state.update_visibility(visible);
+                    this.pump_personal_thumbnails(cx);
+                })
+                .ok();
+            });
+        })
+    }
+
+    fn pump_personal_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.personal_community;
+        if self.page != Page::Community || !state.permitted() || state.thumbs.visible.is_empty() {
+            return;
+        }
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let (ids, delay) = state
+            .thumbs
+            .take(Instant::now(), |id| state.images.contains_key(&id));
+        if let Some(delay) = delay {
+            if state.timer.is_none() {
+                state.timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    this.update(cx, |this, cx| {
+                        this.personal_community.timer = None;
+                        this.pump_personal_thumbnails(cx);
+                    })
+                    .ok();
+                }));
+            }
+        } else {
+            state.timer = None;
+        }
+        for id @ (provider, index) in ids {
+            let Some(item) = state
+                .sources
+                .get(&provider)
+                .and_then(|src| src.catalog.as_ref())
+                .and_then(|catalog| catalog.items.get(index))
+                .cloned()
+            else {
+                state.thumbs.running.remove(&id);
+                continue;
+            };
+            let permit = Arc::new(AtomicBool::new(true));
+            state.permits.insert(id, Arc::clone(&permit));
+            let revision = state.revision;
+            let bridge = bridge.clone();
+            let worker_permit = Arc::clone(&permit);
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        bridge
+                            .personal_thumbnail(&item, || worker_permit.load(Ordering::Acquire))
+                            .map(Picture::rgba)
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let state = &mut this.personal_community;
+                    state.permits.remove(&id);
+                    state.thumbs.running.remove(&id);
+                    if this.page == Page::Community
+                        && state.revision == revision
+                        && state.provider == Some(provider)
+                        && state.thumbs.visible.contains(&id)
+                        && permit.load(Ordering::Acquire)
+                    {
+                        match result {
+                            Ok(image) => {
+                                state.thumbs.success(id);
+                                state.images.insert(id, image);
+                            }
+                            Err(reason) => state.thumbs.fail(
+                                id,
+                                Instant::now(),
+                                reason == ThumbnailFailure::Transport,
+                            ),
+                        }
+                        cx.notify();
+                    }
+                    this.pump_personal_thumbnails(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn command_personal_community(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -48,7 +310,7 @@ impl Studio {
             if self.viewing_sameera() {
                 return;
             }
-            self.personal_community = State::default();
+            self.reset_personal_source();
             self.open_community(cx);
             return;
         }
@@ -58,6 +320,7 @@ impl Studio {
             }
             self.close_community_thumbnails();
             self.community.selected = None;
+            self.reset_personal_source();
             let query = cx.new(|cx| TextInput::new("Search this source", "", cx));
             query.update(cx, |field, cx| {
                 field.set_label(format!("Search {}", provider.label()), cx);
@@ -65,31 +328,23 @@ impl Studio {
             });
             cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
+                    this.close_personal_thumbnails();
                     this.personal_community.offset = 0;
                     this.personal_community.preview = None;
                     cx.notify();
                 }
             })
             .detach();
-            self.personal_community = State {
-                provider: Some(provider),
-                query: Some(query),
-                ..State::default()
-            };
-            self.run(
-                "Checking source settings…",
-                false,
-                cx,
-                move |bridge| bridge.personal_community_access(provider),
-                |this, access, _| this.personal_community.access = Some(access),
-            );
+            self.personal_community.provider = Some(provider);
+            self.personal_community.query = Some(query);
+            self.load_personal_source(provider, cx);
             return;
         }
         let state = &mut self.personal_community;
         let Some(provider) = state.provider else {
             return;
         };
-        let permitted = state.access.as_ref().is_some_and(|access| access.opted_in);
+        let permitted = state.permitted();
         match action {
             Action::Open(_) | Action::Sameera => {}
             Action::Notice => {
@@ -98,64 +353,82 @@ impl Studio {
             }
             Action::Original(index) if permitted => {
                 if let Some(item) = state
-                    .catalog
-                    .as_ref()
+                    .source()
+                    .and_then(|src| src.catalog.as_ref())
                     .and_then(|catalog| catalog.items.get(index))
                 {
                     cx.open_url(&item.exact_source_url());
                 }
             }
-            Action::OptIn(enabled) => {
+            Action::OptIn(enabled, automatic) => {
                 state.preview = None;
+                state.thumbs.reset_failures();
+                let source = state.sources.entry(provider).or_default();
+                source.revision = source.revision.wrapping_add(1);
+                source.loading = false;
+                let previous_access = source.access.take();
+                self.close_personal_thumbnails();
                 self.run(
                     "Updating this source…",
                     false,
                     cx,
-                    move |bridge| bridge.set_personal_community_enabled(provider, enabled),
-                    move |this, access, _| {
-                        this.personal_community.access = Some(access);
-                        if !enabled {
-                            this.personal_community.catalog = None;
+                    move |bridge| {
+                        Ok(bridge.set_personal_community_mode(provider, enabled, automatic))
+                    },
+                    move |this, result, cx| {
+                        let source = this.personal_community.sources.entry(provider).or_default();
+                        match result {
+                            Ok(access) => {
+                                source.access = Some(access);
+                                source.error = None;
+                                if !access.opted_in {
+                                    source.catalog = None;
+                                } else if source.catalog.is_none() {
+                                    this.load_personal_source(provider, cx);
+                                }
+                            }
+                            Err(error) => {
+                                source.access = previous_access;
+                                this.notice = Notice::Warn(error);
+                            }
                         }
                     },
                 );
             }
-            Action::Load if permitted => {
-                state.preview = None;
-                self.run(
-                    "Loading source index…",
-                    false,
-                    cx,
-                    move |bridge| bridge.load_personal_catalog(provider),
-                    |this, catalog, _| {
-                        this.personal_community.catalog = Some(catalog);
-                        this.personal_community.offset = 0;
-                    },
-                );
+            Action::Retry => {
+                state.thumbs.reset_failures();
+                if state.source().is_some_and(|src| src.catalog.is_some()) {
+                    self.pump_personal_thumbnails(cx);
+                    cx.notify();
+                } else {
+                    self.load_personal_source(provider, cx);
+                }
             }
             Action::Page(offset) => {
                 if state
-                    .catalog
-                    .as_ref()
+                    .source()
+                    .and_then(|src| src.catalog.as_ref())
                     .is_some_and(|catalog| offset < catalog.items.len())
                 {
                     state.offset = offset;
                     state.preview = None;
+                    self.close_personal_thumbnails();
                     cx.notify();
                 }
             }
             Action::Preview(index) if permitted => {
                 let Some(item) = state
-                    .catalog
-                    .as_ref()
+                    .source()
+                    .and_then(|src| src.catalog.as_ref())
                     .and_then(|catalog| catalog.items.get(index))
                     .cloned()
                 else {
                     return;
                 };
                 state.preview = None;
+                let revision = state.revision;
                 self.run(
-                    "Downloading one icon…",
+                    "Preparing selected icon…",
                     false,
                     cx,
                     move |bridge| {
@@ -163,9 +436,11 @@ impl Studio {
                         let picture = Picture::rgba(preview.pixels().clone());
                         Ok((Arc::new(preview), picture))
                     },
-                    |this, (preview, tile), cx| {
+                    move |this, (preview, tile), cx| {
                         if this.page != Page::Community
+                            || this.personal_community.revision != revision
                             || this.personal_community.provider != Some(preview.item().provider())
+                            || !this.personal_community.permitted()
                         {
                             return;
                         }
@@ -194,9 +469,8 @@ impl Studio {
         }
     }
 
-    /// All three sources share one Community workspace. Switching source only
-    /// checks its local preference; the user requests that source's pinned
-    /// index and individual artwork separately.
+    /// All three sources share one Community workspace. Only previously
+    /// enabled catalogs preload; only visible thumbnails may request artwork.
     pub(super) fn community_sources(&self, cx: &Context<Self>) -> Div {
         let active = self.personal_community.provider;
         let mut tabs = self
@@ -282,7 +556,18 @@ impl Studio {
             return column();
         };
         let mut panel = column().flex_none().gap(px(10.));
-        let Some(access) = &state.access else {
+        let source = state.source();
+        let Some(access) = source.and_then(|s| s.access) else {
+            if let Some(error) = source.and_then(|s| s.error.as_deref()) {
+                return panel.child(self.hint(error)).child(self.personal_control(
+                    cx,
+                    "source-retry-preferences",
+                    "Try again",
+                    Action::Retry,
+                    Style::Normal,
+                    true,
+                ));
+            }
             return panel.child(self.hint("Reading source preferences…"));
         };
         let permitted = access.opted_in;
@@ -302,27 +587,61 @@ impl Studio {
         }
         panel = panel.child(bar);
         if !permitted || state.notice {
-            panel = panel.child(self.hint(provider.notice())).child(row().child(
-                self.personal_control(
-                    cx,
-                    "source-consent",
-                    if permitted {
-                        "Disable this source"
-                    } else {
-                        "I understand · enable source"
-                    },
-                    Action::OptIn(!permitted),
-                    Style::Normal,
-                    true,
-                ),
-            ));
+            panel = panel.child(self.hint(provider.notice()));
         }
         if !permitted {
-            return panel;
+            return panel
+                .child(self.hint("The pinned catalog loads from GitHub. Auto-previews download only icons visible on screen and keep a small private cache for offline use."))
+                .child(row().flex_wrap()
+                    .child(self.personal_control(cx, "source-enable-auto", "Enable source & previews",
+                        Action::OptIn(true, true), Style::Normal, true))
+                    .child(self.personal_control(cx, "source-enable-manual", "Enable source only",
+                        Action::OptIn(true, false), Style::Ghost, true)));
         }
-        let Some(catalog) = &state.catalog else {
-            return panel.child(self.hint("Load the source index to browse names. Artwork is requested only when you select an icon."))
-                .child(row().child(self.personal_control(cx,"source-load","Load catalog",Action::Load,Style::Normal,true)));
+        if !access.automatic_previews {
+            panel = panel.child(row().flex_wrap()
+                .child(self.hint("Show visible previews automatically from GitHub and cache them on this device for personal use."))
+                .child(self.personal_control(cx, "source-preview-consent", "Enable auto-previews",
+                    Action::OptIn(true, true), Style::Ghost, true)));
+        }
+        if state.notice {
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .when(access.automatic_previews, |el| {
+                        el.child(self.personal_control(
+                            cx,
+                            "source-disable-previews",
+                            "Turn off auto-previews",
+                            Action::OptIn(true, false),
+                            Style::Ghost,
+                            true,
+                        ))
+                    })
+                    .child(self.personal_control(
+                        cx,
+                        "source-disable",
+                        "Disable this source",
+                        Action::OptIn(false, false),
+                        Style::Ghost,
+                        true,
+                    )),
+            );
+        }
+        let Some(catalog) = source.and_then(|src| src.catalog.as_ref()) else {
+            if let Some(error) = source.and_then(|s| s.error.as_deref()) {
+                return panel
+                    .child(self.hint(format!("Couldn’t open the catalog. {error}")))
+                    .child(self.personal_control(
+                        cx,
+                        "source-retry-catalog",
+                        "Try again",
+                        Action::Retry,
+                        Style::Ghost,
+                        true,
+                    ));
+            }
+            return panel.child(self.hint("Opening the catalog…"));
         };
         if let Some(field) = &state.query {
             panel = panel.child(field.clone());
@@ -382,125 +701,171 @@ impl Studio {
                 }),
         );
         let t = self.theme;
-        panel.child(
-            div()
-                .grid()
-                .grid_cols(grid.columns)
-                .gap(px(layout::COMMUNITY_GAP))
-                .w_full()
-                .children(items[offset..end].iter().map(|&(index, item)| {
-                    let image = state
-                        .preview
-                        .as_ref()
-                        .filter(|(p, _)| p.item().id() == item.id())
-                        .map(|(_, image)| image);
-                    let selected = image.is_some();
-                    let caption =
-                        format!("{} · {} · {}", item.name(), item.category(), item.author());
-                    let mut tile = column()
-                        .min_w_0()
-                        .w_full()
-                        .h(px(layout::COMMUNITY_TILE_HEIGHT))
-                        .items_center()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(if selected {
-                            gpui::Hsla::from(rgb(t.accent))
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .bg(rgb(if selected { t.tint } else { t.surface }))
-                        .gap(px(0.))
-                        .pb(px(4.))
-                        .child(
-                            self.action(
-                                cx,
-                                ("personal-preview", index),
-                                format!("Preview {caption}"),
-                                Cmd::PersonalCommunity(Action::Preview(index)),
-                                true,
-                            )
-                            .when(self.busy.is_none(), |el| {
-                                el.on_key_down(cx.listener(
-                                    move |this, event: &KeyDownEvent, _, cx| {
-                                        if !event.is_held
-                                            && !event.keystroke.modifiers.modified()
-                                            && matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            )
-                                        {
-                                            this.command_personal_community(
-                                                Action::Preview(index),
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                        }
-                                    },
-                                ))
-                            })
-                            .tooltip(super::symbols_grid::caption(caption, t))
-                            .aria_selected(selected)
-                            .w_full()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(3.))
-                            .px(px(4.))
-                            .child(
-                                div()
-                                    .size(px(57.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when_some(image, |e, i| e.child(img(i.clone()).size_full()))
-                                    .when(!selected, |e| e.child(glyph(Glyph::Folder, t.dim, 29.))),
-                            )
-                            .child(
-                                label(item.name())
-                                    .text_size(px(13.))
-                                    .line_height(px(15.))
-                                    .text_center()
-                                    .line_clamp(2),
-                            ),
-                        );
-                    if selected {
-                        tile = tile.child(
-                            row()
-                                .gap(px(2.))
-                                .child(
-                                    self.personal_control(
-                                        cx,
-                                        ("personal-keep", index),
-                                        "Save",
-                                        Action::Keep,
-                                        Style::Ghost,
-                                        true,
-                                    )
-                                    .h(px(28.))
-                                    .aria_label(format!("Save {} to My Icons", item.name())),
-                                )
-                                .child(
-                                    self.personal_control(
-                                        cx,
-                                        ("personal-original", index),
-                                        "Original",
-                                        Action::Original(index),
-                                        Style::Ghost,
-                                        true,
-                                    )
-                                    .h(px(28.))
-                                    .aria_label(format!("View original {}", item.name())),
-                                ),
-                        );
+        let ids = items[offset..end]
+            .iter()
+            .map(|&(index, _)| (provider, index))
+            .collect();
+        let tiles = div()
+            .grid()
+            .grid_cols(grid.columns)
+            .gap(px(layout::COMMUNITY_GAP))
+            .w_full()
+            .children(items[offset..end].iter().map(|&(index, item)| {
+                let key = (provider, index);
+                let selection = state
+                    .preview
+                    .as_ref()
+                    .filter(|(p, _)| p.item().id() == item.id())
+                    .map(|(_, image)| image);
+                let selected = selection.is_some();
+                let image = selection.or_else(|| state.images.get(&key));
+                let caption = format!("{} · {} · {}", item.name(), item.category(), item.author());
+                let mut tile = column()
+                    .min_w_0()
+                    .w_full()
+                    .h(px(layout::COMMUNITY_TILE_HEIGHT))
+                    .items_center()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if selected {
+                        gpui::Hsla::from(rgb(t.accent))
                     } else {
-                        tile = tile.child(self.hint("Select to load").text_size(px(10.)));
-                    }
-                    tile
-                })),
-        )
+                        gpui::transparent_black()
+                    })
+                    .bg(rgb(if selected { t.tint } else { t.surface }))
+                    .gap(px(0.))
+                    .pb(px(4.))
+                    .child(
+                        self.action(
+                            cx,
+                            ("personal-preview", index),
+                            format!("Preview {caption}"),
+                            Cmd::PersonalCommunity(Action::Preview(index)),
+                            true,
+                        )
+                        .when(self.busy.is_none(), |el| {
+                            el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if !event.is_held
+                                    && !event.keystroke.modifiers.modified()
+                                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                {
+                                    this.command_personal_community(Action::Preview(index), cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                        })
+                        .tooltip(super::symbols_grid::caption(caption, t))
+                        .aria_selected(selected)
+                        .w_full()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.))
+                        .px(px(4.))
+                        .child(
+                            div()
+                                .size(px(57.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when_some(image, |e, i| e.child(img(i.clone()).size_full()))
+                                .when(image.is_none(), |e| {
+                                    e.child(glyph(Glyph::Folder, t.dim, 29.))
+                                }),
+                        )
+                        .child(
+                            label(item.name())
+                                .text_size(px(13.))
+                                .line_height(px(15.))
+                                .text_center()
+                                .line_clamp(2),
+                        ),
+                    );
+                if selected {
+                    tile = tile.child(
+                        row()
+                            .gap(px(2.))
+                            .child(
+                                self.personal_control(
+                                    cx,
+                                    ("personal-keep", index),
+                                    "Save",
+                                    Action::Keep,
+                                    Style::Ghost,
+                                    true,
+                                )
+                                .h(px(28.))
+                                .aria_label(format!("Save {} to My Icons", item.name())),
+                            )
+                            .child(
+                                self.personal_control(
+                                    cx,
+                                    ("personal-original", index),
+                                    "Original",
+                                    Action::Original(index),
+                                    Style::Ghost,
+                                    true,
+                                )
+                                .h(px(28.))
+                                .aria_label(format!("View original {}", item.name())),
+                            ),
+                    );
+                } else if image.is_none() {
+                    tile = tile.child(
+                        self.hint(if state.thumbs.failed.contains_key(&key) {
+                            "Select to retry"
+                        } else if access.automatic_previews {
+                            "Loading preview…"
+                        } else {
+                            "Select to preview"
+                        })
+                        .text_size(px(10.)),
+                    );
+                }
+                tile
+            }));
+        panel.child(self.observe_personal_tiles(tiles, ids, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_tiles_only_and_switch_revokes_previous_permits() {
+        let ids = [
+            (Provider::Folder11, 17),
+            (Provider::Folder11, 18),
+            (Provider::Folder11, 19),
+            (Provider::Folder11, 20),
+        ];
+        let rect = |y| Bounds::new(gpui::point(px(0.), px(y)), size(px(40.), px(40.)));
+        let mut state = State::default();
+        state.update_visibility(visible_ids(
+            &ids,
+            &[rect(-30.), rect(20.), rect(55.), rect(120.)],
+            &rect(50.),
+        ));
+        let (running, _) = state.thumbs.take(Instant::now(), |_| false);
+        assert_eq!(running, [ids[1], ids[2]]);
+        let first = Arc::new(AtomicBool::new(true));
+        let second = Arc::new(AtomicBool::new(true));
+        state.permits.insert(ids[1], Arc::clone(&first));
+        state.permits.insert(ids[2], Arc::clone(&second));
+        state.update_visibility(vec![ids[2]]);
+        assert!(!first.load(Ordering::Acquire));
+        assert!(second.load(Ordering::Acquire));
+        state.update_visibility(vec![(Provider::Minecraft11, 0)]);
+        assert!(!second.load(Ordering::Acquire));
+        assert!(state.thumbs.take(Instant::now(), |_| false).0.is_empty());
+        state.thumbs.running.remove(&ids[1]);
+        assert_eq!(
+            state.thumbs.take(Instant::now(), |_| false).0,
+            [(Provider::Minecraft11, 0)]
+        );
     }
 }

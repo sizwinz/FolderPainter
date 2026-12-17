@@ -403,6 +403,10 @@ impl Studio {
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "personal-community-testing")]
+        if self.page != Page::Community && !self.personal_community.view_empty() {
+            self.close_personal_thumbnails();
+        }
         let dark = preferences::dark_mode(
             &self.settings.theme,
             matches!(

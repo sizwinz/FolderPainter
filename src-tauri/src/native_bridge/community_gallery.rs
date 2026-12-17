@@ -2,7 +2,7 @@
 //! Remote bytes can only come from this pinned, compiled manifest. No data,
 //! profile setting or legacy manifest can introduce a host, provider or asset
 //! path. Index queries stay local; the UI may prefetch verified artwork for
-//! visible, approved-source tiles. Personal-test sources are never eligible.
+//! visible, approved-source tiles. Personal testing has separate admission.
 
 #[cfg(feature = "personal-community-testing")]
 pub mod personal;

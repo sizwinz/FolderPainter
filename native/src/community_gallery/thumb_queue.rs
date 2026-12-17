@@ -2,14 +2,13 @@
 //! offscreen IDs and changing pages never grants extra in-flight slots.
 use std::{
     collections::{HashMap, HashSet},
+    hash::Hash,
     time::{Duration, Instant},
 };
 
-pub(super) type Id = &'static str;
 const PARALLEL: usize = 2;
 const MAX_ATTEMPTS: u8 = 2;
-#[derive(Default)]
-pub(super) struct ThumbQueue {
+pub(crate) struct ThumbQueue<Id = &'static str> {
     pub visible: Vec<Id>,
     pub running: HashSet<Id>,
     pub failed: HashMap<Id, u8>,
@@ -17,7 +16,19 @@ pub(super) struct ThumbQueue {
     resume: Option<Instant>,
 }
 
-impl ThumbQueue {
+impl<Id> Default for ThumbQueue<Id> {
+    fn default() -> Self {
+        Self {
+            visible: Vec::new(),
+            running: HashSet::new(),
+            failed: HashMap::new(),
+            transport_streak: 0,
+            resume: None,
+        }
+    }
+}
+
+impl<Id: Copy + Eq + Hash> ThumbQueue<Id> {
     pub fn reset_failures(&mut self) {
         self.failed.clear();
         self.transport_streak = 0;
@@ -42,7 +53,7 @@ impl ThumbQueue {
             .iter()
             .copied()
             .filter(|id| {
-                !ready(id)
+                !ready(*id)
                     && !self.running.contains(id)
                     && self.failed.get(id).copied().unwrap_or(0) < MAX_ATTEMPTS
             })
@@ -59,7 +70,7 @@ impl ThumbQueue {
     }
 
     pub fn success(&mut self, id: Id) {
-        self.failed.remove(id);
+        self.failed.remove(&id);
         self.transport_streak = 0;
         self.resume = None;
     }

@@ -127,7 +127,7 @@ impl Studio {
             };
             #[cfg(feature = "personal-community-testing")]
             {
-                self.personal_community = Default::default();
+                self.reset_personal_source();
             }
             self.page = Page::Community;
             self.community.selected = Some(id);

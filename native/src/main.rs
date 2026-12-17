@@ -1607,6 +1607,10 @@ impl Studio {
         );
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        #[cfg(feature = "personal-community-testing")]
+        if p != Page::Community {
+            self.close_personal_thumbnails();
+        }
         self.explorer_status = None;
         self.explorer_review = None;
         if p != Page::History {
