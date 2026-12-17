@@ -37,60 +37,65 @@ impl Studio {
             return review;
         }
         let section = self.symbols.section;
-        let tabs = self.segmented().role(Role::TabList).flex_wrap().children(
-            [
-                (
-                    "Community",
-                    Cmd::Go(Page::Community),
-                    self.page == Page::Community,
-                ),
-                (
-                    "Starter & Pack Artwork",
-                    Cmd::Go(Page::Gallery),
-                    self.page == Page::Gallery,
-                ),
-                (
-                    "Symbols",
-                    Cmd::Section(Section::Symbols),
-                    self.page == Page::Packs && section == Section::Symbols,
-                ),
-                (
-                    "Packs",
-                    Cmd::Section(Section::Packs),
-                    self.page == Page::Packs && section == Section::Packs,
-                ),
-                (
-                    "Credits",
-                    Cmd::Section(Section::Notices),
-                    self.page == Page::Packs && section == Section::Notices,
-                ),
-            ]
-            .map(|(title, cmd, on)| {
-                let keyboard_cmd = cmd.clone();
-                self.button(
-                    cx,
-                    title,
-                    title,
-                    cmd,
-                    if on { Style::Active } else { Style::Ghost },
-                    true,
-                )
-                .role(Role::Tab)
-                .aria_selected(on)
-                .h(px(29.))
-                .on_key_down(cx.listener(
-                    move |this, event: &KeyDownEvent, w, cx| {
-                        if !event.is_held
-                            && !event.keystroke.modifiers.modified()
-                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        {
-                            this.command(keyboard_cmd.clone(), w, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-            }),
-        );
+        let tabs = self
+            .segmented()
+            .id("catalog-sections")
+            .role(Role::TabList)
+            .flex_wrap()
+            .children(
+                [
+                    (
+                        "Community",
+                        Cmd::Go(Page::Community),
+                        self.page == Page::Community,
+                    ),
+                    (
+                        "Starter & Pack Artwork",
+                        Cmd::Go(Page::Gallery),
+                        self.page == Page::Gallery,
+                    ),
+                    (
+                        "Symbols",
+                        Cmd::Section(Section::Symbols),
+                        self.page == Page::Packs && section == Section::Symbols,
+                    ),
+                    (
+                        "Packs",
+                        Cmd::Section(Section::Packs),
+                        self.page == Page::Packs && section == Section::Packs,
+                    ),
+                    (
+                        "Credits",
+                        Cmd::Section(Section::Notices),
+                        self.page == Page::Packs && section == Section::Notices,
+                    ),
+                ]
+                .map(|(title, cmd, on)| {
+                    let keyboard_cmd = cmd.clone();
+                    self.button(
+                        cx,
+                        title,
+                        title,
+                        cmd,
+                        if on { Style::Active } else { Style::Ghost },
+                        true,
+                    )
+                    .role(Role::Tab)
+                    .aria_selected(on)
+                    .h(px(29.))
+                    .on_key_down(cx.listener(
+                        move |this, event: &KeyDownEvent, w, cx| {
+                            if !event.is_held
+                                && !event.keystroke.modifiers.modified()
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                this.command(keyboard_cmd.clone(), w, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                }),
+            );
         let header = row()
             .flex_wrap()
             .gap(px(10.))

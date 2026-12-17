@@ -401,7 +401,7 @@ impl Studio {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if selected {
-                        rgb(t.accent)
+                        gpui::Hsla::from(rgb(t.accent))
                     } else {
                         gpui::transparent_black()
                     })

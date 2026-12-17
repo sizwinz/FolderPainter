@@ -178,7 +178,11 @@ impl Studio {
     /// index and individual artwork separately.
     pub(super) fn community_sources(&self, cx: &Context<Self>) -> Div {
         let active = self.personal_community.provider;
-        let mut tabs = self.segmented().role(Role::TabList).flex_wrap();
+        let mut tabs = self
+            .segmented()
+            .id("community-sources")
+            .role(Role::TabList)
+            .flex_wrap();
         for (id, name, action, selected) in [
             (
                 "community-sameera",
@@ -380,7 +384,7 @@ impl Studio {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(if selected {
-                            rgb(t.accent)
+                            gpui::Hsla::from(rgb(t.accent))
                         } else {
                             gpui::transparent_black()
                         })
