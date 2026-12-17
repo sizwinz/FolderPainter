@@ -84,6 +84,27 @@ struct Catalog {
     by_id: HashMap<String, usize>,
 }
 
+fn feather_derived_slugs(notice: &str) -> Result<HashSet<&str>, String> {
+    const HEADING: &str = "The following Lucide icons are derived from the Feather project:";
+    // lines() handles both LF and CRLF without editing the bundled notice.
+    let names = notice
+        .lines()
+        .skip_while(|line| line.trim() != HEADING)
+        .skip(1)
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| "Missing Lucide/Feather license notice.".to_string())?;
+    let slugs: HashSet<_> = names.split(',').map(str::trim).collect();
+    if slugs.iter().any(|slug| {
+        slug.is_empty()
+            || !slug
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    }) {
+        return Err("Malformed Lucide/Feather icon list.".into());
+    }
+    Ok(slugs)
+}
+
 impl Catalog {
     fn load() -> Result<Self, String> {
         let file: CatalogFile = serde_json::from_str(BUNDLED_JSON)
@@ -98,13 +119,7 @@ impl Catalog {
             return Err("Unsupported built-in icon catalog.".into());
         }
         // Lucide's own notice identifies the Feather-derived MIT exceptions.
-        let feather: HashSet<&str> = LUCIDE_NOTICE
-            .split_once("The following Lucide icons are derived from the Feather project:\n")
-            .and_then(|(_, listed)| listed.lines().find(|line| !line.trim().is_empty()))
-            .ok_or("Missing Lucide/Feather license notice.")?
-            .split(',')
-            .map(str::trim)
-            .collect();
+        let feather = feather_derived_slugs(LUCIDE_NOTICE)?;
         let mut entries = Vec::with_capacity(file.icons.len());
         let mut by_id = HashMap::with_capacity(file.icons.len());
         for Row(id, name, category_index, source_index, mode, shapes) in file.icons {
@@ -525,6 +540,17 @@ mod tests {
     use crate::shell::desktop_ini;
     use crate::storage::paths::AppPaths;
     use std::fs;
+
+    #[test]
+    fn feather_attribution_is_identical_with_windows_and_unix_line_endings() {
+        let crlf = LUCIDE_NOTICE.replace("\n", "\r\n");
+        let lf = feather_derived_slugs(LUCIDE_NOTICE).unwrap();
+        assert_eq!(lf, feather_derived_slugs(&crlf).unwrap());
+        assert!(lf.contains("airplay"));
+        assert!(!lf.contains("blend"));
+        assert!(feather_derived_slugs("ISC License\r\n").is_err());
+        assert!(feather_derived_slugs("The following Lucide icons are derived from the Feather project:\r\n\r\nMIT License").is_err());
+    }
 
     #[test]
     fn catalog_counts_provenance_and_all_svg_shapes_match_shipped_data() {
