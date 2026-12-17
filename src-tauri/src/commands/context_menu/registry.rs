@@ -1,3 +1,4 @@
+#[cfg(any(windows, test))]
 use super::manifest::sanitize_menu_id;
 use super::*;
 #[cfg(windows)]
@@ -121,220 +122,429 @@ pub(super) fn reg_delete_tree_if_present(subkey: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClassicValue {
+    Text(String),
+    Dword(u32),
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClassicEntry {
+    pub(super) key: String,
+    pub(super) name: Option<String>,
+    pub(super) value: ClassicValue,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+pub(super) struct ClassicPlan {
+    pub(super) parent_keys: [String; 2],
+    pub(super) shell_root: String,
+    pub(super) values: Vec<ClassicEntry>,
+}
+
+#[cfg(any(windows, test))]
+impl ClassicPlan {
+    fn text(&mut self, key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+        if value.contains('\0') || value.encode_utf16().count() > 32_767 {
+            return Err("An Explorer registry value is invalid or too long.".into());
+        }
+        self.values.push(ClassicEntry {
+            key: key.to_owned(),
+            name: name.map(str::to_owned),
+            value: ClassicValue::Text(value.to_owned()),
+        });
+        Ok(())
+    }
+
+    fn dword(&mut self, key: &str, name: &str, value: u32) -> Result<(), String> {
+        self.values.push(ClassicEntry {
+            key: key.to_owned(),
+            name: Some(name.to_owned()),
+            value: ClassicValue::Dword(value),
+        });
+        Ok(())
+    }
+
+    pub(super) fn matches(
+        &self,
+        mut read: impl FnMut(&ClassicEntry) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        for entry in &self.values {
+            if !read(entry)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    #[cfg(windows)]
+    fn write(&self) -> Result<(), String> {
+        reg_delete_tree_if_present(&self.shell_root)?;
+        for entry in &self.values {
+            match &entry.value {
+                ClassicValue::Text(text) => reg_set_sz(&entry.key, entry.name.as_deref(), text)?,
+                ClassicValue::Dword(number) => reg_set_dword(
+                    &entry.key,
+                    entry
+                        .name
+                        .as_deref()
+                        .ok_or("Expected an Explorer value name.")?,
+                    *number,
+                )?,
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn readback(&self) -> Result<bool, String> {
+        self.matches(read_expected_value)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn require_id(id: &str) -> Result<(), String> {
+    // Preset slugs, UUIDs and historical lib:<id> selectors are argv tokens.
+    // Keep them as such; never reinterpret a corrupt library ID as flags.
+    if id.is_empty()
+        || id.starts_with('-')
+        || id.len() > 512
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+    {
+        return Err("An Explorer command has an invalid icon identifier.".into());
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn classic_plan(
+    base_classes_key: &str,
+    manifest: &ContextMenuManifest,
+) -> Result<ClassicPlan, String> {
+    if manifest.exe_path.is_empty()
+        || manifest.exe_path.contains('"')
+        || manifest.exe_path.ends_with(['/', '\\'])
+        || manifest.exe_path.chars().any(char::is_control)
+    {
+        return Err("An Explorer command needs an unambiguous executable path.".into());
+    }
+    if manifest.items.len() > 512 {
+        return Err("Too many Explorer menu commands.".into());
+    }
+    let subcommands_rel = if base_classes_key.eq_ignore_ascii_case(CLASSES_BASE) {
+        r"Directory\ContextMenus\FolderPainter".to_string()
+    } else {
+        format!(
+            r"{}\Directory\ContextMenus\FolderPainter",
+            base_classes_key
+                .trim_start_matches(r"Software\Classes\")
+                .trim_start_matches(r"Software\Classes")
+        )
+    };
+
+    let parent_keys = [
+        format!(r"{}\Directory\shell\FolderPainter", base_classes_key),
+        format!(
+            r"{}\Directory\Background\shell\FolderPainter",
+            base_classes_key
+        ),
+    ];
+
+    let mut plan = ClassicPlan {
+        parent_keys,
+        shell_root: format!(
+            r"{}\Directory\ContextMenus\FolderPainter\shell",
+            base_classes_key
+        ),
+        values: Vec::new(),
+    };
+    // Assemble child entries first, so a first-time registration never
+    // exposes an empty menu while generating its commands.
+    let shell_root = plan.shell_root.clone();
+
+    let has_explicit_v2_layout = manifest.version >= 2
+        || manifest.items.iter().any(|i| {
+            matches!(
+                i.action_kind,
+                MenuActionKind::RestoreDefault
+                    | MenuActionKind::OpenApp
+                    | MenuActionKind::ImportIcon
+                    | MenuActionKind::Separator
+            )
+        });
+
+    let mut verb_idx = 0usize;
+    let mut pending_separator = false;
+
+    for item in &manifest.items {
+        match item.action_kind {
+            MenuActionKind::Separator => {
+                if verb_idx > 0 {
+                    pending_separator = true;
+                }
+                continue;
+            }
+            MenuActionKind::ApplyPreset => {
+                let target = item.target_id.as_deref().unwrap_or(&item.id);
+                if item.title.trim().is_empty() || target.trim().is_empty() {
+                    continue;
+                }
+                require_id(target)?;
+                let safe_id = sanitize_menu_id(&item.id);
+                let verb_key = format!(r"{}\{:03}_{}", shell_root, verb_idx, safe_id);
+                let cmd_key = format!(r"{}\command", verb_key);
+                let cmd = format!(
+                    "\"{}\" --context-apply {} \"%V\"",
+                    manifest.exe_path, target
+                );
+                plan.text(&verb_key, Some("MUIVerb"), &item.title)?;
+                plan.text(&verb_key, Some("MultiSelectModel"), "Player")?;
+                if !item.ico_path.is_empty() {
+                    plan.text(&verb_key, Some("Icon"), &item.ico_path)?;
+                }
+                if pending_separator {
+                    plan.dword(&verb_key, "CommandFlags", 0x20)?;
+                    pending_separator = false;
+                }
+                plan.text(&cmd_key, None, &cmd)?;
+                verb_idx += 1;
+            }
+            MenuActionKind::ApplySavedIcon => {
+                let target = item.target_id.as_deref().unwrap_or(&item.id);
+                if item.title.trim().is_empty() || target.trim().is_empty() {
+                    continue;
+                }
+                require_id(target)?;
+                let safe_id = sanitize_menu_id(&item.id);
+                let verb_key = format!(r"{}\{:03}_{}", shell_root, verb_idx, safe_id);
+                let cmd_key = format!(r"{}\command", verb_key);
+                let cmd = format!("\"{}\" --apply-icon {} \"%V\"", manifest.exe_path, target);
+                plan.text(&verb_key, Some("MUIVerb"), &item.title)?;
+                plan.text(&verb_key, Some("MultiSelectModel"), "Player")?;
+                if !item.ico_path.is_empty() {
+                    plan.text(&verb_key, Some("Icon"), &item.ico_path)?;
+                }
+                if pending_separator {
+                    plan.dword(&verb_key, "CommandFlags", 0x20)?;
+                    pending_separator = false;
+                }
+                plan.text(&cmd_key, None, &cmd)?;
+                verb_idx += 1;
+            }
+            MenuActionKind::RestoreDefault => {
+                let verb_key = format!(r"{}\{:03}_restore", shell_root, verb_idx);
+                let cmd_key = format!(r"{}\command", verb_key);
+                let cmd = format!("\"{}\" --context-restore \"%V\"", manifest.exe_path);
+                let label = if item.title.trim().is_empty() {
+                    "Restore Default Icon"
+                } else {
+                    item.title.trim()
+                };
+                plan.text(&verb_key, Some("MUIVerb"), label)?;
+                plan.text(&verb_key, Some("MultiSelectModel"), "Player")?;
+                let ico = if item.ico_path.is_empty() {
+                    &manifest.restore_icon_path
+                } else {
+                    &item.ico_path
+                };
+                plan.text(&verb_key, Some("Icon"), ico)?;
+                if pending_separator {
+                    plan.dword(&verb_key, "CommandFlags", 0x20)?;
+                    pending_separator = false;
+                }
+                plan.text(&cmd_key, None, &cmd)?;
+                verb_idx += 1;
+            }
+            MenuActionKind::ImportIcon => {
+                let verb_key = format!(r"{}\{:03}_import", shell_root, verb_idx);
+                let cmd_key = format!(r"{}\command", verb_key);
+                let cmd = format!("\"{}\" --import-folder \"%V\"", manifest.exe_path);
+                let label = if item.title.trim().is_empty() {
+                    "Import Icon to Library..."
+                } else {
+                    item.title.trim()
+                };
+                plan.text(&verb_key, Some("MUIVerb"), label)?;
+                plan.text(&verb_key, Some("MultiSelectModel"), "Player")?;
+                let ico = if item.ico_path.is_empty() {
+                    &manifest.app_icon_path
+                } else {
+                    &item.ico_path
+                };
+                plan.text(&verb_key, Some("Icon"), ico)?;
+                if pending_separator {
+                    plan.dword(&verb_key, "CommandFlags", 0x20)?;
+                    pending_separator = false;
+                }
+                plan.text(&cmd_key, None, &cmd)?;
+                verb_idx += 1;
+            }
+            MenuActionKind::OpenApp => {
+                let verb_key = format!(r"{}\{:03}_open", shell_root, verb_idx);
+                let cmd_key = format!(r"{}\command", verb_key);
+                let cmd = format!("\"{}\" --folder \"%V\"", manifest.exe_path);
+                let label = if item.title.trim().is_empty() {
+                    "More Icons (Open FolderPainter)..."
+                } else {
+                    item.title.trim()
+                };
+                plan.text(&verb_key, Some("MUIVerb"), label)?;
+                plan.text(&verb_key, Some("MultiSelectModel"), "Player")?;
+                let ico = if item.ico_path.is_empty() {
+                    &manifest.app_icon_path
+                } else {
+                    &item.ico_path
+                };
+                plan.text(&verb_key, Some("Icon"), ico)?;
+                if pending_separator {
+                    plan.dword(&verb_key, "CommandFlags", 0x20)?;
+                    pending_separator = false;
+                }
+                plan.text(&cmd_key, None, &cmd)?;
+                verb_idx += 1;
+            }
+        }
+    }
+
+    if !has_explicit_v2_layout {
+        let restore_key = format!(r"{}\990_restore", shell_root);
+        let restore_cmd_key = format!(r"{}\command", restore_key);
+        let restore_cmd = format!("\"{}\" --context-restore \"%V\"", manifest.exe_path);
+        plan.text(&restore_key, Some("MUIVerb"), "Restore Default Icon")?;
+        plan.text(&restore_key, Some("Icon"), &manifest.restore_icon_path)?;
+        plan.text(&restore_key, Some("MultiSelectModel"), "Player")?;
+        plan.dword(&restore_key, "CommandFlags", 0x20)?;
+        plan.text(&restore_cmd_key, None, &restore_cmd)?;
+
+        let open_key = format!(r"{}\999_open", shell_root);
+        let open_cmd_key = format!(r"{}\command", open_key);
+        let open_cmd = format!("\"{}\" --folder \"%V\"", manifest.exe_path);
+        plan.text(
+            &open_key,
+            Some("MUIVerb"),
+            "More Icons (Open FolderPainter)...",
+        )?;
+        plan.text(&open_key, Some("Icon"), &manifest.app_icon_path)?;
+        plan.text(&open_key, Some("MultiSelectModel"), "Player")?;
+        plan.dword(&open_key, "CommandFlags", 0x20)?;
+        plan.text(&open_cmd_key, None, &open_cmd)?;
+    }
+
+    if !plan
+        .values
+        .iter()
+        .any(|entry| entry.key.ends_with(r"\command"))
+    {
+        return Err("Select at least one Explorer menu action before registering.".into());
+    }
+
+    for key in plan.parent_keys.clone() {
+        plan.text(&key, Some("MUIVerb"), &manifest.title)?;
+        plan.text(&key, Some("Icon"), &manifest.app_icon_path)?;
+        plan.text(&key, Some("ExtendedSubCommandsKey"), &subcommands_rel)?;
+        plan.text(&key, Some("MultiSelectModel"), "Player")?;
+    }
+    Ok(plan)
+}
+
+#[cfg(windows)]
+fn with_key<T>(
+    subkey: &str,
+    read: impl FnOnce(HKEY) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let wide = HSTRING::from(subkey);
+    let mut key = HKEY::default();
+    // SAFETY: requested key is read-only and each successful open is closed.
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &wide, None, KEY_READ, &mut key) };
+    if status == WIN32_ERROR(2) || status == WIN32_ERROR(3) {
+        return Ok(None);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(format!(
+            "Could not read the Explorer registration: {status:?}"
+        ));
+    }
+    let result = read(key);
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    result.map(Some)
+}
+
+#[cfg(windows)]
+pub(super) fn has_owned_classic_keys() -> Result<bool, String> {
+    for child in [
+        r"Directory\shell\FolderPainter",
+        r"Directory\Background\shell\FolderPainter",
+        r"Directory\ContextMenus\FolderPainter",
+    ] {
+        if with_key(&format!(r"{CLASSES_BASE}\{child}"), |_| Ok(()))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn read_expected_value(entry: &ClassicEntry) -> Result<bool, String> {
+    let col = entry.name.as_deref().map(HSTRING::from);
+    let name = col
+        .as_ref()
+        .map_or(PCWSTR::null(), |label| PCWSTR(label.as_ptr()));
+    let (want_type, want_data) = match &entry.value {
+        ClassicValue::Text(text) => (REG_SZ, to_wide_sz_bytes(text)),
+        ClassicValue::Dword(number) => (REG_DWORD, number.to_le_bytes().to_vec()),
+    };
+    with_key(&entry.key, |key| {
+        let mut actual_type = REG_SZ;
+        let mut actual_len = want_data.len() as u32;
+        let mut actual = vec![0u8; want_data.len()];
+        // SAFETY: buffers are sized to the expected value. A longer value
+        // returns ERROR_MORE_DATA, never a successful truncated comparison.
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                name,
+                None,
+                Some(&mut actual_type),
+                Some(actual.as_mut_ptr()),
+                Some(&mut actual_len),
+            )
+        };
+        if status == WIN32_ERROR(2) || status == WIN32_ERROR(234) {
+            return Ok(false);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!(
+                "Could not verify an Explorer registry value: {status:?}"
+            ));
+        }
+        Ok(actual_type == want_type
+            && actual_len as usize == want_data.len()
+            && actual == want_data)
+    })
+    .map(|value| value.unwrap_or(false))
+}
+
 pub fn write_classic_registry_under(
     base_classes_key: &str,
     manifest: &ContextMenuManifest,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        classic_plan(base_classes_key, manifest)?.write()
+    }
     #[cfg(not(windows))]
     {
         let _ = (base_classes_key, manifest);
-        return Err("Windows Registry integration is only supported on Windows".to_string());
-    }
-
-    #[cfg(windows)]
-    {
-        let subcommands_rel = if base_classes_key.eq_ignore_ascii_case(CLASSES_BASE) {
-            r"Directory\ContextMenus\FolderPainter".to_string()
-        } else {
-            format!(
-                r"{}\Directory\ContextMenus\FolderPainter",
-                base_classes_key
-                    .trim_start_matches(r"Software\Classes\")
-                    .trim_start_matches(r"Software\Classes")
-            )
-        };
-
-        let parent_keys = [
-            format!(r"{}\Directory\shell\FolderPainter", base_classes_key),
-            format!(
-                r"{}\Directory\Background\shell\FolderPainter",
-                base_classes_key
-            ),
-        ];
-
-        for key in &parent_keys {
-            reg_set_sz(key, Some("MUIVerb"), &manifest.title)?;
-            reg_set_sz(key, Some("Icon"), &manifest.app_icon_path)?;
-            reg_set_sz(key, Some("ExtendedSubCommandsKey"), &subcommands_rel)?;
-            reg_set_sz(key, Some("MultiSelectModel"), "Player")?;
-        }
-
-        let shell_root = format!(
-            r"{}\Directory\ContextMenus\FolderPainter\shell",
-            base_classes_key
-        );
-        let _ = reg_delete_tree_if_present(&shell_root);
-
-        let has_explicit_v2_layout = manifest.version >= 2
-            || manifest.items.iter().any(|i| {
-                matches!(
-                    i.action_kind,
-                    MenuActionKind::RestoreDefault
-                        | MenuActionKind::OpenApp
-                        | MenuActionKind::ImportIcon
-                        | MenuActionKind::Separator
-                )
-            });
-
-        let mut verb_idx = 0usize;
-        let mut pending_separator = false;
-
-        for item in &manifest.items {
-            match item.action_kind {
-                MenuActionKind::Separator => {
-                    if verb_idx > 0 {
-                        pending_separator = true;
-                    }
-                    continue;
-                }
-                MenuActionKind::ApplyPreset => {
-                    let target = item.target_id.as_deref().unwrap_or(&item.id);
-                    if item.title.trim().is_empty() || target.trim().is_empty() {
-                        continue;
-                    }
-                    let safe_id = sanitize_menu_id(&item.id);
-                    let verb_key = format!(r"{}\{:03}_{}", shell_root, verb_idx, safe_id);
-                    let cmd_key = format!(r"{}\command", verb_key);
-                    let cmd = format!(
-                        "\"{}\" --context-apply {} \"%V\"",
-                        manifest.exe_path, target
-                    );
-                    reg_set_sz(&verb_key, Some("MUIVerb"), &item.title)?;
-                    reg_set_sz(&verb_key, Some("MultiSelectModel"), "Player")?;
-                    if !item.ico_path.is_empty() {
-                        reg_set_sz(&verb_key, Some("Icon"), &item.ico_path)?;
-                    }
-                    if pending_separator {
-                        reg_set_dword(&verb_key, "CommandFlags", 0x20)?;
-                        pending_separator = false;
-                    }
-                    reg_set_sz(&cmd_key, None, &cmd)?;
-                    verb_idx += 1;
-                }
-                MenuActionKind::ApplySavedIcon => {
-                    let target = item.target_id.as_deref().unwrap_or(&item.id);
-                    if item.title.trim().is_empty() || target.trim().is_empty() {
-                        continue;
-                    }
-                    let safe_id = sanitize_menu_id(&item.id);
-                    let verb_key = format!(r"{}\{:03}_{}", shell_root, verb_idx, safe_id);
-                    let cmd_key = format!(r"{}\command", verb_key);
-                    let cmd = format!("\"{}\" --apply-icon {} \"%V\"", manifest.exe_path, target);
-                    reg_set_sz(&verb_key, Some("MUIVerb"), &item.title)?;
-                    reg_set_sz(&verb_key, Some("MultiSelectModel"), "Player")?;
-                    if !item.ico_path.is_empty() {
-                        reg_set_sz(&verb_key, Some("Icon"), &item.ico_path)?;
-                    }
-                    if pending_separator {
-                        reg_set_dword(&verb_key, "CommandFlags", 0x20)?;
-                        pending_separator = false;
-                    }
-                    reg_set_sz(&cmd_key, None, &cmd)?;
-                    verb_idx += 1;
-                }
-                MenuActionKind::RestoreDefault => {
-                    let verb_key = format!(r"{}\{:03}_restore", shell_root, verb_idx);
-                    let cmd_key = format!(r"{}\command", verb_key);
-                    let cmd = format!("\"{}\" --context-restore \"%V\"", manifest.exe_path);
-                    let label = if item.title.trim().is_empty() {
-                        "Restore Default Icon"
-                    } else {
-                        item.title.trim()
-                    };
-                    reg_set_sz(&verb_key, Some("MUIVerb"), label)?;
-                    reg_set_sz(&verb_key, Some("MultiSelectModel"), "Player")?;
-                    let ico = if item.ico_path.is_empty() {
-                        &manifest.restore_icon_path
-                    } else {
-                        &item.ico_path
-                    };
-                    reg_set_sz(&verb_key, Some("Icon"), ico)?;
-                    if pending_separator {
-                        reg_set_dword(&verb_key, "CommandFlags", 0x20)?;
-                        pending_separator = false;
-                    }
-                    reg_set_sz(&cmd_key, None, &cmd)?;
-                    verb_idx += 1;
-                }
-                MenuActionKind::ImportIcon => {
-                    let verb_key = format!(r"{}\{:03}_import", shell_root, verb_idx);
-                    let cmd_key = format!(r"{}\command", verb_key);
-                    let cmd = format!("\"{}\" --import-folder \"%V\"", manifest.exe_path);
-                    let label = if item.title.trim().is_empty() {
-                        "Import Icon to Library..."
-                    } else {
-                        item.title.trim()
-                    };
-                    reg_set_sz(&verb_key, Some("MUIVerb"), label)?;
-                    reg_set_sz(&verb_key, Some("MultiSelectModel"), "Player")?;
-                    let ico = if item.ico_path.is_empty() {
-                        &manifest.app_icon_path
-                    } else {
-                        &item.ico_path
-                    };
-                    reg_set_sz(&verb_key, Some("Icon"), ico)?;
-                    if pending_separator {
-                        reg_set_dword(&verb_key, "CommandFlags", 0x20)?;
-                        pending_separator = false;
-                    }
-                    reg_set_sz(&cmd_key, None, &cmd)?;
-                    verb_idx += 1;
-                }
-                MenuActionKind::OpenApp => {
-                    let verb_key = format!(r"{}\{:03}_open", shell_root, verb_idx);
-                    let cmd_key = format!(r"{}\command", verb_key);
-                    let cmd = format!("\"{}\" --folder \"%V\"", manifest.exe_path);
-                    let label = if item.title.trim().is_empty() {
-                        "More Icons (Open FolderPainter)..."
-                    } else {
-                        item.title.trim()
-                    };
-                    reg_set_sz(&verb_key, Some("MUIVerb"), label)?;
-                    reg_set_sz(&verb_key, Some("MultiSelectModel"), "Player")?;
-                    let ico = if item.ico_path.is_empty() {
-                        &manifest.app_icon_path
-                    } else {
-                        &item.ico_path
-                    };
-                    reg_set_sz(&verb_key, Some("Icon"), ico)?;
-                    if pending_separator {
-                        reg_set_dword(&verb_key, "CommandFlags", 0x20)?;
-                        pending_separator = false;
-                    }
-                    reg_set_sz(&cmd_key, None, &cmd)?;
-                    verb_idx += 1;
-                }
-            }
-        }
-
-        if !has_explicit_v2_layout {
-            let restore_key = format!(r"{}\990_restore", shell_root);
-            let restore_cmd_key = format!(r"{}\command", restore_key);
-            let restore_cmd = format!("\"{}\" --context-restore \"%V\"", manifest.exe_path);
-            reg_set_sz(&restore_key, Some("MUIVerb"), "Restore Default Icon")?;
-            reg_set_sz(&restore_key, Some("Icon"), &manifest.restore_icon_path)?;
-            reg_set_sz(&restore_key, Some("MultiSelectModel"), "Player")?;
-            reg_set_dword(&restore_key, "CommandFlags", 0x20)?;
-            reg_set_sz(&restore_cmd_key, None, &restore_cmd)?;
-
-            let open_key = format!(r"{}\999_open", shell_root);
-            let open_cmd_key = format!(r"{}\command", open_key);
-            let open_cmd = format!("\"{}\" --folder \"%V\"", manifest.exe_path);
-            reg_set_sz(
-                &open_key,
-                Some("MUIVerb"),
-                "More Icons (Open FolderPainter)...",
-            )?;
-            reg_set_sz(&open_key, Some("Icon"), &manifest.app_icon_path)?;
-            reg_set_sz(&open_key, Some("MultiSelectModel"), "Player")?;
-            reg_set_dword(&open_key, "CommandFlags", 0x20)?;
-            reg_set_sz(&open_cmd_key, None, &open_cmd)?;
-        }
-
-        Ok(())
+        Err("Windows Registry integration is only supported on Windows".to_string())
     }
 }
-
 pub fn remove_classic_registry_under(base_classes_key: &str) -> Result<(), String> {
     #[cfg(not(windows))]
     {

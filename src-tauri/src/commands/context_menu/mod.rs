@@ -1,5 +1,7 @@
 mod manifest;
 mod msix;
+// Explicitly admitted native installations only. The legacy Tauri helpers remain unchanged.
+pub mod native;
 mod registry;
 mod sync;
 #[cfg(any(feature = "tauri-shell", windows))]

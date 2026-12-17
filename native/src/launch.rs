@@ -180,22 +180,35 @@ pub fn start(
 
 #[cfg(feature = "installed-shell")]
 fn dispatch(action: &CliAction, paths: AppPaths) -> Result<Startup, String> {
-    // Execute the same stable command body against only the approved profile.
-    // Do not call StorageService::open_default(), which can panic or fall back
-    // to a temporary DB. Installer hooks do not migrate legacy user content.
+    // Installed Explorer hooks must keep the exact admitted profile.
+    // Unlike the legacy CLI implementation they never consult ambient
+    // default paths a second time or initialize a DB during cleanup.
+    use folderpainter_lib::commands::context_menu::native::{
+        NativeInstallerHook, run_admitted_explorer_hook,
+    };
+    let hook = match action {
+        CliAction::ContextRegisterClassic => Some(NativeInstallerHook::PostInstall),
+        CliAction::UninstallCleanup => Some(NativeInstallerHook::UninstallCleanup),
+        _ => None,
+    };
+    if let Some(hook) = hook {
+        cli::attach_parent_console_if_needed();
+        let result = run_admitted_explorer_hook(&paths, hook)?;
+        println!("FolderPainter Explorer hook: {result:?}");
+        return Ok(Startup::Exit(0));
+    }
+
+    // Exact existing headless Apply and Restore behavior, including History
+    // and target validation. A named menu action is an explicit user action.
+    // Never use an implicit or temporary stock profile on errors.
     let store = folderpainter_lib::storage::db::StorageStore::open(paths)?;
-    if !matches!(
-        action,
-        CliAction::ContextRegisterClassic | CliAction::UninstallCleanup
-    ) {
-        store.migrate_legacy_history()?;
-        if let Some(warning) = store.get_meta("last_migration_error")?
-            && !warning.trim().is_empty()
-        {
-            return Err(format!(
-                "Resolve the profile migration before continuing: {warning}"
-            ));
-        }
+    store.migrate_legacy_history()?;
+    if let Some(warning) = store.get_meta("last_migration_error")?
+        && !warning.trim().is_empty()
+    {
+        return Err(format!(
+            "Resolve the profile migration before continuing: {warning}"
+        ));
     }
     let result = cli::execute_cli_with_store(action, &store);
     if !result.handled_headless {

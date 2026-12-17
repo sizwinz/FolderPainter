@@ -135,6 +135,24 @@ impl NativeBridge {
         Ok(guard)
     }
 
+    /// Requires a separately admitted installed Profile. Preview UI must
+    /// never call it; the engine also verifies the exact installed app scope.
+    pub fn explorer_status(
+        &self,
+    ) -> Result<crate::commands::context_menu::native::NativeExplorerStatus, String> {
+        crate::commands::context_menu::native::inspect_admitted_explorer(self.store())
+    }
+
+    /// Execute only a mode/repair action explicitly reviewed in GPUI.
+    pub fn change_explorer_menu(
+        &self,
+        shown: &crate::commands::context_menu::native::NativeExplorerStatus,
+        action: crate::commands::context_menu::native::NativeExplorerAction,
+    ) -> Result<crate::commands::context_menu::native::NativeExplorerStatus, String> {
+        let _guard = self.lock()?;
+        crate::commands::context_menu::native::change_admitted_explorer(self.store(), shown, action)
+    }
+
     pub fn cancel(&self) {
         self.cancellation.cancel();
     }

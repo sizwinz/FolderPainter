@@ -324,7 +324,7 @@ pub(super) fn remove_dir_all_long(path: &Path) {
     walk_remove(&root);
 }
 
-fn files_have_identical_bytes(src: &Path, dst: &Path) -> bool {
+pub(super) fn files_have_identical_bytes(src: &Path, dst: &Path) -> bool {
     let Ok(src_meta) = fs::metadata(src) else {
         return false;
     };

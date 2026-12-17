@@ -17,6 +17,20 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    // Do not query registry state at all for preview, portable or smoke.
+    // The installed profile is constructed only after launch's separate gate.
+    #[allow(dead_code)] // consumed by the GPUI Explorer settings panel
+    pub(super) fn explorer_available(&self) -> bool {
+        #[cfg(feature = "installed-shell")]
+        {
+            cfg!(windows) && self.paths.portable_ini_path.is_none()
+        }
+        #[cfg(not(feature = "installed-shell"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn restores_workspace(&self) -> bool {
         self.restore_workspace
     }
