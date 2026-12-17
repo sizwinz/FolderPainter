@@ -3,8 +3,8 @@ use crate::commands::color_icons::{
 };
 #[cfg(feature = "tauri-shell")]
 use crate::storage::paths::AppPaths;
-use image::RgbaImage;
 use image::imageops::FilterType;
+use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -29,6 +29,9 @@ pub struct DesignOptions {
     pub cover_offset_x: Option<f32>,
     #[serde(default)]
     pub cover_offset_y: Option<f32>,
+    /// Clockwise degrees about the center of the cover image.
+    #[serde(default)]
+    pub cover_rotation_deg: Option<f32>,
     pub sticker_path: Option<String>,
     pub sticker_data_url: Option<String>,
     pub sticker_scale: f32,               // 0.15 to 0.95 (default 0.50)
@@ -37,7 +40,21 @@ pub struct DesignOptions {
     pub sticker_opacity: f32,             // 0.0 to 1.0 (default 1.0)
     pub sticker_tint_hex: Option<String>, // e.g. "#FFFFFF" or None
     #[serde(default)]
+    pub sticker_rotation_deg: Option<f32>,
+    /// Optional editable emoji choice. The actual art is the embedded sticker.
+    #[serde(default)]
+    pub selected_emoji: Option<String>,
+    #[serde(default)]
     pub text_overlay_data_url: Option<String>,
+    /// Multiplier of the original label raster, relative to the 256px canvas.
+    #[serde(default)]
+    pub text_scale: Option<f32>,
+    #[serde(default)]
+    pub text_offset_x: Option<f32>,
+    #[serde(default)]
+    pub text_offset_y: Option<f32>,
+    #[serde(default)]
+    pub text_rotation_deg: Option<f32>,
     #[serde(default = "default_true")]
     pub show_base: bool,
     #[serde(default = "default_true")]
@@ -60,6 +77,7 @@ impl Default for DesignOptions {
             cover_scale: None,
             cover_offset_x: None,
             cover_offset_y: None,
+            cover_rotation_deg: None,
             sticker_path: None,
             sticker_data_url: None,
             sticker_scale: 0.50,
@@ -67,7 +85,13 @@ impl Default for DesignOptions {
             sticker_offset_y: 0.0,
             sticker_opacity: 1.0,
             sticker_tint_hex: None,
+            sticker_rotation_deg: None,
+            selected_emoji: None,
             text_overlay_data_url: None,
+            text_scale: None,
+            text_offset_x: None,
+            text_offset_y: None,
+            text_rotation_deg: None,
             show_base: true,
             show_cover: true,
             show_sticker: true,
@@ -84,6 +108,9 @@ pub struct DesignedIconResult {
 
 fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let s = hex.trim().trim_start_matches('#');
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     if s.len() == 6 {
         let r = u8::from_str_radix(&s[0..2], 16).ok()?;
         let g = u8::from_str_radix(&s[2..4], 16).ok()?;
@@ -234,37 +261,141 @@ fn composite_layer_clipped(
                 continue;
             }
             let s_off = (layer_row + sx as usize) * 4;
-            let s_alpha_byte = layer_buf[s_off + 3];
-            if s_alpha_byte == 0 {
-                continue;
-            }
             let d_off = (canvas_row + dest_x) * 4;
-            if s_alpha_byte == 255 {
-                canvas_buf[d_off..d_off + 4].copy_from_slice(&layer_buf[s_off..s_off + 4]);
-                continue;
-            }
+            blend_pixel(
+                &mut canvas_buf[d_off..d_off + 4],
+                &layer_buf[s_off..s_off + 4],
+            );
+        }
+    }
+}
 
-            let s_a = s_alpha_byte as f32 / 255.0;
-            let d_a = canvas_buf[d_off + 3] as f32 / 255.0;
-            let out_a = s_a + d_a * (1.0 - s_a);
-            if out_a > 0.0 {
-                let inv_s = 1.0 - s_a;
-                canvas_buf[d_off] = ((layer_buf[s_off] as f32 * s_a
-                    + canvas_buf[d_off] as f32 * d_a * inv_s)
-                    / out_a)
-                    .round() as u8;
-                canvas_buf[d_off + 1] = ((layer_buf[s_off + 1] as f32 * s_a
-                    + canvas_buf[d_off + 1] as f32 * d_a * inv_s)
-                    / out_a)
-                    .round() as u8;
-                canvas_buf[d_off + 2] = ((layer_buf[s_off + 2] as f32 * s_a
-                    + canvas_buf[d_off + 2] as f32 * d_a * inv_s)
-                    / out_a)
-                    .round() as u8;
-                canvas_buf[d_off + 3] = (out_a * 255.0).round() as u8;
+fn blend_pixel(dest: &mut [u8], source: &[u8]) {
+    match source[3] {
+        0 => {}
+        255 => dest.copy_from_slice(source),
+        alpha => {
+            let s_a = alpha as f32 / 255.0;
+            let d_a = dest[3] as f32 / 255.0;
+            let inv_s = 1.0 - s_a;
+            let out_a = s_a + d_a * inv_s;
+            for c in 0..3 {
+                dest[c] =
+                    ((source[c] as f32 * s_a + dest[c] as f32 * d_a * inv_s) / out_a).round() as u8;
+            }
+            dest[3] = (out_a * 255.0).round() as u8;
+        }
+    }
+}
+
+struct LayerTransform {
+    source_pivot: [f32; 2],
+    destination_pivot: [f32; 2],
+    source_pixels_per_canvas_pixel: [f32; 2],
+    clockwise_deg: f32,
+}
+
+fn sample_bilinear(layer: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+    let (w, h) = layer.dimensions();
+    if x <= -1.0 || x >= w as f32 || y <= -1.0 || y >= h as f32 {
+        return Rgba([0; 4]);
+    }
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    let (xf, yf) = (x - xi as f32, y - yi as f32);
+    let mut premul = [0.0f32; 3];
+    let mut alpha = 0.0;
+    for (sy, yw) in [(yi, 1.0 - yf), (yi + 1, yf)] {
+        for (sx, xw) in [(xi, 1.0 - xf), (xi + 1, xf)] {
+            if let Some(px) = layer.get_pixel_checked(sx as u32, sy as u32) {
+                let effective_alpha = px[3] as f32 * xw * yw;
+                alpha += effective_alpha;
+                for (out, color) in premul.iter_mut().zip(px.0) {
+                    *out += color as f32 * effective_alpha;
+                }
             }
         }
     }
+    if alpha.round() == 0.0 {
+        return Rgba([0; 4]);
+    }
+    Rgba([
+        (premul[0] / alpha).round() as u8,
+        (premul[1] / alpha).round() as u8,
+        (premul[2] / alpha).round() as u8,
+        alpha.round() as u8,
+    ])
+}
+
+/// Inverse map each visible destination pixel; no rotated or zoomed buffer
+/// larger than the icon is needed. Interpolate premultiplied color so that
+/// transparent pixels do not put colored fringes around a rotated layer.
+fn composite_transformed_layer(
+    canvas: &mut RgbaImage,
+    layer: &RgbaImage,
+    transform: LayerTransform,
+    clip_to_front_flap: bool,
+) {
+    let [from_x, from_y] = transform.source_pivot;
+    let [to_x, to_y] = transform.destination_pivot;
+    let [inv_x, inv_y] = transform.source_pixels_per_canvas_pixel;
+    let (sin, cos) = transform.clockwise_deg.to_radians().sin_cos();
+    let mask = clip_to_front_flap.then(front_flap_mask);
+    for (x, y, dest) in canvas.enumerate_pixels_mut() {
+        if mask.is_some_and(|m| !m[(y * 256 + x) as usize]) {
+            continue;
+        }
+        let dx = x as f32 + 0.5 - to_x;
+        let dy = y as f32 + 0.5 - to_y;
+        let source = sample_bilinear(
+            layer,
+            from_x + (cos * dx + sin * dy) * inv_x - 0.5,
+            from_y + (cos * dy - sin * dx) * inv_y - 0.5,
+        );
+        blend_pixel(&mut dest.0, &source.0);
+    }
+}
+
+pub(crate) fn validate_layer_transforms(options: &DesignOptions) -> Result<(), String> {
+    for (value, min, max, name) in [
+        (options.cover_rotation_deg, -180.0, 180.0, "Cover angle"),
+        (options.sticker_rotation_deg, -180.0, 180.0, "Sticker angle"),
+        (options.text_rotation_deg, -180.0, 180.0, "Text angle"),
+        (options.text_scale, 0.35, 2.7, "Text size"),
+        (
+            options.text_offset_x,
+            -256.0,
+            256.0,
+            "Text horizontal offset",
+        ),
+        (options.text_offset_y, -256.0, 256.0, "Text vertical offset"),
+    ] {
+        if value.is_some_and(|v| !(min..=max).contains(&v)) {
+            return Err(format!("{name} must be between {min} and {max}."));
+        }
+    }
+    for (value, name) in [
+        (options.cover_scale, "Cover scale"),
+        (options.cover_offset_x, "Cover horizontal offset"),
+        (options.cover_offset_y, "Cover vertical offset"),
+        (Some(options.sticker_scale), "Sticker scale"),
+        (Some(options.sticker_offset_x), "Sticker horizontal offset"),
+        (Some(options.sticker_offset_y), "Sticker vertical offset"),
+        (Some(options.sticker_opacity), "Sticker opacity"),
+    ] {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(format!("{name} must be finite."));
+        }
+    }
+    Ok(())
+}
+
+pub const COVER_PIVOT: [f32; 2] = [128.0, 136.0];
+pub const OVERLAY_PIVOT: [f32; 2] = [128.0, 154.0];
+// Generous limit for existing cover/sticker offsets (legacy drag can exceed
+// its slider range), so integer clipping still cannot overflow.
+fn layer_offset(value: f32) -> f32 {
+    value.clamp(-32_768.0, 32_768.0)
 }
 
 #[cfg(feature = "tauri-shell")]
@@ -290,6 +421,7 @@ pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, S
 }
 
 pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage, String> {
+    validate_layer_transforms(options)?;
     // 1. Base Folder Canvas (256x256): authentic Windows default folder tinted with HSL, or transparent when base layer is hidden
     let mut canvas: RgbaImage = if options.show_base {
         tint_windows_folder(options.hue, options.saturation, options.lightness)
@@ -322,15 +454,39 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                 let target_w = ((cw as f32 * scale).round() as u32).max(1);
                 let target_h = ((ch as f32 * scale).round() as u32).max(1);
 
-                let resized_cover =
-                    image::imageops::resize(&cover_rgba, target_w, target_h, FilterType::Lanczos3);
+                let center_x = COVER_PIVOT[0] + layer_offset(options.cover_offset_x.unwrap_or(0.0));
+                let center_y = COVER_PIVOT[1] + layer_offset(options.cover_offset_y.unwrap_or(0.0));
+                let degrees = options.cover_rotation_deg.unwrap_or(0.0);
 
-                let center_x = 128.0 + options.cover_offset_x.unwrap_or(0.0);
-                let center_y = 136.0 + options.cover_offset_y.unwrap_or(0.0);
-                let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
-                let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
-
-                composite_layer_clipped(&mut canvas, &resized_cover, top_left_x, top_left_y, true);
+                // Keep the legacy unrotated path pixel-identical for ordinary
+                // covers. At extreme zoom or aspect ratios, sample just the
+                // visible flap instead of allocating a huge cropped bitmap.
+                if degrees == 0.0 && u64::from(target_w) * u64::from(target_h) <= 4_194_304 {
+                    let resized = image::imageops::resize(
+                        &cover_rgba,
+                        target_w,
+                        target_h,
+                        FilterType::Lanczos3,
+                    );
+                    let left = (center_x - target_w as f32 / 2.0).round() as i32;
+                    let top = (center_y - target_h as f32 / 2.0).round() as i32;
+                    composite_layer_clipped(&mut canvas, &resized, left, top, true);
+                } else {
+                    composite_transformed_layer(
+                        &mut canvas,
+                        &cover_rgba,
+                        LayerTransform {
+                            source_pivot: [cw as f32 / 2.0, ch as f32 / 2.0],
+                            destination_pivot: [center_x, center_y],
+                            source_pixels_per_canvas_pixel: [
+                                cw as f32 / target_w as f32,
+                                ch as f32 / target_h as f32,
+                            ],
+                            clockwise_deg: degrees,
+                        },
+                        true,
+                    );
+                }
             }
         }
     }
@@ -385,24 +541,32 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                     }
                 }
 
-                // Folder front pocket center is around (128, 154)
-                let center_x = 128.0 + options.sticker_offset_x;
-                let center_y = 154.0 + options.sticker_offset_y;
-                let top_left_x = (center_x - (target_w as f32 / 2.0)).round() as i32;
-                let top_left_y = (center_y - (target_h as f32 / 2.0)).round() as i32;
-
-                composite_layer_clipped(
-                    &mut canvas,
-                    &resized_sticker,
-                    top_left_x,
-                    top_left_y,
-                    false,
-                );
+                let center_x = OVERLAY_PIVOT[0] + layer_offset(options.sticker_offset_x);
+                let center_y = OVERLAY_PIVOT[1] + layer_offset(options.sticker_offset_y);
+                let degrees = options.sticker_rotation_deg.unwrap_or(0.0);
+                if degrees == 0.0 {
+                    let left = (center_x - target_w as f32 / 2.0).round() as i32;
+                    let top = (center_y - target_h as f32 / 2.0).round() as i32;
+                    composite_layer_clipped(&mut canvas, &resized_sticker, left, top, false);
+                } else {
+                    composite_transformed_layer(
+                        &mut canvas,
+                        &resized_sticker,
+                        LayerTransform {
+                            source_pivot: [target_w as f32 / 2.0, target_h as f32 / 2.0],
+                            destination_pivot: [center_x, center_y],
+                            source_pixels_per_canvas_pixel: [1.0, 1.0],
+                            clockwise_deg: degrees,
+                        },
+                        false,
+                    );
+                }
             }
         }
     }
 
-    // 4. Composite Text / Badge overlay layer if enabled (already rasterized at 256x256 cleanly by UI canvas)
+    // 4. Composite the embedded label. Legacy frontends hand over an
+    // already positioned raster, so neutral transforms preserve that image.
     if options.show_text
         && let Some(text_rgba) = load_layer_image(
             None,
@@ -410,12 +574,37 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
             "Remote text overlay URL is not permitted",
         )?
     {
-        let (tw, th) = (text_rgba.width(), text_rgba.height());
-        if tw == 256 && th == 256 {
-            composite_layer_clipped(&mut canvas, &text_rgba, 0, 0, false);
-        } else if tw > 0 && th > 0 {
-            let resized_text = image::imageops::resize(&text_rgba, 256, 256, FilterType::Lanczos3);
-            composite_layer_clipped(&mut canvas, &resized_text, 0, 0, false);
+        let (tw, th) = text_rgba.dimensions();
+        let scale = options.text_scale.unwrap_or(1.0);
+        let degrees = options.text_rotation_deg.unwrap_or(0.0);
+        let offset_x = options.text_offset_x.unwrap_or(0.0);
+        let offset_y = options.text_offset_y.unwrap_or(0.0);
+        if tw > 0 && th > 0 {
+            if (scale, degrees, offset_x, offset_y) == (1.0, 0.0, 0.0, 0.0) {
+                if tw == 256 && th == 256 {
+                    composite_layer_clipped(&mut canvas, &text_rgba, 0, 0, false);
+                } else {
+                    let resized =
+                        image::imageops::resize(&text_rgba, 256, 256, FilterType::Lanczos3);
+                    composite_layer_clipped(&mut canvas, &resized, 0, 0, false);
+                }
+            } else {
+                let (source_x, source_y) = (tw as f32 / 256.0, th as f32 / 256.0);
+                composite_transformed_layer(
+                    &mut canvas,
+                    &text_rgba,
+                    LayerTransform {
+                        source_pivot: [OVERLAY_PIVOT[0] * source_x, OVERLAY_PIVOT[1] * source_y],
+                        destination_pivot: [
+                            OVERLAY_PIVOT[0] + offset_x,
+                            OVERLAY_PIVOT[1] + offset_y,
+                        ],
+                        source_pixels_per_canvas_pixel: [source_x / scale, source_y / scale],
+                        clockwise_deg: degrees,
+                    },
+                    false,
+                );
+            }
         }
     }
 
@@ -445,6 +634,151 @@ pub fn generate_designed_icon_to_dir(
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn rotated_cover_keeps_fit_zoom_and_offsets_and_clips_to_flap() {
+        let red = Rgba([255, 40, 10, 255]);
+        let blue = Rgba([20, 40, 255, 255]);
+        let mut cover = RgbaImage::new(64, 32);
+        for (x, _, pixel) in cover.enumerate_pixels_mut() {
+            *pixel = if x < 32 { red } else { blue };
+        }
+        let mut options = DesignOptions {
+            show_base: false,
+            custom_cover_data_url: Some(encode_png_data_url(&cover).unwrap()),
+            cover_fit_mode: Some("contain".into()),
+            cover_scale: Some(0.8),
+            cover_offset_x: Some(10.0),
+            cover_offset_y: Some(-8.0),
+            cover_rotation_deg: Some(90.0),
+            ..Default::default()
+        };
+        let rendered = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(*rendered.get_pixel(138, 90), red);
+        assert_eq!(*rendered.get_pixel(138, 160), blue);
+        assert_eq!(rendered.get_pixel(138, 58)[3], 0, "not on the folder tab");
+        assert_eq!(
+            rendered.get_pixel(195, 130)[3],
+            0,
+            "beyond the rotated cover"
+        );
+        options.cover_rotation_deg = Some(-90.0);
+        let reversed = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(*reversed.get_pixel(138, 90), blue);
+        assert_eq!(*reversed.get_pixel(138, 160), red);
+
+        options.cover_scale = Some(5.0);
+        options.cover_rotation_deg = Some(43.0);
+        let fills_flap = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(
+            fills_flap.get_pixel(16, 62)[3],
+            0,
+            "round corner is clipped"
+        );
+        assert_eq!(
+            fills_flap.get_pixel(128, 62)[3],
+            255,
+            "flap center is filled"
+        );
+        assert_eq!(fills_flap.get_pixel(128, 215)[3], 0, "below the flap");
+
+        options.show_cover = false;
+        let hidden = render_designed_icon_canvas(&options).unwrap();
+        assert!(hidden.pixels().all(|p| p[3] == 0));
+    }
+
+    #[test]
+    fn text_moves_and_resizes_about_the_document_anchor() {
+        let ink = Rgba([5, 240, 90, 255]);
+        let mut original = RgbaImage::new(256, 256);
+        for y in 147..155 {
+            for x in 140..156 {
+                original.put_pixel(x, y, ink);
+            }
+        }
+        let mut options = DesignOptions {
+            show_base: false,
+            text_overlay_data_url: Some(encode_png_data_url(&original).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(render_designed_icon_canvas(&options).unwrap(), original);
+        options.text_scale = Some(1.0);
+        options.text_rotation_deg = Some(0.0);
+        options.text_offset_x = Some(0.0);
+        options.text_offset_y = Some(0.0);
+        assert_eq!(render_designed_icon_canvas(&options).unwrap(), original);
+
+        options.text_offset_x = Some(15.0);
+        options.text_offset_y = Some(-12.0);
+        let moved = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(*moved.get_pixel(163, 138), ink);
+        assert_eq!(moved.get_pixel(148, 150)[3], 0);
+
+        options.text_scale = Some(2.0);
+        options.text_rotation_deg = Some(90.0);
+        let transformed = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(*transformed.get_pixel(151, 182), ink);
+        assert_eq!(*transformed.get_pixel(151, 191), ink);
+        assert_eq!(transformed.get_pixel(151, 205)[3], 0);
+        assert_eq!(transformed.get_pixel(163, 138)[3], 0);
+
+        options.text_offset_x = Some(256.0);
+        let off_canvas = render_designed_icon_canvas(&options).unwrap();
+        assert!(off_canvas.pixels().all(|p| p[3] == 0));
+    }
+
+    #[test]
+    fn rotated_sticker_preserves_opacity_and_tint() {
+        let sticker = RgbaImage::from_pixel(64, 32, Rgba([0, 255, 17, 255]));
+        let options = DesignOptions {
+            show_base: false,
+            sticker_data_url: Some(encode_png_data_url(&sticker).unwrap()),
+            sticker_scale: 0.5,
+            sticker_opacity: 0.5,
+            sticker_tint_hex: Some("#FF8811".into()),
+            sticker_rotation_deg: Some(90.0),
+            ..Default::default()
+        };
+        let rotated = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(rotated.get_pixel(128, 200).0, [255, 136, 17, 128]);
+        assert_eq!(rotated.get_pixel(172, 154)[3], 0);
+    }
+
+    #[test]
+    fn affine_sampling_does_not_blend_hidden_rgb_into_rotated_edges() {
+        let mut pixels = RgbaImage::new(2, 1);
+        pixels.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+        pixels.put_pixel(1, 0, Rgba([0, 0, 255, 0]));
+        assert_eq!(sample_bilinear(&pixels, 0.5, 0.0).0, [255, 0, 0, 128]);
+        assert_eq!(sample_bilinear(&pixels, -2.0, 0.0).0, [0; 4]);
+    }
+
+    #[test]
+    fn invalid_transform_values_are_rejected_before_loading_assets() {
+        let mut options = DesignOptions {
+            cover_rotation_deg: Some(f32::NAN),
+            ..Default::default()
+        };
+        assert!(
+            render_designed_icon_canvas(&options)
+                .unwrap_err()
+                .contains("Cover angle")
+        );
+        options.cover_rotation_deg = None;
+        options.text_scale = Some(1000.0);
+        assert!(
+            render_designed_icon_canvas(&options)
+                .unwrap_err()
+                .contains("Text size")
+        );
+        options.text_scale = None;
+        options.text_offset_x = Some(f32::INFINITY);
+        assert!(
+            render_designed_icon_canvas(&options)
+                .unwrap_err()
+                .contains("Text horizontal")
+        );
+    }
 
     #[test]
     fn test_generate_designed_icon_composites_folder_and_sticker() {

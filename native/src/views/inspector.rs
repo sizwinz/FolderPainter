@@ -270,6 +270,18 @@ impl Studio {
             )
             .child(self.badge.clone())
             .child(self.hint("Up to 16 characters. Short labels stay readable in Explorer."))
+            .when(has_text, |e| {
+                e.children(
+                    [
+                        Channel::TextSize,
+                        Channel::TextX,
+                        Channel::TextY,
+                        Channel::TextRotation,
+                    ]
+                    .into_iter()
+                    .map(|ch| self.slider(cx, ch)),
+                )
+            })
     }
 
     fn image_fields(&self, cx: &Context<Self>, cover: bool) -> Div {
@@ -308,6 +320,24 @@ impl Studio {
                         )
                         .flex_1(),
                     )
+                    .when(!cover, |e| {
+                        e.child(
+                            self.button(
+                                cx,
+                                "emoji",
+                                if self.emoji_picker.is_some() {
+                                    "Close emoji"
+                                } else {
+                                    "Emoji…"
+                                },
+                                Cmd::ToggleEmojiPicker,
+                                Style::Normal,
+                                true,
+                            )
+                            .track_focus(&self.emoji_focus)
+                            .aria_selected(self.emoji_picker.is_some()),
+                        )
+                    })
                     .when(has, |e| {
                         e.child(self.button(
                             cx,
@@ -319,6 +349,14 @@ impl Studio {
                         ))
                     }),
             );
+        if !cover {
+            if let Some(emoji) = &self.design.selected_emoji {
+                body = body.child(self.hint(format!("Current sticker · {emoji}")));
+            }
+            if let Some(picker) = &self.emoji_picker {
+                body = body.child(picker.clone());
+            }
+        }
         if has && cover {
             let contain = self.design.cover_fit_mode.as_deref() == Some("contain");
             body = body
@@ -335,9 +373,14 @@ impl Studio {
                     true,
                 ))
                 .children(
-                    [Channel::CoverSize, Channel::CoverX, Channel::CoverY]
-                        .into_iter()
-                        .map(|ch| self.slider(cx, ch)),
+                    [
+                        Channel::CoverSize,
+                        Channel::CoverX,
+                        Channel::CoverY,
+                        Channel::CoverRotation,
+                    ]
+                    .into_iter()
+                    .map(|ch| self.slider(cx, ch)),
                 );
         } else if has {
             body = body
@@ -358,6 +401,7 @@ impl Studio {
                         Channel::StickerSize,
                         Channel::StickerX,
                         Channel::StickerY,
+                        Channel::StickerRotation,
                         Channel::Opacity,
                     ]
                     .into_iter()

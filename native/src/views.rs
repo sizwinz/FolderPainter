@@ -12,6 +12,7 @@ use std::{cell::Cell, rc::Rc};
 mod browse;
 mod folder_list;
 mod inspector;
+mod review;
 mod scene;
 mod stage;
 mod symbols_grid;
@@ -36,6 +37,19 @@ pub struct Theme {
 }
 
 impl Theme {
+    pub(super) fn emoji_palette(self) -> crate::emoji_picker::PickerPalette {
+        crate::emoji_picker::PickerPalette {
+            dark: self.dark,
+            panel: self.panel,
+            surface: self.surface,
+            ink: self.ink,
+            dim: self.dim,
+            edge: self.edge,
+            focus: self.focus,
+            tint: self.tint,
+        }
+    }
+
     pub fn new(dark: bool, contrast: bool) -> Self {
         if dark {
             Self {
@@ -311,9 +325,10 @@ impl Studio {
     }
 
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
-        [&self.hex, &self.badge, &self.search, &self.symbol_query]
-            .iter()
-            .any(|f| f.focus_handle(cx).is_focused(w))
+        self.emoji_picker.is_some()
+            || [&self.hex, &self.badge, &self.search, &self.symbol_query]
+                .iter()
+                .any(|f| f.focus_handle(cx).is_focused(w))
     }
 
     fn undo_shortcut(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -345,6 +360,9 @@ impl Render for Studio {
         };
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
         let t = self.theme;
+        if let Some(picker) = &self.emoji_picker {
+            picker.update(cx, |p, cx| p.set_palette(t.emoji_palette(), cx));
+        }
         for field in [&self.hex, &self.badge, &self.search, &self.symbol_query] {
             field.update(cx, |input, cx| input.set_dark(t.dark, cx));
         }
@@ -471,6 +489,7 @@ impl Render for Studio {
             .child(self.notice_bar(cx));
         div()
             .id("studio")
+            .relative()
             .role(Role::Application)
             .aria_label("FolderPainter")
             .track_focus(&self.focus)
@@ -484,8 +503,11 @@ impl Render for Studio {
             .text_size(px(14.))
             .line_height(px(20.))
             .when(cfg!(windows), |el| el.font_family("Segoe UI"))
-            .on_action(cx.listener(|_, _: &Next, w, cx| w.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &Previous, w, cx| w.focus_prev(cx)))
+            .on_action(cx.listener(|this, _: &Next, w, cx| this.cycle_focus(false, w, cx)))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| this.cycle_focus(true, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &EscapeDialog, w, cx| this.command(Cmd::CancelReview, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ChooseFolder, w, cx| {
                 this.command(Cmd::Pick(Pick::Destination), w, cx)
             }))
@@ -543,7 +565,7 @@ impl Render for Studio {
                 s.bg(rgb(t.tint)).border_2().border_color(rgb(t.focus))
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if this.busy.is_some() {
+                if this.busy.is_some() || this.modal.is_some() {
                     return;
                 }
                 let append = this.selection_page.is_some();
@@ -559,5 +581,23 @@ impl Render for Studio {
             }))
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)
+            .when_some(self.modal.as_ref(), |el, modal| match modal {
+                Modal::Change(change) => el.child(review::dialog(
+                    cx,
+                    self,
+                    change,
+                    compact,
+                    &self.cancel_focus,
+                    &self.confirm_focus,
+                )),
+                Modal::Notice(text) => el.child(review::notice_dialog(
+                    cx,
+                    self,
+                    text,
+                    compact,
+                    &self.cancel_focus,
+                    Cmd::CancelReview,
+                )),
+            })
     }
 }

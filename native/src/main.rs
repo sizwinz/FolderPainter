@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod emoji_picker;
 mod glyph;
 mod input;
 mod label;
@@ -10,11 +11,12 @@ mod sample;
 mod symbols;
 mod views;
 
+use base64::Engine as _;
+use emoji_picker::{EmojiPicker, EmojiPickerEvent};
 use folderpainter_lib::native_bridge::*;
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, PromptButton,
-    PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*,
-    px, size,
+    Bounds, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_platform::application;
 use input::{InputEvent, TextInput};
@@ -29,6 +31,7 @@ actions!(
     [
         Next,
         Previous,
+        EscapeDialog,
         ChooseFolder,
         ShowHistory,
         ReviewPaint,
@@ -104,6 +107,7 @@ enum Cmd {
     OfflineIcon(String, String),
     RemoveCover,
     RemoveSticker,
+    ToggleEmojiPicker,
     ToggleFit,
     ToggleTint,
     RemoveLabel,
@@ -123,6 +127,8 @@ enum Cmd {
     Reload,
     Reopen,
     ShowNotice,
+    ConfirmReview,
+    CancelReview,
     DismissNotice,
 }
 
@@ -163,8 +169,17 @@ impl SliderDrag {
     }
 }
 
+enum Modal {
+    Change(Box<Change>),
+    Notice(String),
+}
+
 struct Studio {
     focus: FocusHandle,
+    modal: Option<Modal>,
+    cancel_focus: FocusHandle,
+    confirm_focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     bridge: Option<NativeBridge>,
     active: Option<NativeBridge>,
     settings: LibrarySettings,
@@ -174,6 +189,8 @@ struct Studio {
     selection_page: Option<usize>,
     page: Page,
     layer: Layer,
+    emoji_picker: Option<Entity<EmojiPicker>>,
+    emoji_focus: FocusHandle,
     showing_before: bool,
     presets: Vec<PresetColor>,
     swatches: Vec<Picture>,
@@ -266,6 +283,10 @@ impl Studio {
         });
         let mut this = Self {
             focus,
+            modal: None,
+            cancel_focus: cx.focus_handle(),
+            confirm_focus: cx.focus_handle(),
+            return_focus: None,
             bridge: None,
             active: None,
             settings: LibrarySettings {
@@ -280,6 +301,8 @@ impl Studio {
             swatches: vec![],
             page: Page::Colors,
             layer: Layer::Label,
+            emoji_picker: None,
+            emoji_focus: cx.focus_handle(),
             showing_before: false,
             default_icon: picture(
                 include_bytes!("../../src-tauri/assets/windows_default_folder.png").to_vec(),
@@ -735,6 +758,7 @@ impl Studio {
                     d.show_cover = true;
                 } else {
                     d.sticker_path = Some(p);
+                    d.selected_emoji = None;
                     d.show_sticker = true;
                 }
                 self.run(
@@ -742,13 +766,76 @@ impl Studio {
                     false,
                     cx,
                     move |_| NativeBridge::prepare_design(&d),
-                    |this, d, cx| {
+                    move |this, d, cx| {
                         this.design = d;
+                        if what == Pick::Sticker {
+                            this.emoji_picker = None;
+                        }
                         this.choose_design(cx);
                     },
                 );
             }
         }
+    }
+
+    fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.emoji_picker.take().is_some() {
+            self.emoji_focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let palette = self.theme.emoji_palette();
+        let selected = self.design.selected_emoji.as_deref();
+        let picker = cx.new(|cx| EmojiPicker::new(palette, selected, cx));
+        let owner = window.window_handle();
+        cx.subscribe(
+            &picker,
+            move |this, _, event: &EmojiPickerEvent, cx| match event {
+                EmojiPickerEvent::Cancel => {
+                    this.emoji_picker = None;
+                    let focus = this.emoji_focus.clone();
+                    cx.defer(move |cx| {
+                        owner
+                            .update(cx, |_, window, cx| focus.focus(window, cx))
+                            .ok();
+                    });
+                    cx.notify();
+                }
+                EmojiPickerEvent::Selected(emoji) => {
+                    let emoji = *emoji;
+                    this.run(
+                        "Drawing emoji sticker…",
+                        false,
+                        cx,
+                        move |_| emoji_picker::render_emoji(emoji),
+                        move |this, png, cx| {
+                            this.design.selected_emoji = Some(emoji.into());
+                            this.design.sticker_path = None;
+                            this.design.sticker_data_url = Some(format!(
+                                "data:image/png;base64,{}",
+                                base64::engine::general_purpose::STANDARD.encode(png)
+                            ));
+                            this.design.sticker_tint_hex = None;
+                            this.design.show_sticker = true;
+                            this.emoji_picker = None;
+                            this.choose_design(cx);
+                            let focus = this.emoji_focus.clone();
+                            cx.defer(move |cx| {
+                                owner
+                                    .update(cx, |_, window, cx| focus.focus(window, cx))
+                                    .ok();
+                            });
+                        },
+                    );
+                }
+            },
+        )
+        .detach();
+        self.emoji_picker = Some(picker.clone());
+        window.on_next_frame(move |window, cx| {
+            picker.update(cx, |picker, cx| picker.focus_search(window, cx));
+        });
+        cx.notify();
     }
 
     fn before_image(&self) -> &Picture {
@@ -857,29 +944,42 @@ impl Studio {
         if !cfg!(windows) {
             return;
         }
-        let response = window.prompt(
-            PromptLevel::Warning,
-            &change.title(),
-            Some(&change.details()),
-            &[
-                PromptButton::cancel("Cancel"),
-                PromptButton::ok(change.verb()),
-            ],
-            cx,
-        );
-        self.busy = Some("Review the change…");
-        cx.spawn(async move |this, cx| {
-            let confirmed = matches!(response.await, Ok(1));
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                if confirmed {
-                    this.perform(change, cx);
+        self.open_modal(Modal::Change(Box::new(change)), window, cx);
+    }
+    fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_focus = window.focused(cx);
+        self.slider = None;
+        self.modal = Some(modal);
+        self.cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+    fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Modal> {
+        let dialog = self.modal.take()?;
+        self.return_focus
+            .take()
+            .unwrap_or_else(|| self.focus.clone())
+            .focus(window, cx);
+        cx.notify();
+        Some(dialog)
+    }
+    fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.modal {
+            Some(Modal::Change(_)) => {
+                if self.cancel_focus.is_focused(window) {
+                    self.confirm_focus.focus(window, cx);
+                } else {
+                    self.cancel_focus.focus(window, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            }
+            Some(Modal::Notice(_)) => self.cancel_focus.focus(window, cx),
+            None => {
+                if reverse {
+                    window.focus_prev(cx)
+                } else {
+                    window.focus_next(cx)
+                }
+            }
+        }
     }
     fn perform(&mut self, change: Change, cx: &mut Context<Self>) {
         let current = self
@@ -1005,6 +1105,7 @@ impl Studio {
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
         self.selection_page = None;
         self.results = None;
+        self.emoji_picker = None;
         self.symbols.task = None;
         self.slider = None;
         self.showing_before = false;
@@ -1035,12 +1136,33 @@ impl Studio {
         }
     }
     fn command(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            match cmd {
+                Cmd::CancelReview => {
+                    self.dismiss_modal(window, cx);
+                }
+                Cmd::ConfirmReview if matches!(self.modal, Some(Modal::Change(_))) => {
+                    if let Some(Modal::Change(change)) = self.dismiss_modal(window, cx) {
+                        // Perform exactly what the modal displayed, never the
+                        // current controls or a newly dropped path.
+                        self.perform(*change, cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.busy.is_some() && !matches!(cmd, Cmd::Cancel) {
             return;
         }
         match cmd {
             Cmd::Go(page) => self.go(page, cx),
-            Cmd::Layer(layer) => self.layer = layer,
+            Cmd::Layer(layer) => {
+                if layer != Layer::Sticker {
+                    self.emoji_picker = None;
+                }
+                self.layer = layer;
+            }
             Cmd::Compare(before) => self.showing_before = before,
             Cmd::Pick(what) => self.pick(what, cx),
             Cmd::ClearTarget => {
@@ -1212,7 +1334,14 @@ impl Studio {
                 self.design.custom_cover_path = None;
                 self.choose_design(cx);
             }
+            Cmd::ToggleEmojiPicker => {
+                if self.page == Page::Create && self.layer == Layer::Sticker {
+                    self.toggle_emoji_picker(window, cx);
+                }
+            }
             Cmd::RemoveSticker => {
+                self.design.selected_emoji = None;
+                self.emoji_picker = None;
                 self.design.sticker_data_url = None;
                 self.design.sticker_path = None;
                 self.choose_design(cx);
@@ -1244,6 +1373,7 @@ impl Studio {
             Cmd::NewDesign => {
                 let c = color_for(&self.design);
                 self.design = Default::default();
+                self.emoji_picker = None;
                 tint(&mut self.design, &c);
                 self.badge.update(cx, |i, cx| i.set_value("", cx));
                 self.choose_design(cx);
@@ -1376,18 +1506,9 @@ impl Studio {
             Cmd::Reopen => self.open(None, cx),
             Cmd::DismissNotice => self.notice = Notice::Quiet,
             Cmd::ShowNotice => {
-                let response = window.prompt(
-                    PromptLevel::Info,
-                    "FolderPainter",
-                    Some(self.notice.text()),
-                    &[PromptButton::ok("Close")],
-                    cx,
-                );
-                cx.spawn(async move |_, _| {
-                    let _ = response.await;
-                })
-                .detach();
+                self.open_modal(Modal::Notice(self.notice.text().to_owned()), window, cx)
             }
+            Cmd::ConfirmReview | Cmd::CancelReview => {}
         }
         cx.notify();
     }
@@ -1401,10 +1522,16 @@ fn main() {
         _ => None,
     };
     application().run(move |cx| {
+        #[cfg(target_os = "windows")]
+        cx.set_app_identity(
+            "FolderPainter.NativePreview",
+            "FolderPainter Native Preview",
+        );
         input::init(cx);
         cx.bind_keys([
             KeyBinding::new("tab", Next, None),
             KeyBinding::new("shift-tab", Previous, None),
+            KeyBinding::new("escape", EscapeDialog, None),
             KeyBinding::new("ctrl-o", ChooseFolder, None),
             KeyBinding::new("ctrl-h", ShowHistory, None),
             KeyBinding::new("ctrl-enter", ReviewPaint, None),

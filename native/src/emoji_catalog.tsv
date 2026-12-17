@@ -1,0 +1,816 @@
+# FolderPainter Sticker Studio • original curated catalog (project MIT license).
+# Emoji short names extracted and reordered from https://www.unicode.org/Public/emoji/15.1/emoji-test.txt
+# Modified: selected records, reordered for the FolderPainter categories, and augmented with existing app search aliases.
+# No artwork or font files included.
+# UNICODE LICENSE V3
+#
+# COPYRIGHT AND PERMISSION NOTICE
+#
+# Copyright © 1991-2026 Unicode, Inc.
+#
+# NOTICE TO USER: Carefully read the following legal agreement. BY
+# DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+# SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+# TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+# DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a
+# copy of data files and any associated documentation (the "Data Files") or
+# software and any associated documentation (the "Software") to deal in the
+# Data Files or Software without restriction, including without limitation
+# the rights to use, copy, modify, merge, publish, distribute, and/or sell
+# copies of the Data Files or Software, and to permit persons to whom the
+# Data Files or Software are furnished to do so, provided that either (a)
+# this copyright and permission notice appear with all copies of the Data
+# Files or Software, or (b) this copyright and permission notice appear in
+# associated Documentation.
+#
+# THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+# KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+# THIRD PARTY RIGHTS.
+#
+# IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+# BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+# OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+# WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+# ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+# FILES OR SOFTWARE.
+#
+# Except as contained in this notice, the name of a copyright holder shall
+# not be used in advertising or otherwise to promote the sale, use or other
+# dealings in these Data Files or Software without prior written
+# authorization of the copyright holder.
+
+smileys	😀	grinning face	smile happy grin
+smileys	😃	grinning face with big eyes	-
+smileys	😄	grinning face with smiling eyes	-
+smileys	😁	beaming face with smiling eyes	-
+smileys	😆	grinning squinting face	-
+smileys	😅	grinning face with sweat	-
+smileys	🤣	rolling on the floor laughing	-
+smileys	😂	face with tears of joy	-
+smileys	🙂	slightly smiling face	-
+smileys	🙃	upside-down face	-
+smileys	😉	winking face	-
+smileys	😊	smiling face with smiling eyes	-
+smileys	😇	smiling face with halo	-
+smileys	🥰	smiling face with hearts	-
+smileys	😍	smiling face with heart-eyes	-
+smileys	🤩	star-struck	star eyes excited
+smileys	😘	face blowing a kiss	-
+smileys	😗	kissing face	-
+smileys	😚	kissing face with closed eyes	-
+smileys	😋	face savoring food	-
+smileys	😛	face with tongue	-
+smileys	😜	winking face with tongue	-
+smileys	🤪	zany face	-
+smileys	😝	squinting face with tongue	-
+smileys	🤑	money-mouth face	-
+smileys	🤗	smiling face with open hands	-
+smileys	🤭	face with hand over mouth	-
+smileys	🤫	shushing face	-
+smileys	🤔	thinking face	-
+smileys	🫡	saluting face	-
+smileys	🤐	zipper-mouth face	-
+smileys	🤨	face with raised eyebrow	-
+smileys	😐	neutral face	-
+smileys	😑	expressionless face	-
+smileys	😶	face without mouth	-
+smileys	🫥	dotted line face	-
+smileys	😏	smirking face	-
+smileys	😒	unamused face	-
+smileys	🙄	face with rolling eyes	-
+smileys	😬	grimacing face	-
+smileys	😮‍💨	face exhaling	-
+smileys	🤥	lying face	-
+smileys	🫨	shaking face	-
+smileys	😌	relieved face	-
+smileys	😔	pensive face	-
+smileys	😪	sleepy face	-
+smileys	🤤	drooling face	-
+smileys	😴	sleeping face	-
+smileys	😷	face with medical mask	-
+smileys	🤒	face with thermometer	-
+smileys	🤕	face with head-bandage	-
+smileys	🤢	nauseated face	-
+smileys	🤮	face vomiting	-
+smileys	🤧	sneezing face	-
+smileys	🥵	hot face	-
+smileys	🥶	cold face	-
+smileys	🥴	woozy face	-
+smileys	😵	face with crossed-out eyes	-
+smileys	🤯	exploding head	-
+smileys	🤠	cowboy hat face	-
+smileys	🥳	partying face	-
+smileys	🥸	disguised face	-
+smileys	😎	smiling face with sunglasses	cool sunglasses
+smileys	🤓	nerd face	-
+smileys	🧐	face with monocle	-
+smileys	😕	confused face	-
+smileys	🫤	face with diagonal mouth	-
+smileys	😟	worried face	-
+smileys	🙁	slightly frowning face	-
+smileys	☹️	frowning face	-
+smileys	😮	face with open mouth	-
+smileys	😯	hushed face	-
+smileys	😲	astonished face	-
+smileys	😳	flushed face	-
+smileys	🥺	pleading face	-
+smileys	🥹	face holding back tears	-
+smileys	😦	frowning face with open mouth	-
+smileys	😧	anguished face	-
+smileys	😨	fearful face	-
+smileys	😰	anxious face with sweat	-
+smileys	😥	sad but relieved face	-
+smileys	😢	crying face	-
+smileys	😭	loudly crying face	-
+smileys	😱	face screaming in fear	-
+smileys	😖	confounded face	-
+smileys	😣	persevering face	-
+smileys	😞	disappointed face	-
+smileys	😓	downcast face with sweat	-
+smileys	😩	weary face	-
+smileys	😫	tired face	-
+smileys	🥱	yawning face	-
+smileys	😤	face with steam from nose	-
+smileys	😡	enraged face	-
+smileys	😠	angry face	-
+smileys	🤬	face with symbols on mouth	-
+smileys	😈	smiling face with horns	-
+smileys	👿	angry face with horns	-
+smileys	💀	skull	-
+smileys	☠️	skull and crossbones	-
+smileys	💩	pile of poo	-
+smileys	🤡	clown face	-
+smileys	👹	ogre	-
+smileys	👺	goblin	-
+smileys	👻	ghost	-
+smileys	👽	alien	-
+smileys	👾	alien monster	-
+smileys	🤖	robot	-
+smileys	😺	grinning cat	-
+smileys	😸	grinning cat with smiling eyes	-
+smileys	😹	cat with tears of joy	-
+smileys	😻	smiling cat with heart-eyes	-
+smileys	😼	cat with wry smile	-
+smileys	😽	kissing cat	-
+smileys	🙀	weary cat	-
+smileys	😿	crying cat	-
+smileys	😾	pouting cat	-
+people	👋	waving hand	-
+people	🤚	raised back of hand	-
+people	🖐️	hand with fingers splayed	-
+people	✋	raised hand	-
+people	🖖	vulcan salute	-
+people	🫱	rightwards hand	-
+people	🫲	leftwards hand	-
+people	🫳	palm down hand	-
+people	🫴	palm up hand	-
+people	🫷	leftwards pushing hand	-
+people	🫸	rightwards pushing hand	-
+people	👌	OK hand	ok perfect hand
+people	🤌	pinched fingers	-
+people	🤏	pinching hand	-
+people	✌️	victory hand	-
+people	🤞	crossed fingers	-
+people	🫰	hand with index finger and thumb crossed	-
+people	🤟	love-you gesture	-
+people	🤘	sign of the horns	-
+people	🤙	call me hand	-
+people	👈	backhand index pointing left	-
+people	👉	backhand index pointing right	-
+people	👆	backhand index pointing up	-
+people	🖕	middle finger	-
+people	👇	backhand index pointing down	-
+people	☝️	index pointing up	-
+people	🫵	index pointing at the viewer	-
+people	👍	thumbs up	thumbs up like ok approve
+people	👎	thumbs down	-
+people	✊	raised fist	-
+people	👊	oncoming fist	-
+people	🤛	left-facing fist	-
+people	🤜	right-facing fist	-
+people	👏	clapping hands	-
+people	🙌	raising hands	-
+people	🫶	heart hands	-
+people	👐	open hands	-
+people	🤲	palms up together	-
+people	🤝	handshake	-
+people	🙏	folded hands	-
+people	✍️	writing hand	-
+people	💅	nail polish	-
+people	🤳	selfie	-
+people	💪	flexed biceps	-
+people	🦾	mechanical arm	-
+people	🦿	mechanical leg	-
+people	🦵	leg	-
+people	🦶	foot	-
+people	👂	ear	-
+people	🦻	ear with hearing aid	-
+people	👃	nose	-
+people	🫀	anatomical heart	-
+people	🫁	lungs	-
+people	🧠	brain	-
+people	🦷	tooth	-
+people	🦴	bone	-
+people	👀	eyes	-
+people	👁️	eye	-
+people	👅	tongue	-
+people	👄	mouth	-
+people	🫦	biting lip	-
+people	👶	baby	-
+people	🧒	child	-
+people	👦	boy	-
+people	👧	girl	-
+people	🧑	person	-
+people	👱	person: blond hair	-
+people	👨	man	-
+people	🧔	person: beard	-
+people	👩	woman	-
+people	🧓	older person	-
+people	👴	old man	-
+people	👵	old woman	-
+animals	🐶	dog face	dog puppy pet
+animals	🐱	cat face	cat kitty pet
+animals	🐭	mouse face	-
+animals	🐹	hamster	-
+animals	🐰	rabbit face	-
+animals	🦊	fox	fox
+animals	🐻	bear	-
+animals	🐼	panda	-
+animals	🐻‍❄️	polar bear	-
+animals	🐨	koala	-
+animals	🐯	tiger face	-
+animals	🦁	lion	-
+animals	🐮	cow face	-
+animals	🐷	pig face	-
+animals	🐸	frog	-
+animals	🐵	monkey face	-
+animals	🐔	chicken	-
+animals	🐧	penguin	-
+animals	🐦	bird	-
+animals	🐤	baby chick	-
+animals	🦆	duck	-
+animals	🦅	eagle	-
+animals	🦉	owl	-
+animals	🦇	bat	-
+animals	🐺	wolf	-
+animals	🐗	boar	-
+animals	🐴	horse face	-
+animals	🦄	unicorn	-
+animals	🐝	honeybee	-
+animals	🐛	bug	-
+animals	🦋	butterfly	butterfly
+animals	🐌	snail	-
+animals	🐞	lady beetle	-
+animals	🐜	ant	-
+animals	🪰	fly	-
+animals	🪲	beetle	-
+animals	🕷️	spider	-
+animals	🦂	scorpion	-
+animals	🐢	turtle	-
+animals	🐍	snake	-
+animals	🦎	lizard	-
+animals	🦖	T-Rex	-
+animals	🦕	sauropod	-
+animals	🐙	octopus	-
+animals	🦑	squid	-
+animals	🦐	shrimp	-
+animals	🦞	lobster	-
+animals	🦀	crab	-
+animals	🐡	blowfish	-
+animals	🐠	tropical fish	-
+animals	🐟	fish	-
+animals	🐬	dolphin	-
+animals	🐳	spouting whale	-
+animals	🐋	whale	-
+animals	🦈	shark	-
+animals	🐊	crocodile	-
+animals	🐅	tiger	-
+animals	🐆	leopard	-
+animals	🦓	zebra	-
+animals	🦍	gorilla	-
+animals	🦧	orangutan	-
+animals	🐘	elephant	-
+animals	🦛	hippopotamus	-
+animals	🦏	rhinoceros	-
+animals	🐪	camel	-
+animals	🦒	giraffe	-
+animals	🦘	kangaroo	-
+animals	🐉	dragon	-
+animals	🌵	cactus	-
+animals	🎄	Christmas tree	-
+animals	🌲	evergreen tree	-
+animals	🌳	deciduous tree	-
+animals	🌴	palm tree	-
+animals	🌱	seedling	plant sprout grow
+animals	🌿	herb	-
+animals	☘️	shamrock	-
+animals	🍀	four leaf clover	-
+animals	🎍	pine decoration	-
+animals	🪴	potted plant	-
+animals	🎋	tanabata tree	-
+animals	🍃	leaf fluttering in wind	-
+animals	🍂	fallen leaf	-
+animals	🍁	maple leaf	-
+animals	🍄	mushroom	-
+animals	🐚	spiral shell	-
+animals	🪨	rock	-
+animals	🌾	sheaf of rice	-
+animals	💐	bouquet	-
+animals	🌷	tulip	-
+animals	🌹	rose	-
+animals	🌻	sunflower	-
+animals	🌼	blossom	-
+animals	🌸	cherry blossom	-
+animals	🌺	hibiscus	-
+animals	☀️	sun	-
+animals	🌤️	sun behind small cloud	-
+animals	⛅	sun behind cloud	-
+animals	🌥️	sun behind large cloud	-
+animals	☁️	cloud	cloud sync backup
+animals	🌧️	cloud with rain	-
+animals	⛈️	cloud with lightning and rain	-
+animals	🌩️	cloud with lightning	-
+animals	🌨️	cloud with snow	-
+animals	❄️	snowflake	-
+animals	☃️	snowman	-
+animals	🔥	fire	fire hot flame
+animals	💧	droplet	-
+animals	🌊	water wave	-
+food	🍏	green apple	-
+food	🍎	red apple	-
+food	🍐	pear	-
+food	🍊	tangerine	-
+food	🍋	lemon	-
+food	🍌	banana	-
+food	🍉	watermelon	-
+food	🍇	grapes	-
+food	🍓	strawberry	-
+food	🫐	blueberries	-
+food	🍈	melon	-
+food	🍒	cherries	-
+food	🍑	peach	-
+food	🥭	mango	-
+food	🍍	pineapple	-
+food	🥥	coconut	-
+food	🥝	kiwi fruit	-
+food	🍅	tomato	-
+food	🥑	avocado	-
+food	🍆	eggplant	-
+food	🥦	broccoli	-
+food	🌽	ear of corn	-
+food	🌶️	hot pepper	-
+food	🧄	garlic	-
+food	🧅	onion	-
+food	🥔	potato	-
+food	🍠	roasted sweet potato	-
+food	🥐	croissant	-
+food	🥯	bagel	-
+food	🍞	bread	-
+food	🥖	baguette bread	-
+food	🥨	pretzel	-
+food	🧀	cheese wedge	-
+food	🥚	egg	-
+food	🍳	cooking	-
+food	🧈	butter	-
+food	🥞	pancakes	-
+food	🧇	waffle	-
+food	🥓	bacon	-
+food	🥩	cut of meat	-
+food	🍗	poultry leg	-
+food	🍖	meat on bone	-
+food	🌭	hot dog	-
+food	🍔	hamburger	-
+food	🍟	french fries	-
+food	🍕	pizza	-
+food	🥪	sandwich	-
+food	🌮	taco	-
+food	🌯	burrito	-
+food	🥗	green salad	-
+food	🥘	shallow pan of food	-
+food	🍝	spaghetti	-
+food	🍜	steaming bowl	-
+food	🍲	pot of food	-
+food	🍛	curry rice	-
+food	🍣	sushi	-
+food	🍱	bento box	-
+food	🥟	dumpling	-
+food	🍤	fried shrimp	-
+food	🍙	rice ball	-
+food	🍚	cooked rice	-
+food	🍘	rice cracker	-
+food	🍢	oden	-
+food	🥮	moon cake	-
+food	🍦	soft ice cream	-
+food	🍧	shaved ice	-
+food	🍨	ice cream	-
+food	🍩	doughnut	-
+food	🍪	cookie	-
+food	🎂	birthday cake	-
+food	🍰	shortcake	-
+food	🧁	cupcake	-
+food	🥧	pie	-
+food	🍫	chocolate bar	-
+food	🍬	candy	-
+food	🍭	lollipop	-
+food	🍮	custard	-
+food	🍯	honey pot	-
+food	☕	hot beverage	-
+food	🍵	teacup without handle	-
+food	🧃	beverage box	-
+food	🥤	cup with straw	-
+food	🧋	bubble tea	-
+food	🍺	beer mug	-
+food	🍻	clinking beer mugs	-
+food	🥂	clinking glasses	-
+food	🍷	wine glass	-
+food	🥃	tumbler glass	-
+food	🍸	cocktail glass	-
+food	🍹	tropical drink	-
+activities	⚽	soccer ball	-
+activities	🏀	basketball	-
+activities	🏈	american football	-
+activities	⚾	baseball	-
+activities	🥎	softball	-
+activities	🎾	tennis	-
+activities	🏐	volleyball	-
+activities	🥏	flying disc	-
+activities	🎱	pool 8 ball	-
+activities	🪀	yo-yo	-
+activities	🏓	ping pong	-
+activities	🏸	badminton	-
+activities	🏒	ice hockey	-
+activities	🏑	field hockey	-
+activities	🥍	lacrosse	-
+activities	🏏	cricket game	-
+activities	🪃	boomerang	-
+activities	🥅	goal net	-
+activities	⛳	flag in hole	-
+activities	🪁	kite	-
+activities	🏹	bow and arrow	-
+activities	🎣	fishing pole	-
+activities	🤿	diving mask	-
+activities	🥊	boxing glove	-
+activities	🥋	martial arts uniform	-
+activities	🎽	running shirt	-
+activities	🛹	skateboard	-
+activities	🛼	roller skate	-
+activities	🛷	sled	-
+activities	⛸️	ice skate	-
+activities	🥌	curling stone	-
+activities	🎿	skis	-
+activities	🏂	snowboarder	-
+activities	🏋️	person lifting weights	-
+activities	🤺	person fencing	-
+activities	🧗	person climbing	-
+activities	🎯	bullseye	-
+activities	🎮	video game	game controller play
+activities	🕹️	joystick	-
+activities	🎰	slot machine	-
+activities	🎲	game die	-
+activities	🧩	puzzle piece	-
+activities	♟️	chess pawn	-
+activities	🎭	performing arts	-
+activities	🎨	artist palette	art palette paint design
+activities	🧵	thread	-
+activities	🪡	sewing needle	-
+activities	🧶	yarn	-
+activities	🎼	musical score	-
+activities	🎤	microphone	-
+activities	🎧	headphone	-
+activities	🎷	saxophone	-
+activities	🎸	guitar	-
+activities	🎹	musical keyboard	-
+activities	🎺	trumpet	-
+activities	🎻	violin	-
+activities	🥁	drum	-
+activities	🎬	clapper board	movie video cinema
+activities	🏆	trophy	-
+activities	🥇	1st place medal	-
+activities	🥈	2nd place medal	-
+activities	🥉	3rd place medal	-
+activities	🏅	sports medal	-
+activities	🎖️	military medal	-
+activities	🎫	ticket	-
+activities	🎟️	admission tickets	-
+activities	🎪	circus tent	-
+activities	🎠	carousel horse	-
+activities	🎡	ferris wheel	-
+activities	🎢	roller coaster	-
+objects	💻	laptop	laptop computer code dev
+objects	🖥️	desktop computer	desktop monitor pc
+objects	🖨️	printer	-
+objects	⌨️	keyboard	-
+objects	🖱️	computer mouse	-
+objects	💽	computer disk	-
+objects	💾	floppy disk	-
+objects	💿	optical disk	-
+objects	📀	dvd	-
+objects	📷	camera	camera photo picture
+objects	📸	camera with flash	-
+objects	📹	video camera	-
+objects	🎥	movie camera	-
+objects	📽️	film projector	-
+objects	📱	mobile phone	-
+objects	☎️	telephone	-
+objects	📞	telephone receiver	-
+objects	📟	pager	-
+objects	📺	television	-
+objects	📻	radio	-
+objects	🎙️	studio microphone	-
+objects	⏱️	stopwatch	-
+objects	⏰	alarm clock	-
+objects	🕰️	mantelpiece clock	-
+objects	⌛	hourglass done	-
+objects	📡	satellite antenna	-
+objects	🔋	battery	-
+objects	🪫	low battery	-
+objects	🔌	electric plug	-
+objects	💡	light bulb	-
+objects	🔦	flashlight	-
+objects	🕯️	candle	-
+objects	💸	money with wings	-
+objects	💵	dollar banknote	-
+objects	💰	money bag	-
+objects	💳	credit card	-
+objects	💎	gem stone	-
+objects	⚖️	balance scale	-
+objects	🧰	toolbox	-
+objects	🔧	wrench	-
+objects	🔨	hammer	-
+objects	⚒️	hammer and pick	-
+objects	🛠️	hammer and wrench	tools wrench build repair
+objects	⚙️	gear	settings gear config
+objects	🧱	brick	-
+objects	🧲	magnet	-
+objects	🔫	water pistol	-
+objects	💣	bomb	-
+objects	🧨	firecracker	-
+objects	🗡️	dagger	-
+objects	⚔️	crossed swords	-
+objects	🛡️	shield	-
+objects	🔮	crystal ball	-
+objects	🧿	nazar amulet	-
+objects	💈	barber pole	-
+objects	⚗️	alembic	-
+objects	🔭	telescope	-
+objects	🔬	microscope	-
+objects	💊	pill	-
+objects	💉	syringe	-
+objects	🩸	drop of blood	-
+objects	🧬	dna	-
+objects	🔑	key	key password auth
+objects	🗝️	old key	-
+objects	🚪	door	-
+objects	📦	package	package box archive build
+objects	🏷️	label	tag label
+objects	📫	closed mailbox with raised flag	-
+objects	📬	open mailbox with raised flag	-
+objects	📮	postbox	-
+objects	📜	scroll	-
+objects	📄	page facing up	document page file
+objects	📊	bar chart	-
+objects	📈	chart increasing	-
+objects	📉	chart decreasing	-
+objects	📅	calendar	-
+objects	📆	tear-off calendar	-
+objects	🗃️	card file box	-
+objects	📋	clipboard	-
+objects	📁	file folder	folder directory files
+objects	📂	open file folder	open folder files
+objects	🗂️	card index dividers	-
+objects	🗞️	rolled-up newspaper	-
+objects	📰	newspaper	-
+objects	📓	notebook	-
+objects	📕	closed book	-
+objects	📗	green book	-
+objects	📘	blue book	-
+objects	📚	books	books study docs library
+objects	📖	open book	-
+objects	🔖	bookmark	-
+objects	🔗	link	-
+objects	📎	paperclip	-
+objects	✂️	scissors	-
+objects	🖊️	pen	-
+objects	🖋️	fountain pen	-
+objects	📝	memo	note write edit draft
+objects	✏️	pencil	-
+objects	🔍	magnifying glass tilted left	-
+objects	🔎	magnifying glass tilted right	-
+objects	🔒	locked	lock security private
+objects	🔓	unlocked	unlock open
+objects	🔏	locked with pen	-
+objects	🔐	locked with key	-
+symbols	❤️	red heart	heart love red favorite
+symbols	🧡	orange heart	-
+symbols	💛	yellow heart	-
+symbols	💚	green heart	heart green
+symbols	💙	blue heart	heart blue
+symbols	💜	purple heart	heart purple
+symbols	🖤	black heart	-
+symbols	🤍	white heart	-
+symbols	🤎	brown heart	-
+symbols	💔	broken heart	-
+symbols	❣️	heart exclamation	-
+symbols	💕	two hearts	-
+symbols	💞	revolving hearts	-
+symbols	💓	beating heart	-
+symbols	💗	growing heart	-
+symbols	💖	sparkling heart	-
+symbols	💘	heart with arrow	-
+symbols	💝	heart with ribbon	-
+symbols	💟	heart decoration	-
+symbols	☮️	peace symbol	-
+symbols	✝️	latin cross	-
+symbols	☪️	star and crescent	-
+symbols	🕉️	om	-
+symbols	☸️	wheel of dharma	-
+symbols	✡️	star of David	-
+symbols	🔯	dotted six-pointed star	-
+symbols	🕎	menorah	-
+symbols	☯️	yin yang	-
+symbols	☦️	orthodox cross	-
+symbols	🛐	place of worship	-
+symbols	⛎	Ophiuchus	-
+symbols	♈	Aries	-
+symbols	♉	Taurus	-
+symbols	♊	Gemini	-
+symbols	♋	Cancer	-
+symbols	♌	Leo	-
+symbols	♍	Virgo	-
+symbols	♎	Libra	-
+symbols	♏	Scorpio	-
+symbols	♐	Sagittarius	-
+symbols	♑	Capricorn	-
+symbols	♒	Aquarius	-
+symbols	♓	Pisces	-
+symbols	🆔	ID button	-
+symbols	⚛️	atom symbol	-
+symbols	🉑	Japanese “acceptable” button	-
+symbols	☢️	radioactive	-
+symbols	☣️	biohazard	-
+symbols	📴	mobile phone off	-
+symbols	📳	vibration mode	-
+symbols	🈶	Japanese “not free of charge” button	-
+symbols	🈚	Japanese “free of charge” button	-
+symbols	🈸	Japanese “application” button	-
+symbols	🈺	Japanese “open for business” button	-
+symbols	🈷️	Japanese “monthly amount” button	-
+symbols	✴️	eight-pointed star	-
+symbols	🆚	VS button	-
+symbols	💮	white flower	-
+symbols	🉐	Japanese “bargain” button	-
+symbols	㊙️	Japanese “secret” button	-
+symbols	㊗️	Japanese “congratulations” button	-
+symbols	🈴	Japanese “passing grade” button	-
+symbols	🈵	Japanese “no vacancy” button	-
+symbols	🈹	Japanese “discount” button	-
+symbols	🈲	Japanese “prohibited” button	-
+symbols	🅰️	A button (blood type)	-
+symbols	🅱️	B button (blood type)	-
+symbols	🆎	AB button (blood type)	-
+symbols	🆑	CL button	-
+symbols	🅾️	O button (blood type)	-
+symbols	🆘	SOS button	-
+symbols	❌	cross mark	-
+symbols	⭕	hollow red circle	-
+symbols	🛑	stop sign	-
+symbols	⛔	no entry	-
+symbols	📛	name badge	-
+symbols	🚫	prohibited	blocked stop ban
+symbols	💯	hundred points	-
+symbols	💢	anger symbol	-
+symbols	♨️	hot springs	-
+symbols	🚷	no pedestrians	-
+symbols	🚯	no littering	-
+symbols	🚳	no bicycles	-
+symbols	🚱	non-potable water	-
+symbols	🔞	no one under eighteen	-
+symbols	📵	no mobile phones	-
+symbols	🚭	no smoking	-
+symbols	❗	red exclamation mark	-
+symbols	❕	white exclamation mark	-
+symbols	❓	red question mark	-
+symbols	❔	white question mark	-
+symbols	‼️	double exclamation mark	-
+symbols	⁉️	exclamation question mark	-
+symbols	🔅	dim button	-
+symbols	🔆	bright button	-
+symbols	〽️	part alternation mark	-
+symbols	⚠️	warning	warning alert caution
+symbols	🚸	children crossing	-
+symbols	🔱	trident emblem	-
+symbols	⚜️	fleur-de-lis	-
+symbols	🔰	Japanese symbol for beginner	-
+symbols	♻️	recycling symbol	-
+symbols	✅	check mark button	check done verified approved
+symbols	🈯	Japanese “reserved” button	-
+symbols	💹	chart increasing with yen	-
+symbols	❇️	sparkle	-
+symbols	✳️	eight-spoked asterisk	-
+symbols	❎	cross mark button	-
+symbols	🌐	globe with meridians	-
+symbols	💠	diamond with a dot	-
+symbols	Ⓜ️	circled M	-
+symbols	🌀	cyclone	-
+symbols	💤	ZZZ	-
+symbols	🏧	ATM sign	-
+symbols	🚾	water closet	-
+symbols	♿	wheelchair symbol	-
+symbols	🅿️	P button	-
+symbols	🈳	Japanese “vacancy” button	-
+symbols	🈂️	Japanese “service charge” button	-
+symbols	🛂	passport control	-
+symbols	🛃	customs	-
+symbols	🛄	baggage claim	-
+symbols	🛅	left luggage	-
+symbols	🚹	men’s room	-
+symbols	🚺	women’s room	-
+symbols	🚼	baby symbol	-
+symbols	🚻	restroom	-
+symbols	🚮	litter in bin sign	-
+symbols	🎦	cinema	-
+symbols	📶	antenna bars	-
+symbols	🈁	Japanese “here” button	-
+symbols	🆖	NG button	-
+symbols	🆗	OK button	-
+symbols	🆙	UP! button	-
+symbols	🆒	COOL button	-
+symbols	🆕	NEW button	-
+symbols	🆓	FREE button	-
+symbols	🔟	keycap: 10	-
+symbols	🔢	input numbers	-
+symbols	#️⃣	keycap: #	-
+symbols	*️⃣	keycap: *	-
+symbols	0️⃣	keycap: 0	-
+symbols	1️⃣	keycap: 1	-
+symbols	2️⃣	keycap: 2	-
+symbols	3️⃣	keycap: 3	-
+symbols	4️⃣	keycap: 4	-
+symbols	5️⃣	keycap: 5	-
+symbols	6️⃣	keycap: 6	-
+symbols	7️⃣	keycap: 7	-
+symbols	8️⃣	keycap: 8	-
+symbols	9️⃣	keycap: 9	-
+symbols	🔘	radio button	-
+symbols	🔴	red circle	-
+symbols	🟠	orange circle	-
+symbols	🟡	yellow circle	-
+symbols	🟢	green circle	-
+symbols	🔵	blue circle	-
+symbols	🟣	purple circle	-
+symbols	⚫	black circle	-
+symbols	⚪	white circle	-
+symbols	🟤	brown circle	-
+symbols	🔺	red triangle pointed up	-
+symbols	🔻	red triangle pointed down	-
+symbols	🔸	small orange diamond	-
+symbols	🔹	small blue diamond	-
+symbols	🔶	large orange diamond	-
+symbols	🔷	large blue diamond	-
+symbols	🔳	white square button	-
+symbols	🔲	black square button	-
+symbols	▪️	black small square	-
+symbols	▫️	white small square	-
+symbols	◾	black medium-small square	-
+symbols	◽	white medium-small square	-
+symbols	◼️	black medium square	-
+symbols	◻️	white medium square	-
+symbols	🟥	red square	-
+symbols	🟧	orange square	-
+symbols	🟨	yellow square	-
+symbols	🟩	green square	-
+symbols	🟦	blue square	-
+symbols	🟪	purple square	-
+symbols	⬛	black large square	-
+symbols	⬜	white large square	-
+symbols	🟫	brown square	-
+symbols	⭐	star	star favorite
+symbols	🌟	glowing star	sparkle star glow
+symbols	🎉	party popper	party celebrate
+objects	💼	briefcase	briefcase work office business
+objects	🎵	musical note	music audio note
+objects	🎓	graduation cap	school university graduation study
+objects	📌	pushpin	pin bookmark
+animals	🌍	globe showing Europe-Africa	earth globe world web
+animals	⚡	high voltage	lightning fast power bolt
+travel	🚀	rocket	rocket launch space ship fast
+travel	🏠	house	home house
+travel	🚲	bicycle	-
+travel	🚗	automobile	-
+travel	✈️	airplane	-
+travel	🚅	bullet train	-
+travel	🏁	chequered flag	-
+travel	🏳️‍🌈	rainbow flag	-
+travel	🏴‍☠️	pirate flag	-
+travel	🇮🇳	flag: India	-
+travel	🇺🇸	flag: United States	-
+travel	🇬🇧	flag: United Kingdom	-
+travel	🇨🇦	flag: Canada	-
+travel	🇯🇵	flag: Japan	-
+people	👩🏽‍💻	woman technologist: medium skin tone	-
+people	🧑‍💻	technologist	-
+people	👍🏽	thumbs up: medium skin tone	-
+people	👨‍👩‍👧‍👦	family: man, woman, girl, boy	-

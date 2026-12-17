@@ -37,9 +37,15 @@ pub enum Channel {
     CoverSize,
     CoverX,
     CoverY,
+    CoverRotation,
     StickerSize,
     StickerX,
     StickerY,
+    StickerRotation,
+    TextSize,
+    TextX,
+    TextY,
+    TextRotation,
     Opacity,
 }
 
@@ -50,9 +56,10 @@ impl Channel {
             Self::Saturation => "Saturation",
             Self::Lightness => "Lightness",
             Self::CoverSize => "Zoom",
-            Self::StickerSize => "Size",
-            Self::CoverX | Self::StickerX => "Horizontal",
-            Self::CoverY | Self::StickerY => "Vertical",
+            Self::StickerSize | Self::TextSize => "Size",
+            Self::CoverRotation | Self::StickerRotation | Self::TextRotation => "Rotation",
+            Self::CoverX | Self::StickerX | Self::TextX => "Horizontal",
+            Self::CoverY | Self::StickerY | Self::TextY => "Vertical",
             Self::Opacity => "Opacity",
         }
     }
@@ -62,6 +69,10 @@ impl Channel {
             Self::Hue => (0, 359),
             Self::CoverSize => (20, 300),
             Self::StickerSize => (15, 100),
+            Self::TextSize => (35, 270),
+            Self::CoverRotation | Self::StickerRotation | Self::TextRotation => (-180, 180),
+            Self::TextX => (-110, 110),
+            Self::TextY => (-90, 90),
             Self::CoverX | Self::CoverY | Self::StickerX | Self::StickerY => (-100, 100),
             _ => (0, 100),
         }
@@ -84,6 +95,12 @@ impl Channel {
             Self::StickerX => d.sticker_offset_x,
             Self::StickerY => d.sticker_offset_y,
             Self::Opacity => d.sticker_opacity * 100.,
+            Self::CoverRotation => d.cover_rotation_deg.unwrap_or_default(),
+            Self::StickerRotation => d.sticker_rotation_deg.unwrap_or_default(),
+            Self::TextSize => d.text_scale.unwrap_or(1.) * 100.,
+            Self::TextX => d.text_offset_x.unwrap_or_default(),
+            Self::TextY => d.text_offset_y.unwrap_or_default(),
+            Self::TextRotation => d.text_rotation_deg.unwrap_or_default(),
         }
         .round() as i32
     }
@@ -101,13 +118,24 @@ impl Channel {
             Self::StickerX => d.sticker_offset_x = v,
             Self::StickerY => d.sticker_offset_y = v,
             Self::Opacity => d.sticker_opacity = v / 100.,
+            Self::CoverRotation => d.cover_rotation_deg = Some(v),
+            Self::StickerRotation => d.sticker_rotation_deg = Some(v),
+            Self::TextSize => d.text_scale = Some(v / 100.),
+            Self::TextX => d.text_offset_x = Some(v),
+            Self::TextY => d.text_offset_y = Some(v),
+            Self::TextRotation => d.text_rotation_deg = Some(v),
         }
     }
 
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Hue => "°",
-            Self::CoverX | Self::CoverY | Self::StickerX | Self::StickerY => "px",
+            Self::Hue | Self::CoverRotation | Self::StickerRotation | Self::TextRotation => "°",
+            Self::CoverX
+            | Self::CoverY
+            | Self::StickerX
+            | Self::StickerY
+            | Self::TextX
+            | Self::TextY => "px",
             _ => "%",
         }
     }
@@ -290,7 +318,7 @@ impl Target {
 
     /// Keep the desktop confirmation dialog usable even for large drops.
     /// The preceding destination manager lists every selected root.
-    fn review_paths(&self) -> String {
+    pub fn review_paths(&self) -> String {
         let mut lines: Vec<_> = self
             .roots
             .iter()
@@ -425,6 +453,7 @@ impl Change {
             Self::Recover { .. } => "Keep recorded changes?".into(),
         }
     }
+    #[cfg(test)]
     pub fn details(&self) -> String {
         match self {
             Self::Paint {

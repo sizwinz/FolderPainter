@@ -82,6 +82,9 @@ jobs:
       - name: Build the native preview
         run: cargo build --manifest-path native/Cargo.toml --locked --release --bin FolderPainter-GPUI
 
+      - name: Check the packaged Windows icon and GPUI manifest
+        run: python native/tests/check_windows_icon.py native/target/release/FolderPainter-GPUI.exe src-tauri/icons/icon.ico
+
       - name: Smoke test the preview window
         if: github.event_name == 'workflow_dispatch' && inputs.smoke_test
         timeout-minutes: 2

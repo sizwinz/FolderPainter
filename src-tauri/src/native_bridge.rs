@@ -602,12 +602,18 @@ impl NativeBridge {
                 "Unsupported design version. The original icon has not been changed.".into(),
             );
         }
-        if (source["badgeText"].as_str().is_some_and(|s| !s.is_empty())
-            && source["nativeBadgeVersion"] != 1)
-            || ["selectedVectorId", "selectedEmoji"]
-                .iter()
-                .any(|key| source[key].as_str().is_some_and(|s| !s.is_empty()))
-        {
+        let native = source["nativeDesignerVersion"] == 1;
+        let has_vector = source["selectedVectorId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty());
+        let has_emoji = source
+            .get("selectedEmoji")
+            .or_else(|| source.get("selected_emoji"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let has_legacy_badge = source["badgeText"].as_str().is_some_and(|s| !s.is_empty())
+            && source["nativeBadgeVersion"] != 1;
+        if has_vector || has_legacy_badge || (has_emoji && !native) {
             return Err("Open this emoji, vector or text design in the original editor to preserve its layers.".into());
         }
         let mut normalized =
@@ -620,8 +626,11 @@ impl NativeBridge {
         // The legacy editor persisted its vector brush color even when a
         // custom raster sticker was selected. Applying that brush to a PNG
         // would turn its colored pixels into a white silhouette on reopen.
-        if source["nativeDesignerVersion"] != 1 && source.get("stickerTintHex").is_some() {
+        if !native && source.get("stickerTintHex").is_some() {
             normalized["sticker_tint_hex"] = Value::Null;
+        }
+        if !has_emoji {
+            normalized["selected_emoji"] = Value::Null;
         }
         // Built-in packs predate the v1 desktop document layout.
         if source["base"].is_object() {
@@ -736,6 +745,34 @@ impl NativeBridge {
             ..Default::default()
         })?;
         Ok(saved.icon)
+    }
+
+    /// Move a local saved design to a new immutable icon asset. Folders
+    /// already painted and Undo continue to use the previous bytes.
+    pub fn update_saved_design(
+        &self,
+        icon_id: &str,
+        options: &DesignOptions,
+        badge_text: &str,
+    ) -> Result<LibraryIconView, String> {
+        let _guard = self.lock()?;
+        let existing = self.library_icon(icon_id)?;
+        if existing.provider_id != "local-library" || existing.source_type != "designed" {
+            return Err("This icon is not a local design. Save a new copy instead.".into());
+        }
+        let original = existing.design_json.as_deref().ok_or_else(|| {
+            "This icon has no editable design. Save a new copy instead.".to_string()
+        })?;
+        // Don't erase unsupported legacy layer styles by replacing a design
+        // that could not be safely loaded in this editor.
+        Self::load_design(original)?;
+        let options = prepare_design(options)?;
+        let doc = design_document(&options, badge_text)?;
+        let (ico, preview) = icon_designer::render_designed_icon_bytes(&options)?;
+        let updated =
+            self.store()
+                .update_designed_library_icon(icon_id, None, ico, Some(preview), doc)?;
+        Ok(updated.icon)
     }
 
     pub fn apply_design(
@@ -1010,13 +1047,20 @@ const DESIGN_FIELDS: &[(&str, &str)] = &[
     ("cover_scale", "coverScale"),
     ("cover_offset_x", "coverOffsetX"),
     ("cover_offset_y", "coverOffsetY"),
+    ("cover_rotation_deg", "coverRotationDeg"),
     ("sticker_data_url", "customStickerDataUrl"),
+    ("selected_emoji", "selectedEmoji"),
     ("sticker_scale", "stickerScale"),
     ("sticker_offset_x", "stickerOffsetX"),
     ("sticker_offset_y", "stickerOffsetY"),
     ("sticker_opacity", "stickerOpacity"),
     ("sticker_tint_hex", "stickerTintHex"),
+    ("sticker_rotation_deg", "stickerRotationDeg"),
     ("text_overlay_data_url", "textOverlayDataUrl"),
+    ("text_scale", "textScale"),
+    ("text_offset_x", "textOffsetX"),
+    ("text_offset_y", "textOffsetY"),
+    ("text_rotation_deg", "textRotationDeg"),
     ("show_base", "showBase"),
     ("show_cover", "showCover"),
     ("show_sticker", "showSticker"),
@@ -1041,6 +1085,7 @@ fn design_document(options: &DesignOptions, badge_text: &str) -> Result<String, 
 
 fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
     validate_hsl(options.hue, options.saturation, options.lightness)?;
+    icon_designer::validate_layer_transforms(options)?;
     let mut prepared = options.clone();
     for (path, data, cover) in [
         (
@@ -1094,6 +1139,14 @@ fn prepare_design(options: &DesignOptions) -> Result<DesignOptions, String> {
             }
         }
         *data = Some(icon_convert::encode_rgba_preview_data_url(&rgba)?);
+    }
+    if let Some(emoji) = prepared.selected_emoji.as_deref() {
+        if emoji.len() > 128 || emoji.trim().is_empty() || emoji.chars().any(char::is_control) {
+            return Err("Choose a single emoji sticker.".into());
+        }
+        if prepared.sticker_data_url.is_none() {
+            return Err("Render the emoji sticker before saving or applying this design.".into());
+        }
     }
     Ok(prepared)
 }
@@ -1613,6 +1666,191 @@ mod tests {
         );
         let doc = bridge.current_design(&folder).unwrap().design_json.unwrap();
         assert_eq!(NativeBridge::badge_text(&doc).as_deref(), Some("v1"));
+    }
+
+    fn png_pixels(data: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(data).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn native_layers_reopen_with_exact_preview_save_apply_and_undo_pixels() {
+        let (temp, bridge, folder) = isolated();
+        let cover_path = temp.path().join("wide cover.png");
+        let cover = image::RgbaImage::from_fn(80, 40, |x, y| {
+            image::Rgba([x as u8 * 3, y as u8 * 6, 170, 255])
+        });
+        cover.save(&cover_path).unwrap();
+        let sticker = image::RgbaImage::from_pixel(40, 40, image::Rgba([240, 150, 22, 245]));
+        let text = image::RgbaImage::from_fn(256, 256, |x, y| {
+            if (140..157).contains(&x) && (125..155).contains(&y) {
+                image::Rgba([245, 249, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let design = NativeBridge::prepare_design(&DesignOptions {
+            custom_cover_path: Some(path_text(&cover_path).unwrap().to_owned()),
+            cover_fit_mode: Some("contain".into()),
+            cover_scale: Some(1.25),
+            cover_offset_x: Some(5.0),
+            cover_rotation_deg: Some(35.5),
+            sticker_data_url: Some(color_icons::encode_png_data_url(&sticker).unwrap()),
+            selected_emoji: Some("🧪".into()),
+            sticker_rotation_deg: Some(22.0),
+            text_overlay_data_url: Some(color_icons::encode_png_data_url(&text).unwrap()),
+            text_scale: Some(1.7),
+            text_offset_x: Some(4.5),
+            text_offset_y: Some(12.75),
+            text_rotation_deg: Some(-47.0),
+            ..Default::default()
+        })
+        .unwrap();
+        fs::remove_file(cover_path).unwrap();
+
+        let before = NativeBridge::preview_design_canvas(&design).unwrap();
+        assert_eq!(
+            png_pixels(&NativeBridge::preview_design(&design).unwrap()),
+            before
+        );
+        let saved = bridge.save_design_with_badge(&design, "Roadmap").unwrap();
+        bridge.set_favorite(&saved.id, true).unwrap();
+        let saved_ico = fs::read(&saved.file_path).unwrap();
+        assert_eq!(
+            icon_convert::decode_image_bytes_sniffed(&saved_ico).unwrap(),
+            before
+        );
+        let applied = bridge
+            .apply_library(&folder, &saved.id, false, true)
+            .unwrap();
+        assert_eq!(applied.status, "completed");
+        assert_eq!(
+            fs::read(folder.join(undo::PORTABLE_ICON_FILENAME)).unwrap(),
+            saved_ico
+        );
+        let paths = bridge.store().paths.clone();
+        drop(bridge);
+
+        let bridge = NativeBridge::open_with_paths(paths).unwrap();
+        let reopened = bridge.current_design(&folder).unwrap();
+        let document = reopened.design_json.as_deref().unwrap();
+        let mut reloaded = NativeBridge::load_design(document).unwrap();
+        assert_eq!(
+            NativeBridge::badge_text(document).as_deref(),
+            Some("Roadmap")
+        );
+        assert_eq!(reloaded.selected_emoji.as_deref(), Some("🧪"));
+        assert_eq!(reloaded.cover_rotation_deg, Some(35.5));
+        assert_eq!(reloaded.sticker_rotation_deg, Some(22.0));
+        assert_eq!(reloaded.text_offset_y, Some(12.75));
+        assert_eq!(reloaded.text_rotation_deg, Some(-47.0));
+        assert_eq!(reloaded.text_overlay_data_url, design.text_overlay_data_url);
+        assert_eq!(
+            NativeBridge::preview_design_canvas(&reloaded).unwrap(),
+            before
+        );
+
+        reloaded.text_rotation_deg = Some(75.0);
+        reloaded.text_scale = Some(2.2);
+        let after = NativeBridge::preview_design_canvas(&reloaded).unwrap();
+        assert_ne!(before, after);
+        let updated = bridge
+            .update_saved_design(&saved.id, &reloaded, "Roadmap")
+            .unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert!(updated.is_favorite);
+        assert_ne!(updated.file_path, saved.file_path);
+        assert_eq!(fs::read(&saved.file_path).unwrap(), saved_ico);
+        assert_eq!(
+            fs::read(folder.join(undo::PORTABLE_ICON_FILENAME)).unwrap(),
+            saved_ico
+        );
+        let current = bridge.current_design(&folder).unwrap().design_json.unwrap();
+        assert_eq!(
+            NativeBridge::load_design(&current)
+                .unwrap()
+                .text_rotation_deg,
+            Some(-47.0)
+        );
+
+        let applied = bridge
+            .apply_library(&folder, &updated.id, false, true)
+            .unwrap();
+        assert_eq!(
+            png_pixels(&bridge.current_icon_preview(&folder).unwrap().unwrap()),
+            after
+        );
+        assert_eq!(
+            bridge.undo(Some(&applied.operation_id)).unwrap().status,
+            "completed"
+        );
+        assert_eq!(
+            png_pixels(&bridge.current_icon_preview(&folder).unwrap().unwrap()),
+            before
+        );
+        let restored = bridge.current_design(&folder).unwrap().design_json.unwrap();
+        assert_eq!(
+            NativeBridge::load_design(&restored)
+                .unwrap()
+                .text_rotation_deg,
+            Some(-47.0)
+        );
+        assert_eq!(bridge.redo().unwrap().status, "completed");
+        assert_eq!(
+            png_pixels(&bridge.current_icon_preview(&folder).unwrap().unwrap()),
+            after
+        );
+    }
+
+    #[test]
+    fn legacy_transform_defaults_remain_neutral_without_inventing_legacy_text_art() {
+        let image = image::RgbaImage::from_pixel(20, 30, image::Rgba([170, 44, 200, 255]));
+        let url = color_icons::encode_png_data_url(&image).unwrap();
+        let mut doc = json!({
+            "version": 1, "hue": 170.0,
+            "coverDataUrl": url,
+            "coverScale": 1.4, "coverOffsetX": 17.0, "coverOffsetY": -12.0,
+            "selectedEmoji": null
+        });
+        let legacy = NativeBridge::load_design(&doc.to_string()).unwrap();
+        assert_eq!(legacy.cover_scale, Some(1.4));
+        assert_eq!(legacy.cover_offset_x, Some(17.0));
+        assert_eq!(legacy.cover_offset_y, Some(-12.0));
+        assert_eq!(legacy.cover_rotation_deg, None);
+        assert_eq!(legacy.text_scale, None);
+        assert_eq!(legacy.text_rotation_deg, None);
+        doc["badgeText"] = json!("Legacy Type");
+        doc["badgeFont"] = json!("A user-selected system font");
+        doc["badgeItalic"] = json!(true);
+        assert!(
+            NativeBridge::load_design(&doc.to_string())
+                .unwrap_err()
+                .contains("original editor")
+        );
+
+        let native_emoji_without_raster = json!({
+            "version": 1, "nativeDesignerVersion": 1, "hue": 170.0,
+            "selectedEmoji": "🧪"
+        });
+        assert!(
+            NativeBridge::load_design(&native_emoji_without_raster.to_string())
+                .unwrap_err()
+                .contains("Render the emoji")
+        );
+    }
+
+    #[test]
+    fn invalid_transforms_do_not_create_an_icon_or_an_undo_entry() {
+        let (_tmp, bridge, folder) = isolated();
+        let design = DesignOptions {
+            text_scale: Some(0.0),
+            ..Default::default()
+        };
+        assert!(bridge.apply_design(&folder, &design, false, true).is_err());
+        assert!(bridge.save_design(&design).is_err());
+        assert!(!folder.join("desktop.ini").exists());
+        assert!(!folder.join(undo::PORTABLE_ICON_FILENAME).exists());
+        assert!(!bridge.history().unwrap().can_undo);
+        assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
     }
 
     #[test]

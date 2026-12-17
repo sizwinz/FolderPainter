@@ -156,12 +156,9 @@ mod tests {
         assert!(!entries.categories.is_empty());
         let next = ResultsPage::fetch("", None, 1, LIGHT_INK).unwrap();
         assert_ne!(entries.tiles[0].0.id, next.tiles[0].0.id);
-        assert!(
-            entries
-                .tiles
-                .iter()
-                .all(|(_, image)| matches!(image, Picture::Encoded(png) if png.bytes.starts_with(b"\x89PNG")))
-        );
+        assert!(entries.tiles.iter().all(
+            |(_, image)| matches!(image, Picture::Encoded(png) if png.bytes.starts_with(b"\x89PNG"))
+        ));
         assert!(ResultsPage::fetch("", None, usize::MAX, LIGHT_INK).is_err());
     }
     #[test]
