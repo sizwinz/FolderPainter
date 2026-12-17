@@ -11,6 +11,47 @@ use tempfile::NamedTempFile;
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
+pub(crate) const PERSONAL_COMMUNITY_SOURCE: &str = "personal_community_testing";
+const PERSONAL_NO_EXPORT_PREFIX: &str = "community_personal_test_no_pack_v1:";
+
+#[cfg(feature = "personal-community-testing")]
+pub(crate) fn personal_no_export_key(sha: &str) -> String {
+    format!("{PERSONAL_NO_EXPORT_PREFIX}{sha}")
+}
+
+fn block_personal_community_export(
+    store: &StorageStore,
+    selected: &[LibraryIconView],
+) -> Result<(), String> {
+    if selected.iter().any(|icon| {
+        icon.source_type == PERSONAL_COMMUNITY_SOURCE
+            || icon.provider_id.starts_with("community-personal:")
+    }) {
+        return Err("Personal-test community icons cannot be exported in a folder pack.".into());
+    }
+    // Refuse byte-identical aliases as well as marked icon rows. This
+    // applies in all builds and from both the native export and CLI.
+    let conn = store.connect()?;
+    let mut stmt = conn
+        .prepare("SELECT substr(key, ?1) FROM app_meta WHERE key GLOB ?2 AND value = '1'")
+        .map_err(|e| format!("Couldn’t review pack export eligibility: {e}"))?;
+    let hashes = stmt
+        .query_map(
+            rusqlite::params![
+                (PERSONAL_NO_EXPORT_PREFIX.len() + 1) as i64,
+                format!("{PERSONAL_NO_EXPORT_PREFIX}*")
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|e| format!("Couldn’t review pack export eligibility: {e}"))?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(|e| format!("Couldn’t read pack export restrictions: {e}"))?;
+    if selected.iter().any(|icon| hashes.contains(&icon.sha256)) {
+        return Err("Personal-test community artwork cannot be exported in a folder pack.".into());
+    }
+    Ok(())
+}
+
 pub fn inspect_export_with_store(
     store: &StorageStore,
     collection_id: Option<&str>,
@@ -121,6 +162,7 @@ fn resolve_export_icons(
             selected.len()
         ));
     }
+    block_personal_community_export(store, &selected)?;
     selected.sort_by_key(|a| a.display_name.to_lowercase());
     Ok(selected)
 }

@@ -455,7 +455,7 @@ struct GitHubTreeEntry {
     entry_type: String,
 }
 
-fn humanize_label(raw: &str) -> String {
+pub(crate) fn humanize_label(raw: &str) -> String {
     let words: Vec<String> = raw
         .split(['_', '-', ' '])
         .filter(|part| !part.is_empty())
@@ -478,7 +478,7 @@ fn humanize_label(raw: &str) -> String {
     }
 }
 
-fn format_category_title(slug: &str) -> String {
+pub(crate) fn format_category_title(slug: &str) -> String {
     match slug {
         "ai" => "AI & Machine Learning".to_string(),
         "development" => "Development".to_string(),

@@ -98,6 +98,10 @@ impl Studio {
             .child(column().gap(px(4.))
                 .child(heading("Community Gallery"))
                 .child(self.hint("Folder icons from approved community sources, separate from Offline Icons and Starter Packs.")));
+        #[cfg(feature = "personal-community-testing")]
+        {
+            main = main.child(self.personal_community_view(cx));
+        }
         let Some(page) = state.page.as_ref() else {
             return main
                 .child(

@@ -12,6 +12,8 @@ pub use community::{
     install_community_pack_with_store,
 };
 pub(crate) use export::build_export_pack_bytes;
+#[cfg(feature = "personal-community-testing")]
+pub(crate) use export::{PERSONAL_COMMUNITY_SOURCE, personal_no_export_key};
 pub use export::{export_pack_with_store, inspect_export_with_store};
 pub use install::{
     detach_pack_icon_with_store, install_builtin_pack_with_store, install_pack_bytes_with_store,

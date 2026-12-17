@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(all(feature = "installed-shell", feature = "personal-community-testing"))]
+compile_error!("Personal community testing cannot be combined with installed-shell.");
+
 mod community_gallery;
 mod emoji_picker;
 mod gallery_browse;
@@ -127,6 +130,8 @@ enum Cmd {
     CancelLibraryReview,
     Section(symbols::Section),
     Community(community_gallery::Action),
+    #[cfg(feature = "personal-community-testing")]
+    PersonalCommunity(views::personal_community::Action),
     GallerySource(Option<String>),
     GalleryReset,
     GalleryPage(usize),
@@ -289,6 +294,8 @@ struct Studio {
     gallery_query: Entity<TextInput>,
     gallery: gallery_browse::Gallery,
     community: community_gallery::CommunityGallery,
+    #[cfg(feature = "personal-community-testing")]
+    personal_community: views::personal_community::State,
     symbols: symbols::Symbols,
     target: Option<Target>,
     portable: bool,
@@ -464,6 +471,8 @@ impl Studio {
             gallery_query,
             gallery: gallery_browse::Gallery::default(),
             community: community_gallery::CommunityGallery::new(cx),
+            #[cfg(feature = "personal-community-testing")]
+            personal_community: Default::default(),
             symbols: symbols::Symbols::for_grid(symbol_grid),
             target: None,
             portable: false,
@@ -1858,6 +1867,8 @@ impl Studio {
             Cmd::LibraryPage(n) => self.library.page = n,
             Cmd::Section(section) => self.show_section(section, cx),
             Cmd::Community(action) => self.command_community(action, window, cx),
+            #[cfg(feature = "personal-community-testing")]
+            Cmd::PersonalCommunity(action) => self.command_personal_community(action, cx),
             Cmd::BackPacks => self.show_section(symbols::Section::Packs, cx),
             Cmd::PackDestination(destination) => {
                 if let pack_hub::Screen::Import(draft) = &mut self.pack_hub.screen {
