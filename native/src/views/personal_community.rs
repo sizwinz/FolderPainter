@@ -20,7 +20,7 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) provider: Option<Provider>,
-    query: Option<Entity<TextInput>>,
+    pub(super) query: Option<Entity<TextInput>>,
     notice: bool,
     access: Option<PersonalAccess>,
     catalog: Option<PersonalCatalog>,

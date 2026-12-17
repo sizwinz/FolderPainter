@@ -344,6 +344,15 @@ impl Studio {
     }
 
     fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
+        #[cfg(feature = "personal-community-testing")]
+        if self
+            .personal_community
+            .query
+            .as_ref()
+            .is_some_and(|field| field.focus_handle(cx).is_focused(w))
+        {
+            return true;
+        }
         self.emoji_picker.is_some()
             || self.pack_hub.has_focus(w, cx)
             || self.community.has_focus(w, cx)
@@ -419,6 +428,13 @@ impl Render for Studio {
         let t = self.theme;
         self.pack_hub.theme_fields(t.dark, cx);
         self.library_admin.theme_fields(t.dark, cx);
+        self.community
+            .query
+            .update(cx, |field, cx| field.set_dark(t.dark, cx));
+        #[cfg(feature = "personal-community-testing")]
+        if let Some(query) = &self.personal_community.query {
+            query.update(cx, |field, cx| field.set_dark(t.dark, cx));
+        }
         self.placement_field
             .update(cx, |field, cx| field.set_dark(t.dark, cx));
         if let Some(picker) = &self.emoji_picker {
@@ -601,9 +617,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
                 this.command(Cmd::Go(Page::Community), w, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenPacks, w, cx| {
-                this.command(Cmd::Go(Page::Community), w, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
                 this.command(Cmd::Go(Page::Settings), w, cx)
             }))
