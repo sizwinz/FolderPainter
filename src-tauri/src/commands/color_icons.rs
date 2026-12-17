@@ -16,7 +16,7 @@ pub struct PresetColor {
     pub lightness: f32,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn list_preset_colors() -> Vec<PresetColor> {
     vec![
         PresetColor {
@@ -265,7 +265,7 @@ pub fn build_preset_ico_bytes(
     encode_multi_res_ico(&img256).map_err(|e| format!("Failed to encode ICO file: {}", e))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn get_default_folder_preview() -> Result<String, String> {
     let b64 = base64_encode(DEFAULT_WINDOWS_FOLDER_PNG);
     Ok(format!("data:image/png;base64,{}", b64))
@@ -328,6 +328,7 @@ pub fn generate_color_icon_to_dir(
     })
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn generate_color_icon(
     hue: f32,

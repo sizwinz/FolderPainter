@@ -312,6 +312,7 @@ pub fn convert_or_import_icon_to_dir(
     })
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -360,6 +361,7 @@ pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String>
     encode_rgba_preview_data_url(&rgba)
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || get_icon_preview_data_url_sync(&icon_path))

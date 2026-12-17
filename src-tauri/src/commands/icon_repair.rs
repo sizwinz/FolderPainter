@@ -1,3 +1,4 @@
+#[cfg(feature = "tauri-shell")]
 use crate::shell::notify;
 use std::fs;
 use std::path::Path;
@@ -29,6 +30,7 @@ pub fn repair_icon_cache_in_dir(local_app_data: &Path) -> u32 {
     cleaned_files
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn repair_icon_cache() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {

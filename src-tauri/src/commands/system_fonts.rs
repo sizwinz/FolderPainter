@@ -49,6 +49,7 @@ pub fn list_system_font_families() -> Result<Vec<String>, String> {
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn list_system_fonts() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(list_system_font_families)

@@ -75,7 +75,7 @@ fn load_community_index_raw(
     let active_policy = match policy {
         Some(p) => p.clone(),
         None => {
-            let parsed_url = tauri::Url::parse(trimmed)
+            let parsed_url = url::Url::parse(trimmed)
                 .map_err(|e| format!("Invalid community catalog URL: {e}"))?;
             let host = parsed_url
                 .host_str()
@@ -307,7 +307,7 @@ where
                     dl_trimmed,
                     &DownloadPolicy {
                         allowed_hosts: {
-                            let tmp_u = tauri::Url::parse(dl_trimmed)
+                            let tmp_u = url::Url::parse(dl_trimmed)
                                 .map_err(|e| format!("Invalid pack download URL: {e}"))?;
                             vec![tmp_u.host_str().unwrap_or_default().to_string()]
                         },

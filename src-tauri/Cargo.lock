@@ -1064,6 +1064,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "ureq",
+ "url",
  "uuid",
  "windows 0.60.0",
  "zip",

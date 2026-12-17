@@ -2,7 +2,8 @@ mod manifest;
 mod msix;
 mod registry;
 mod sync;
-use sync::{get_context_menu_status_blocking, provision_default_or_pinned_manifest};
+#[cfg(any(feature = "tauri-shell", windows))]
+use sync::provision_default_or_pinned_manifest;
 
 pub use manifest::{
     build_manifest_with_config, pinned_menu_icons_from_store, provision_context_menu_files,
@@ -19,18 +20,25 @@ pub use registry::{
     remove_classic_registry_under, write_classic_registry_under,
 };
 pub use sync::{
-    apply_startup_context_menu_sync, register_classic_cli_if_allowed,
-    sync_active_context_menu_pins, sync_context_menu_from_store, uninstall_cleanup_cli,
+    apply_startup_context_menu_sync, get_context_menu_status_blocking,
+    register_classic_cli_if_allowed, sync_active_context_menu_pins, sync_context_menu_from_store,
+    uninstall_cleanup_cli,
 };
 
+#[cfg(feature = "tauri-shell")]
 use crate::commands::color_icons::list_preset_colors;
+#[cfg(feature = "tauri-shell")]
 use crate::commands::undo::UndoManagerState;
+#[cfg(feature = "tauri-shell")]
 use crate::shell::notify;
-use crate::storage::library::{ContextMenuConfig, LibraryIconView, LibraryQuery};
+#[cfg(feature = "tauri-shell")]
+use crate::storage::library::LibraryQuery;
+use crate::storage::library::{ContextMenuConfig, LibraryIconView};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "tauri-shell")]
 use tauri::{AppHandle, Manager, State};
 
 pub(super) const APP_ICO_BYTES: &[u8] = include_bytes!("../../../icons/icon.ico");
@@ -288,6 +296,7 @@ pub struct ContextMenuCustomizationState {
     pub preset_colors: Vec<crate::commands::color_icons::PresetColor>,
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMenuStatus, String> {
     let resource_dir = app.path().resource_dir().ok();
@@ -296,6 +305,7 @@ pub async fn get_context_menu_status(app: tauri::AppHandle) -> Result<ContextMen
         .map_err(|e| format!("Failed to check context menu status: {}", e))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn set_context_menu_mode(
     app: tauri::AppHandle,
@@ -353,6 +363,7 @@ pub async fn set_context_menu_mode(
     .map_err(|e| format!("Failed to update context menu mode: {}", e))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn get_context_menu_customization(
     state: State<'_, UndoManagerState>,
@@ -403,6 +414,7 @@ pub async fn get_context_menu_customization(
     .map_err(|e| format!("Failed loading context menu customization: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn save_context_menu_customization(
     config: ContextMenuConfig,
@@ -420,6 +432,7 @@ pub async fn save_context_menu_customization(
     .map_err(|e| format!("Failed saving context menu customization: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn reorder_pinned_menu_icons(
     ordered_icon_ids: Vec<String>,
@@ -437,6 +450,7 @@ pub async fn reorder_pinned_menu_icons(
     .map_err(|e| format!("Failed reordering pinned menu icons: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn unpin_missing_menu_icons(
     app: AppHandle,
@@ -453,6 +467,7 @@ pub async fn unpin_missing_menu_icons(
     .map_err(|e| format!("Failed removing missing pinned icons: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub async fn refresh_explorer_shell(
     app: AppHandle,

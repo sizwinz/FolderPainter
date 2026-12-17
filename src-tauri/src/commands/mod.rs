@@ -8,6 +8,7 @@ pub mod icon_import;
 pub mod icon_library;
 pub mod icon_repair;
 pub mod iconify;
+#[cfg(feature = "tauri-shell")]
 pub mod library;
 #[cfg(test)]
 pub mod nsis_assets;
@@ -15,4 +16,5 @@ pub mod packs;
 pub mod providers;
 pub mod system_fonts;
 pub mod undo;
+#[cfg(feature = "tauri-shell")]
 pub mod window_theme;

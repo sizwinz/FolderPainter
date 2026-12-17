@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+#[cfg(feature = "tauri-shell")]
 use tauri::{AppHandle, Emitter, State};
 
 pub const PROVIDER_DISABLED_MSG: &str = "This online icon catalog is disabled because its API and asset redistribution terms are unverified. Use offline Color & HSL presets, Custom Icon Designer, or Import Icons & Images.";
@@ -199,9 +200,8 @@ pub fn is_disallowed_ip(ip: &IpAddr) -> bool {
     }
 }
 
-pub fn validate_remote_url(raw_url: &str, policy: &DownloadPolicy) -> Result<tauri::Url, String> {
-    let parsed =
-        tauri::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid remote URL: {e}"))?;
+pub fn validate_remote_url(raw_url: &str, policy: &DownloadPolicy) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid remote URL: {e}"))?;
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Remote URLs with embedded credentials are not allowed".to_string());
@@ -1005,6 +1005,7 @@ pub fn fetch_upstream_icons(
     })
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn fetch_collections(
     state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
@@ -1022,6 +1023,7 @@ pub async fn fetch_collections(
     .map_err(|e| format!("Collections task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn fetch_icons(
     offset: u32,
@@ -1119,6 +1121,7 @@ pub fn download_and_convert_icon_with_dir(
     Ok(out_path.to_string_lossy().to_string())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn download_and_convert_icon(
     url: String,
@@ -1178,6 +1181,7 @@ pub fn load_catalog_cache(
     serde_json::from_str::<CatalogResponse>(&content).ok()
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn clear_icon_cache(
     state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
@@ -1620,6 +1624,7 @@ pub fn delete_offline_downloaded_collection_with_store(
     Ok(())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn download_gallery_collection_offline(
     collection_id: String,
@@ -1671,11 +1676,13 @@ pub async fn download_gallery_collection_offline(
     .map_err(|e| format!("Offline pack download task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub fn cancel_offline_pack_download(cancel_state: State<'_, OfflinePackCancelState>) {
     cancel_state.cancel();
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn list_offline_downloaded_collections(
     state: State<'_, crate::commands::undo::UndoManagerState>,
@@ -1688,6 +1695,7 @@ pub async fn list_offline_downloaded_collections(
     .map_err(|e| format!("List offline packs task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn delete_offline_downloaded_collection(
     collection_id: String,
@@ -1701,6 +1709,7 @@ pub async fn delete_offline_downloaded_collection(
     .map_err(|e| format!("Delete offline pack task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn open_offline_pack_folder(
     collection_id: String,
@@ -1839,8 +1848,6 @@ mod tests {
 
     #[test]
     fn test_unverified_provider_is_explicitly_disabled() {
-        let rt = tauri::async_runtime::handle();
-        let _ = rt;
         // Validate strict policy rejects FolderIco endpoints cleanly
         let strict = DownloadPolicy::production_strict();
         let err = validate_remote_url("https://api.folderico.com/v1/icons/windows/win11", &strict)

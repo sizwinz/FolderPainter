@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "tauri-shell")]
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1380,6 +1381,7 @@ pub fn recover_interrupted_with_store(
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 fn emit_progress_throttled(
     app: &AppHandle,
     last_emit: &mut std::time::Instant,
@@ -1402,6 +1404,7 @@ fn emit_progress_throttled(
     }
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_icon_tracked(
@@ -1429,6 +1432,7 @@ pub async fn apply_icon_tracked(
     .await
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_icon_batch_tracked(
@@ -1474,6 +1478,7 @@ pub async fn apply_icon_batch_tracked(
     .map_err(|e| format!("Background task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn restore_icon_tracked(
     folder_path: String,
@@ -1485,6 +1490,7 @@ pub async fn restore_icon_tracked(
     restore_icon_batch_tracked(vec![folder_path], recursive, app, state, cancel_state).await
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn restore_icon_batch_tracked(
     folder_paths: Vec<String>,
@@ -1520,6 +1526,7 @@ pub async fn restore_icon_batch_tracked(
     .map_err(|e| format!("Background task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub fn cancel_current_operation(
     cancel_state: State<'_, OperationCancelState>,
@@ -1528,6 +1535,7 @@ pub fn cancel_current_operation(
     Ok(())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn undo_last(
     force: Option<bool>,
@@ -1542,6 +1550,7 @@ pub async fn undo_last(
     .map_err(|e| format!("Undo task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn redo_last(
     force: Option<bool>,
@@ -1556,6 +1565,7 @@ pub async fn redo_last(
     .map_err(|e| format!("Redo task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn undo_specific(
     entry_id: String,
@@ -1571,6 +1581,7 @@ pub async fn undo_specific(
     .map_err(|e| format!("Selective undo task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn recover_interrupted_operation(
     operation_id: String,
@@ -1585,6 +1596,7 @@ pub async fn recover_interrupted_operation(
     .map_err(|e| format!("Recovery task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn dismiss_history_entry(
     operation_id: String,
@@ -1596,6 +1608,7 @@ pub async fn dismiss_history_entry(
         .map_err(|e| format!("Dismiss task error: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn get_undo_state(state: State<'_, UndoManagerState>) -> Result<UndoStateInfo, String> {
     let service = state.inner().clone();

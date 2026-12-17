@@ -277,7 +277,7 @@ pub fn apply_startup_context_menu_sync(
     }
 }
 
-pub(super) fn get_context_menu_status_blocking(
+pub fn get_context_menu_status_blocking(
     resource_dir: Option<PathBuf>,
 ) -> Result<ContextMenuStatus, String> {
     let settings_path = get_settings_path()?;

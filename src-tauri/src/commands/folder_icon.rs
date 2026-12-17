@@ -15,6 +15,7 @@ pub fn take_launch_folder_inner(state: &LaunchFolderState) -> Option<String> {
     state.0.lock().ok().and_then(|mut guard| guard.take())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub fn take_launch_folder(state: tauri::State<'_, LaunchFolderState>) -> Option<String> {
     take_launch_folder_inner(&state)
@@ -26,6 +27,7 @@ pub fn take_launch_import_inner(state: &LaunchImportState) -> Option<String> {
     state.0.lock().ok().and_then(|mut guard| guard.take())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub fn take_launch_import_folder(state: tauri::State<'_, LaunchImportState>) -> Option<String> {
     take_launch_import_inner(&state)
@@ -102,7 +104,7 @@ pub fn restore_icon(folder_path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn get_current_icon(folder_path: String) -> Result<Option<String>, String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() {
@@ -112,6 +114,7 @@ pub fn get_current_icon(folder_path: String) -> Result<Option<String>, String> {
         .map_err(|e| format!("Failed to read desktop.ini: {}", e))
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn get_folder_current_icon_preview(
     folder_path: String,
@@ -244,6 +247,7 @@ pub fn resolve_folder_design_with_store(
     })
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn get_folder_current_design(
     folder_path: String,

@@ -13,18 +13,32 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "folderpainter"
 path = "src/main.rs"
+required-features = ["tauri-shell"]
 
 [[bin]]
 name = "folderpainter-cli"
 path = "src/bin/folderpainter_cli.rs"
 
+# A native shell can reuse the Windows engine without linking WebView2 or Tauri.
+[features]
+default = ["tauri-shell"]
+tauri-shell = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-process",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-single-instance",
+]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
-tauri-plugin-dialog = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -54,7 +68,8 @@ windows = { version = "0.60", features = [
     "Win32_System_Console",
 ] }
 ureq = { version = "3.5.0" }
-tauri-plugin-process = "2"
+url = "2"
+tauri-plugin-process = { version = "2", optional = true }
 
 [profile.release]
 codegen-units = 1
@@ -64,5 +79,5 @@ panic = "abort"
 strip = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }

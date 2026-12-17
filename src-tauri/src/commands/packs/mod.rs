@@ -1,4 +1,5 @@
 mod archive;
+#[cfg(feature = "tauri-shell")]
 use archive::read_pack_file_checked;
 mod community;
 mod export;
@@ -16,12 +17,15 @@ pub use install::{
     uninstall_pack_with_store,
 };
 
+#[cfg(feature = "tauri-shell")]
 use crate::commands::builtin_packs::BuiltinPackSummary;
+#[cfg(feature = "tauri-shell")]
 use crate::commands::context_menu::sync_active_context_menu_pins;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "tauri-shell")]
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Managed cancellation handle for pack installation tasks.
@@ -408,6 +412,7 @@ pub(super) fn validate_optional_http_url(label: &str, raw: Option<&str>) -> Resu
     Ok(())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_preview_archive(
     archive_path: String,
@@ -421,6 +426,7 @@ pub async fn pack_preview_archive(
     .map_err(|e| format!("Pack preview task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_install_archive(
     options: PackInstallOptions,
@@ -458,11 +464,13 @@ pub async fn pack_install_archive(
     .map_err(|e| format!("Pack install task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command]
 pub fn pack_cancel_install(cancel_state: State<'_, PackInstallCancelState>) {
     cancel_state.cancel();
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_inspect_export(
     collection_id: Option<String>,
@@ -483,6 +491,7 @@ pub async fn pack_inspect_export(
     .map_err(|e| format!("Pack export inspect task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_export_archive(
     options: PackExportOptions,
@@ -494,6 +503,7 @@ pub async fn pack_export_archive(
         .map_err(|e| format!("Pack export task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_list_installed(
     state: State<'_, crate::commands::undo::UndoManagerState>,
@@ -504,6 +514,7 @@ pub async fn pack_list_installed(
         .map_err(|e| format!("Pack list task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_set_state(
     pack_id: String,
@@ -523,6 +534,7 @@ pub async fn pack_set_state(
     .map_err(|e| format!("Pack state update failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_detach_icon(
     icon_id: String,
@@ -534,6 +546,7 @@ pub async fn pack_detach_icon(
         .map_err(|e| format!("Pack icon detach failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_uninstall(
     pack_id: String,
@@ -553,6 +566,7 @@ pub async fn pack_uninstall(
     .map_err(|e| format!("Pack uninstall task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_list_builtin(
     state: State<'_, crate::commands::undo::UndoManagerState>,
@@ -563,6 +577,7 @@ pub async fn pack_list_builtin(
         .map_err(|e| format!("Built-in pack list task failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_install_builtin(
     pack_id: String,
@@ -584,6 +599,7 @@ pub async fn pack_install_builtin(
     .map_err(|e| format!("Built-in pack install failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_browse_community(
     index_source: Option<String>,
@@ -605,6 +621,7 @@ pub async fn pack_browse_community(
     .map_err(|e| format!("Community catalog browse failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn pack_install_community(
     pack_id: String,

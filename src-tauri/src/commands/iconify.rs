@@ -1,6 +1,7 @@
-use crate::commands::icon_library::{
-    DownloadPolicy, OfflinePackCancelState, OfflinePackProgressPayload, download_remote_bytes,
-};
+use crate::commands::icon_library::{DownloadPolicy, download_remote_bytes};
+#[cfg(feature = "tauri-shell")]
+use crate::commands::icon_library::{OfflinePackCancelState, OfflinePackProgressPayload};
+#[cfg(feature = "tauri-shell")]
 use crate::commands::undo::UndoManagerState;
 use crate::storage::db::StorageStore;
 use crate::storage::library::sha256_hex;
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+#[cfg(feature = "tauri-shell")]
 use tauri::{AppHandle, Emitter, State};
 
 pub const ICONIFY_API_BASE: &str = "https://api.iconify.design";
@@ -883,6 +885,7 @@ pub fn delete_offline_iconify_set_with_store(
     Ok(())
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn download_iconify_set_offline(
     prefix: String,
@@ -923,6 +926,7 @@ pub async fn download_iconify_set_offline(
     .map_err(|e| format!("Offline Iconify set download failed: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn list_offline_iconify_sets(
     state: State<'_, UndoManagerState>,
@@ -933,6 +937,7 @@ pub async fn list_offline_iconify_sets(
         .map_err(|e| format!("Failed listing offline Iconify sets: {e}"))?
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn delete_offline_iconify_set(
     prefix: String,
@@ -946,11 +951,12 @@ pub async fn delete_offline_iconify_set(
     .map_err(|e| format!("Failed removing offline Iconify set: {e}"))?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn online_list_icon_sets() -> Vec<OnlineIconSetSpec> {
     list_verified_online_sets()
 }
 
+#[cfg(feature = "tauri-shell")]
 #[tauri::command(async)]
 pub async fn online_search_icons(
     state: State<'_, UndoManagerState>,
