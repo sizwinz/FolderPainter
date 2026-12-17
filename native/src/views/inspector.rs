@@ -1,0 +1,517 @@
+use super::*;
+
+impl Studio {
+    fn slider(&self, cx: &Context<Self>, ch: Channel) -> Div {
+        let t = self.theme;
+        let value = ch.read(&self.design);
+        let (min, max) = ch.limits();
+        let original = hsla(
+            self.design.hue / 360.,
+            self.design.saturation,
+            self.design.lightness,
+            1.,
+        );
+        let geometry = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let box_for_draw = geometry.clone();
+        let bar = canvas(
+            move |b, _, _| box_for_draw.set(b),
+            move |b, _, w, _| {
+                let width = (f32::from(b.size.width) - 16.).max(1.);
+                let origin = b.origin.x + px(8.);
+                let y = b.origin.y + b.size.height * 0.5;
+                let progress = ((value - min) as f32 / (max - min) as f32).clamp(0., 1.);
+                let x = origin + px(width * progress);
+                let steps = if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness)
+                {
+                    64
+                } else {
+                    1
+                };
+                for i in 0..steps {
+                    let f = i as f32 / steps as f32;
+                    let col = match ch {
+                        Channel::Hue => hsla(f, 0.76, 0.55, 1.),
+                        Channel::Saturation => hsla(original.h, f, original.l, 1.),
+                        Channel::Lightness => hsla(original.h, original.s, f, 1.),
+                        _ => rgb(t.edge).into(),
+                    };
+                    w.paint_quad(fill(
+                        Bounds::new(
+                            point(origin + px(f * width), y - px(3.)),
+                            size(px(width / steps as f32 + 0.5), px(6.)),
+                        ),
+                        col,
+                    ));
+                }
+                if steps == 1 {
+                    w.paint_quad(fill(
+                        Bounds::new(
+                            point(origin, y - px(3.)),
+                            size(px(width * progress), px(6.)),
+                        ),
+                        rgb(t.primary),
+                    ));
+                }
+                w.paint_quad(
+                    fill(
+                        Bounds::new(point(x - px(8.), y - px(8.)), size(px(16.), px(16.))),
+                        rgb(t.panel),
+                    )
+                    .corner_radii(px(8.))
+                    .border_widths(px(2.))
+                    .border_color(rgb(t.ink)),
+                );
+            },
+        )
+        .size_full();
+        let position = move |x: Pixels| {
+            let b = geometry.get();
+            let fraction =
+                (f32::from(x - b.origin.x) - 8.) / (f32::from(b.size.width) - 16.).max(1.);
+            min + ((max - min) as f32 * fraction.clamp(0., 1.)).round() as i32
+        };
+        let down = position.clone();
+        let track = div()
+            .id(format!("slider-{ch:?}"))
+            .role(Role::Slider)
+            .focusable()
+            .tab_index(0)
+            .aria_label(ch.label())
+            .aria_numeric_value(value as f64)
+            .aria_min_numeric_value(min as f64)
+            .aria_max_numeric_value(max as f64)
+            .aria_numeric_value_step(1.)
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .cursor_pointer()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(t.panel))
+            .focus_visible(move |s| s.border_color(rgb(t.focus)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.slider = Some(ch);
+                    this.set_channel(ch, down(e.position.x), cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                if e.dragging() && this.slider == Some(ch) {
+                    this.set_channel(ch, position(e.position.x), cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                let step = if e.keystroke.modifiers.shift { 10 } else { 1 };
+                let value = ch.read(&this.design);
+                let v = match e.keystroke.key.as_str() {
+                    "left" | "down" => value - step,
+                    "right" | "up" => value + step,
+                    "home" => min,
+                    "end" => max,
+                    _ => return,
+                };
+                this.set_channel(ch, v, cx);
+                cx.stop_propagation();
+            }))
+            .child(bar);
+        column()
+            .flex_none()
+            .gap(px(0.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label(ch.label()))
+                    .child(self.hint(format!("{value}{}", ch.unit()))),
+            )
+            .child(row().child(track))
+    }
+
+    fn swatches(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let mut body = row().flex_wrap().gap(px(6.));
+        for (i, p) in self.presets.iter().enumerate() {
+            let on = self.design.hue == p.hue
+                && self.design.saturation == p.saturation
+                && self.design.lightness == p.lightness;
+            let mut cell = self
+                .action(cx, ("preset", i), p.name.clone(), Cmd::SelectColor(i), true)
+                .aria_selected(on)
+                .size(px(43.))
+                .flex_none()
+                .rounded(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .relative()
+                .when(on, |e| e.bg(rgb(t.soft)).border_color(rgb(t.ink)));
+            if let Some(pic) = self.swatches.get(i) {
+                cell = cell.child(img(pic.clone()).size(px(33.)));
+            } else {
+                cell = cell.child(div().size(px(22.)).rounded_full().bg(hsla(
+                    p.hue / 360.,
+                    p.saturation,
+                    p.lightness,
+                    1.,
+                )));
+            }
+            if on {
+                cell = cell.child(
+                    div()
+                        .absolute()
+                        .right(px(1.))
+                        .bottom(px(1.))
+                        .rounded_full()
+                        .bg(rgb(t.ink))
+                        .size(px(14.))
+                        .child(glyph(Glyph::Check, t.panel, 14.)),
+                );
+            }
+            body = body.child(cell);
+        }
+        body
+    }
+
+    fn color_fields(&self, cx: &Context<Self>) -> Div {
+        let label_text = self
+            .presets
+            .iter()
+            .find(|p| {
+                self.design.hue == p.hue
+                    && self.design.saturation == p.saturation
+                    && self.design.lightness == p.lightness
+            })
+            .map_or("Custom", |p| p.name.as_str());
+        column()
+            .gap(px(16.))
+            .flex_none()
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Presets"))
+                    .child(self.hint(label_text)),
+            )
+            .child(self.swatches(cx))
+            .child(self.divider())
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(label("Custom color"))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .child(div().w(px(106.)).child(self.hex.clone()))
+                            .child(self.button(
+                                cx,
+                                "hex",
+                                "Use hex",
+                                Cmd::CommitHex,
+                                Style::Normal,
+                                true,
+                            )),
+                    ),
+            )
+            .children(
+                [Channel::Hue, Channel::Saturation, Channel::Lightness]
+                    .into_iter()
+                    .map(|ch| self.slider(cx, ch)),
+            )
+    }
+
+    fn tools(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        self.segmented().flex_none().children(
+            [
+                (Layer::Label, "Label", Glyph::Label),
+                (Layer::Photo, "Photo", Glyph::Photo),
+                (Layer::Sticker, "Sticker", Glyph::Sticker),
+                (Layer::Color, "Color", Glyph::Paint),
+            ]
+            .map(|(layer, name, icon)| {
+                let on = layer == self.layer;
+                let fg = if on { t.ink } else { t.dim };
+                self.action(cx, name, name, Cmd::Layer(layer), true)
+                    .flex_1()
+                    .h(px(48.))
+                    .role(Role::Tab)
+                    .aria_selected(on)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .when(on, |el| {
+                        el.bg(rgb(if t.dark { 0x343a39 } else { 0xffffff }))
+                    })
+                    .child(glyph(icon, fg, 18.))
+                    .child(
+                        self.hint(name)
+                            .text_color(rgb(fg))
+                            .text_size(px(12.))
+                            .line_height(px(15.)),
+                    )
+            }),
+        )
+    }
+
+    fn label_fields(&self, cx: &Context<Self>) -> Div {
+        let has_text =
+            self.design.text_overlay_data_url.is_some() || !self.badge.read(cx).value().is_empty();
+        column()
+            .flex_none()
+            .gap(px(10.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Text or emoji"))
+                    .when(has_text, |e| {
+                        e.child(self.button(
+                            cx,
+                            "remove-label",
+                            "Remove",
+                            Cmd::RemoveLabel,
+                            Style::Ghost,
+                            true,
+                        ))
+                    }),
+            )
+            .child(self.badge.clone())
+            .child(self.hint("Up to 16 characters. Short labels stay readable in Explorer."))
+    }
+
+    fn image_fields(&self, cx: &Context<Self>, cover: bool) -> Div {
+        let has = if cover {
+            self.design.custom_cover_data_url.is_some()
+        } else {
+            self.design.sticker_data_url.is_some()
+        };
+        let layer = if cover { "photo" } else { "sticker" };
+        let pick = if cover { Pick::Cover } else { Pick::Sticker };
+        let remove = if cover {
+            Cmd::RemoveCover
+        } else {
+            Cmd::RemoveSticker
+        };
+        let action = if has { "Replace" } else { "Choose" };
+        let mut body = column()
+            .gap(px(13.))
+            .flex_none()
+            .child(label(if cover { "Photo cover" } else { "Sticker" }))
+            .child(self.hint(if cover {
+                "Your photo fills the front of the folder."
+            } else {
+                "Layer a transparent image over the folder."
+            }))
+            .child(
+                row()
+                    .child(
+                        self.button(
+                            cx,
+                            "choose-image",
+                            format!("{action} {layer}…"),
+                            Cmd::Pick(pick),
+                            Style::Normal,
+                            true,
+                        )
+                        .flex_1(),
+                    )
+                    .when(has, |e| {
+                        e.child(self.button(
+                            cx,
+                            "remove-image",
+                            "Remove",
+                            remove,
+                            Style::Ghost,
+                            true,
+                        ))
+                    }),
+            );
+        if has && cover {
+            let contain = self.design.cover_fit_mode.as_deref() == Some("contain");
+            body = body
+                .child(self.button(
+                    cx,
+                    "fit",
+                    if contain {
+                        "Fit: contain · switch to fill"
+                    } else {
+                        "Fit: fill · switch to contain"
+                    },
+                    Cmd::ToggleFit,
+                    Style::Normal,
+                    true,
+                ))
+                .children(
+                    [Channel::CoverSize, Channel::CoverX, Channel::CoverY]
+                        .into_iter()
+                        .map(|ch| self.slider(cx, ch)),
+                );
+        } else if has {
+            body = body
+                .child(self.button(
+                    cx,
+                    "tint",
+                    if self.design.sticker_tint_hex.is_some() {
+                        "Remove tint"
+                    } else {
+                        "Tint white"
+                    },
+                    Cmd::ToggleTint,
+                    Style::Normal,
+                    true,
+                ))
+                .children(
+                    [
+                        Channel::StickerSize,
+                        Channel::StickerX,
+                        Channel::StickerY,
+                        Channel::Opacity,
+                    ]
+                    .into_iter()
+                    .map(|ch| self.slider(cx, ch)),
+                );
+        }
+        body
+    }
+
+    fn layers(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let text = self.badge.read(cx).value();
+        let label_value = if !text.is_empty() {
+            text.to_owned()
+        } else if self.design.text_overlay_data_url.is_some() {
+            "Image label".into()
+        } else {
+            "Add text or emoji".into()
+        };
+        let mut list = column()
+            .gap(px(3.))
+            .flex_none()
+            .child(label("Layers").mb(px(7.)));
+        for (layer, icon, title, value) in [
+            (Layer::Label, Glyph::Label, "Label", label_value),
+            (
+                Layer::Sticker,
+                Glyph::Sticker,
+                "Sticker",
+                if self.design.sticker_data_url.is_some() {
+                    "Added"
+                } else {
+                    "Add sticker"
+                }
+                .into(),
+            ),
+            (
+                Layer::Photo,
+                Glyph::Photo,
+                "Cover",
+                if self.design.custom_cover_data_url.is_some() {
+                    "Added"
+                } else {
+                    "Add photo"
+                }
+                .into(),
+            ),
+            (
+                Layer::Color,
+                Glyph::Paint,
+                "Base",
+                self.committed_color().hex,
+            ),
+        ] {
+            list = list.child(
+                self.action(
+                    cx,
+                    format!("select-{layer:?}"),
+                    format!("Edit {title}"),
+                    Cmd::Layer(layer),
+                    true,
+                )
+                .h(px(38.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .px(px(8.))
+                .aria_selected(self.layer == layer)
+                .when(self.layer == layer, |el| el.bg(rgb(t.surface)))
+                .child(glyph(icon, t.dim, 17.))
+                .child(label(title))
+                .child(self.hint(value).flex_1().truncate().text_right())
+                .child(glyph(Glyph::Chevron, t.dim, 14.)),
+            );
+        }
+        list
+    }
+
+    pub(super) fn inspector(&self, cx: &Context<Self>, compact: bool) -> Div {
+        let create = self.page == Page::Create;
+        let can_reset = self.design.custom_cover_data_url.is_some()
+            || self.design.sticker_data_url.is_some()
+            || self.design.text_overlay_data_url.is_some()
+            || !self.badge.read(cx).value().is_empty();
+        let mut fields = column().gap(px(19.)).px(px(21.)).py(px(18.)).flex_none();
+        if create {
+            fields = fields
+                .child(self.tools(cx))
+                .child(match self.layer {
+                    Layer::Color => self.color_fields(cx),
+                    Layer::Label => self.label_fields(cx),
+                    Layer::Photo => self.image_fields(cx, true),
+                    Layer::Sticker => self.image_fields(cx, false),
+                })
+                .child(self.divider())
+                .child(self.layers(cx));
+        } else {
+            fields = fields.child(self.color_fields(cx));
+        }
+        let title = row()
+            .px(px(21.))
+            .h(px(60.))
+            .flex_none()
+            .justify_between()
+            .child(heading(if create {
+                "Create an icon"
+            } else {
+                "Folder color"
+            }))
+            .when(create && can_reset, |e| {
+                e.child(self.button(
+                    cx,
+                    "reset",
+                    "Start over",
+                    Cmd::NewDesign,
+                    Style::Ghost,
+                    true,
+                ))
+            });
+        self.group()
+            .when(!compact, |el| el.h_full())
+            .overflow_hidden()
+            .child(title)
+            .child(self.divider())
+            .child(
+                column()
+                    .id(format!("fields-{create}-{:?}", self.layer))
+                    .min_h_0()
+                    .when(!compact, |e| e.flex_1().overflow_y_scroll())
+                    .when(compact, |e| e.flex_none())
+                    .child(fields),
+            )
+            .child(self.divider())
+            .child(
+                row().px(px(21.)).py(px(14.)).flex_none().child(
+                    self.button(
+                        cx,
+                        "save",
+                        "Save to My Icons",
+                        Cmd::Save,
+                        Style::Normal,
+                        self.preview.is_some() && self.bridge.is_some() && !self.showing_before,
+                    )
+                    .flex_1()
+                    .h(px(37.)),
+                ),
+            )
+    }
+}

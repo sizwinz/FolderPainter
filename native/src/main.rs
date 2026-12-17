@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod glyph;
 mod input;
 mod label;
 mod model;
+mod sample;
 mod views;
 
 use folderpainter_lib::native_bridge::*;
@@ -19,7 +21,20 @@ use views::Theme;
 
 actions!(
     native,
-    [Next, Previous, ChooseFolder, ShowHistory, ReviewPaint]
+    [
+        Next,
+        Previous,
+        ChooseFolder,
+        ShowHistory,
+        ReviewPaint,
+        OpenColors,
+        OpenCreate,
+        OpenLibrary,
+        OpenPacks,
+        OpenSettings,
+        UndoChange,
+        RedoChange
+    ]
 );
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,12 +55,22 @@ enum Filter {
     Collection(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Layer {
+    Color,
+    Label,
+    Photo,
+    Sticker,
+}
+
 #[derive(Clone)]
 enum Cmd {
+    Layer(Layer),
+    Compare(bool),
     Go(Page),
     Pick(Pick),
     ClearTarget,
-    ToggleRecursive,
+    SetRecursive(bool),
     TogglePortable,
     SelectColor(usize),
     CommitHex,
@@ -64,6 +89,8 @@ enum Cmd {
     ToggleTint,
     RemoveLabel,
     NewDesign,
+    TrySample,
+    UndoSample,
     Paint,
     Restore,
     Undo(String),
@@ -77,6 +104,7 @@ enum Cmd {
     Reload,
     Reopen,
     ShowNotice,
+    DismissNotice,
 }
 
 #[derive(Default)]
@@ -108,6 +136,8 @@ struct Studio {
     settings: LibrarySettings,
     history: Option<UndoStateInfo>,
     page: Page,
+    layer: Layer,
+    showing_before: bool,
     presets: Vec<PresetColor>,
     swatches: Vec<Picture>,
     default_icon: Picture,
@@ -115,6 +145,7 @@ struct Studio {
     design: DesignOptions,
     choice: Choice,
     preview: Option<Picture>,
+    previous_frame: Option<Picture>,
     preview_job: Option<Task<()>>,
     hex: Entity<TextInput>,
     badge: Entity<TextInput>,
@@ -122,6 +153,7 @@ struct Studio {
     target: Option<Target>,
     portable: bool,
     prior: Option<Picture>,
+    sample: sample::Sample,
     library: Library,
     packs: Packs,
     notice: Notice,
@@ -159,10 +191,7 @@ impl Studio {
         })
         .detach();
         cx.subscribe(&badge, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Changed)
-                && this.page == Page::Create
-                && this.busy.is_none()
-            {
+            if matches!(event, InputEvent::Changed) && this.page == Page::Create {
                 this.choose_design(cx);
             }
         })
@@ -200,6 +229,8 @@ impl Studio {
             presets,
             swatches: vec![],
             page: Page::Colors,
+            layer: Layer::Label,
+            showing_before: false,
             default_icon: picture(
                 include_bytes!("../../src-tauri/assets/windows_default_folder.png").to_vec(),
             ),
@@ -207,6 +238,7 @@ impl Studio {
             design,
             choice: Choice::Color(base),
             preview: None,
+            previous_frame: None,
             preview_job: None,
             hex,
             badge,
@@ -214,9 +246,10 @@ impl Studio {
             target: None,
             portable: false,
             prior: None,
+            sample: sample::Sample::default(),
             library: Library::default(),
             packs: Packs::default(),
-            notice: Notice::Hint("Preview only. Choose a folder when you're ready.".into()),
+            notice: Notice::Quiet,
             busy: None,
             can_cancel: false,
             theme: Theme::new(false, false),
@@ -327,7 +360,11 @@ impl Studio {
 
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         // Dropping the previous foreground task keeps an older, slower render from winning.
-        self.preview = None;
+        self.showing_before = false;
+        // Retain only visual continuity; pending previews are never actionable.
+        if let Some(last) = self.preview.take() {
+            self.previous_frame = Some(last);
+        }
         let mut choice = self.choice.clone();
         self.preview_job = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -347,6 +384,7 @@ impl Studio {
                 .await;
             this.update(cx, |this, cx| {
                 this.preview_job = None;
+                this.previous_frame = None;
                 match result {
                     Ok((choice, png)) => {
                         this.choice = choice;
@@ -362,7 +400,7 @@ impl Studio {
     }
 
     fn choose_design(&mut self, cx: &mut Context<Self>) {
-        let text = self.badge.read(cx).value().to_owned();
+        let text = self.badge.read(cx).value().trim().to_owned();
         self.choice = Choice::Design(Box::new(self.design.clone()), text);
         self.refresh_preview(cx);
     }
@@ -381,6 +419,15 @@ impl Studio {
                 if !text.is_empty() {
                     d.text_overlay_data_url = None;
                 }
+                this.layer = if !text.is_empty() {
+                    Layer::Label
+                } else if d.sticker_data_url.is_some() {
+                    Layer::Sticker
+                } else if d.custom_cover_data_url.is_some() {
+                    Layer::Photo
+                } else {
+                    Layer::Color
+                };
                 this.design = d;
                 this.page = Page::Create;
                 this.badge
@@ -394,8 +441,24 @@ impl Studio {
         );
     }
     fn sync_hex(&self, cx: &mut Context<Self>) {
-        let c = color_for(&self.design);
-        self.hex.update(cx, |i, cx| i.set_value(&c.hex, cx));
+        let hex = self.committed_color().hex;
+        self.hex.update(cx, |i, cx| i.set_value(&hex, cx));
+    }
+    fn committed_color(&self) -> PresetColor {
+        // Named presets use rounded HSL. Keep their published color code
+        // consistent across the palette, editable field and Layers list.
+        self.presets
+            .iter()
+            .find(|p| {
+                (p.hue, p.saturation, p.lightness)
+                    == (
+                        self.design.hue,
+                        self.design.saturation,
+                        self.design.lightness,
+                    )
+            })
+            .cloned()
+            .unwrap_or_else(|| color_for(&self.design))
     }
     fn commit_hex(&mut self, cx: &mut Context<Self>) {
         match from_hex(self.hex.read(cx).value()) {
@@ -416,7 +479,7 @@ impl Studio {
         if self.page == Page::Create {
             self.choose_design(cx);
         } else {
-            self.choice = Choice::Color(color_for(&self.design));
+            self.choice = Choice::Color(self.committed_color());
             self.refresh_preview(cx);
         }
     }
@@ -548,7 +611,18 @@ impl Studio {
         }
     }
 
+    fn before_image(&self) -> &Picture {
+        if self.target.is_some() {
+            self.prior.as_ref().unwrap_or(&self.default_icon)
+        } else {
+            self.sample
+                .current()
+                .map_or(&self.default_icon, |(_, picture)| picture)
+        }
+    }
     fn update_target(&mut self, t: Target) {
+        self.showing_before = false;
+        self.sample.reset();
         self.prior = Some(
             t.current_png
                 .clone()
@@ -558,6 +632,7 @@ impl Studio {
         self.target = Some(t);
     }
     fn clear_target(&mut self) {
+        self.showing_before = false;
         self.target = None;
         self.prior = None;
     }
@@ -570,11 +645,7 @@ impl Studio {
             cx,
             move |b| Target::load(&b, path, recursive),
             |this, t, _| {
-                this.notice = Notice::Hint(format!(
-                    "{} · {}. Review before painting.",
-                    t.name(),
-                    t.scope()
-                ));
+                this.notice = Notice::Quiet;
                 this.update_target(t);
             },
         );
@@ -675,7 +746,7 @@ impl Studio {
         self.load_library(Filter::All, cx);
     }
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.preview.is_none() {
+        if self.preview.is_none() || self.showing_before {
             return;
         }
         match self.choice.clone() {
@@ -727,6 +798,7 @@ impl Studio {
     }
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
         self.slider = None;
+        self.showing_before = false;
         match p {
             Page::Library => self.load_library(Filter::All, cx),
             Page::Packs => self.run(
@@ -768,14 +840,18 @@ impl Studio {
         }
         match cmd {
             Cmd::Go(page) => self.go(page, cx),
+            Cmd::Layer(layer) => self.layer = layer,
+            Cmd::Compare(before) => self.showing_before = before,
             Cmd::Pick(what) => self.pick(what, cx),
             Cmd::ClearTarget => {
                 self.clear_target();
-                self.notice = Notice::Hint("Preview only. No destination selected.".into());
+                self.notice = Notice::Quiet;
             }
-            Cmd::ToggleRecursive => {
-                if let Some(t) = &self.target {
-                    self.select_target(t.path.clone(), !t.recursive, cx);
+            Cmd::SetRecursive(include) => {
+                if let Some(t) = &self.target
+                    && t.recursive != include
+                {
+                    self.select_target(t.path.clone(), include, cx);
                 }
             }
             Cmd::TogglePortable => self.portable = !self.portable,
@@ -910,8 +986,25 @@ impl Studio {
                 self.badge.update(cx, |i, cx| i.set_value("", cx));
                 self.choose_design(cx);
             }
+            // A virtual preview can never be promoted into a real operation.
+            // Choosing a destination is a separate action, followed by review.
+            Cmd::TrySample => {
+                if self.target.is_none()
+                    && !self.showing_before
+                    && let Some(image) = self.preview.as_ref()
+                    && self.sample.try_on(self.choice.label(), image)
+                {
+                    self.notice = Notice::Hint("Tried on the sample. No folders changed.".into());
+                }
+            }
+            Cmd::UndoSample => {
+                if self.target.is_none() && self.sample.undo() {
+                    self.notice = Notice::Hint("Sample change undone. No folders changed.".into());
+                }
+            }
             Cmd::Paint => {
                 if self.can_change()
+                    && !self.showing_before
                     && self.preview.is_some()
                     && let Some(t) = self.target.clone()
                 {
@@ -1016,6 +1109,7 @@ impl Studio {
             }
             Cmd::Reload => self.go(self.page, cx),
             Cmd::Reopen => self.open(None, cx),
+            Cmd::DismissNotice => self.notice = Notice::Quiet,
             Cmd::ShowNotice => {
                 let response = window.prompt(
                     PromptLevel::Info,
@@ -1049,6 +1143,14 @@ fn main() {
             KeyBinding::new("ctrl-o", ChooseFolder, None),
             KeyBinding::new("ctrl-h", ShowHistory, None),
             KeyBinding::new("ctrl-enter", ReviewPaint, None),
+            KeyBinding::new("ctrl-1", OpenColors, None),
+            KeyBinding::new("ctrl-2", OpenCreate, None),
+            KeyBinding::new("ctrl-3", OpenLibrary, None),
+            KeyBinding::new("ctrl-4", OpenPacks, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
+            KeyBinding::new("ctrl-z", UndoChange, None),
+            KeyBinding::new("ctrl-y", RedoChange, None),
+            KeyBinding::new("ctrl-shift-z", RedoChange, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

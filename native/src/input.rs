@@ -666,21 +666,21 @@ impl Palette {
     fn new(dark: bool) -> Self {
         if dark {
             Self {
-                surface: 0x191D24,
-                border: 0x667589,
-                focus: 0x83B9FF,
-                ink: 0xF1F4F8,
-                hint: 0xA7B1C0,
-                selection: 0x5498E85F,
+                surface: 0x101414,
+                border: 0x49524F,
+                focus: 0x9ADBC4,
+                ink: 0xF5F8F7,
+                hint: 0xACB8B5,
+                selection: 0x43886F80,
             }
         } else {
             Self {
                 surface: 0xFFFFFF,
-                border: 0x78869A,
-                focus: 0x1563BA,
-                ink: 0x17202D,
-                hint: 0x526076,
-                selection: 0x5597E854,
+                border: 0xA9BAB1,
+                focus: 0x12664E,
+                ink: 0x182520,
+                hint: 0x506459,
+                selection: 0x5BBE925F,
             }
         }
     }

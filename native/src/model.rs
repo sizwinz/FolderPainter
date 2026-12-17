@@ -282,6 +282,7 @@ pub enum Change {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
+    Quiet,
     Hint(String),
     Good(String),
     Warn(String),
@@ -290,6 +291,7 @@ pub enum Notice {
 impl Notice {
     pub fn text(&self) -> &str {
         match self {
+            Self::Quiet => "",
             Self::Good(s) | Self::Hint(s) | Self::Warn(s) => s,
         }
     }

@@ -1,0 +1,473 @@
+use super::*;
+
+impl Studio {
+    pub(super) fn library_view(&self, cx: &Context<Self>) -> Div {
+        let lib = &self.library;
+        let t = self.theme;
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let items = lib
+            .icons
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.display_name.to_lowercase().contains(&query))
+            .collect::<Vec<_>>();
+        let pages = items.len().div_ceil(PAGE_SIZE);
+        let page = lib.page.min(pages.saturating_sub(1));
+        let mut filters = row().flex_wrap().gap(px(5.));
+        for (id, title, filter) in [
+            ("all", "All", Filter::All),
+            ("stars", "Favorites", Filter::Favorites),
+            ("recent", "Recent", Filter::Recent),
+        ] {
+            filters = filters.child(
+                self.button(
+                    cx,
+                    id,
+                    title,
+                    Cmd::Filter(filter.clone()),
+                    if lib.filter == filter {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .aria_selected(lib.filter == filter),
+            );
+        }
+        for (i, c) in lib.collections.iter().enumerate() {
+            let f = Filter::Collection(c.id.clone());
+            filters = filters.child(
+                self.button(
+                    cx,
+                    ("collection", i),
+                    format!("{} · {}", c.name, c.icon_count),
+                    Cmd::Filter(f.clone()),
+                    if lib.filter == f {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .max_w(px(205.))
+                .overflow_hidden()
+                .aria_selected(lib.filter == f),
+            );
+        }
+        let mut list = column().gap(px(3.));
+        for &(i, icon) in items.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+            let selected = matches!(&self.choice,Choice::Saved{id,..} if id==&icon.id);
+            let pic = icon.preview_data_url.as_deref().and_then(from_url);
+            let title = if icon.file_exists {
+                icon.display_name.clone()
+            } else {
+                format!("{} · missing file", icon.display_name)
+            };
+            let entry = self
+                .action(
+                    cx,
+                    ("item", i),
+                    title.clone(),
+                    Cmd::ChooseIcon(i),
+                    icon.file_exists,
+                )
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .flex_1()
+                .min_w_0()
+                .h(px(54.))
+                .px(px(8.))
+                .aria_selected(selected)
+                .when_some(pic, |el, p| el.child(img(p).size(px(40.)).flex_none()))
+                .child(label(title).flex_1().truncate())
+                .when(selected, |el| el.child(glyph(Glyph::Check, t.accent, 16.)));
+            list = list.child(
+                row()
+                    .flex_none()
+                    .gap(px(3.))
+                    .pr(px(5.))
+                    .rounded(px(10.))
+                    .when(selected, |el| el.bg(rgb(t.soft)))
+                    .child(entry)
+                    .when(icon.design_json.is_some(), |el| {
+                        el.child(self.button(
+                            cx,
+                            ("edit", i),
+                            "Edit copy",
+                            Cmd::EditIcon(i),
+                            Style::Ghost,
+                            icon.file_exists,
+                        ))
+                    })
+                    .child(
+                        self.icon_button(
+                            cx,
+                            ("favorite", i),
+                            if icon.is_favorite {
+                                "Remove favorite"
+                            } else {
+                                "Add favorite"
+                            },
+                            Glyph::Star,
+                            Cmd::Favorite(i),
+                            true,
+                        )
+                        .aria_selected(icon.is_favorite)
+                        .when(icon.is_favorite, |el| el.bg(rgb(t.tint))),
+                    ),
+            );
+        }
+        let import = if self.settings.default_import_recursive {
+            "Import tree…"
+        } else {
+            "Import folder…"
+        };
+        column()
+            .flex_none()
+            .gap(px(13.))
+            .p(px(20.))
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(heading("My Icons"))
+                    .child(
+                        row()
+                            .child(self.button(
+                                cx,
+                                "files",
+                                "Import files…",
+                                Cmd::Pick(Pick::Import),
+                                Style::Normal,
+                                true,
+                            ))
+                            .child(self.button(
+                                cx,
+                                "folder",
+                                import,
+                                Cmd::Pick(Pick::ImportDirectory),
+                                Style::Normal,
+                                true,
+                            )),
+                    ),
+            )
+            .child(self.search.clone())
+            .child(filters)
+            .child(self.divider())
+            .when(items.is_empty(), |el| {
+                el.child(
+                    column()
+                        .py(px(18.))
+                        .items_center()
+                        .child(glyph(Glyph::Library, t.dim, 31.))
+                        .child(label(if query.is_empty() && lib.filter == Filter::All {
+                            "No saved icons yet"
+                        } else {
+                            "No matching icons"
+                        }))
+                        .child(
+                            self.hint("Save a design or import ICO, PNG, JPEG, BMP or WebP.")
+                                .text_center(),
+                        )
+                        .child(self.button(
+                            cx,
+                            "packs",
+                            "Browse packs",
+                            Cmd::Go(Page::Packs),
+                            Style::Normal,
+                            true,
+                        )),
+                )
+            })
+            .when(pages > 1, |el| {
+                el.child(
+                    row()
+                        .justify_between()
+                        .child(self.button(
+                            cx,
+                            "prev",
+                            "Previous",
+                            Cmd::LibraryPage(page.saturating_sub(1)),
+                            Style::Normal,
+                            page > 0,
+                        ))
+                        .child(self.hint(format!("Page {} of {pages}", page + 1)))
+                        .child(self.button(
+                            cx,
+                            "next",
+                            "Next",
+                            Cmd::LibraryPage(page + 1),
+                            Style::Normal,
+                            page + 1 < pages,
+                        )),
+                )
+            })
+            .child(list)
+    }
+
+    pub(super) fn packs_view(&self, cx: &Context<Self>) -> Div {
+        let mut body = column()
+            .flex_none()
+            .gap(px(16.))
+            .p(px(20.))
+            .child(heading("Icons & Packs"))
+            .child(self.hint("Included with FolderPainter. Install a pack to use it in My Icons."));
+        for (i, p) in self.packs.items.iter().enumerate() {
+            let installed = p.installed_version.is_some() && !p.update_available;
+            body = body.child(self.divider()).child(
+                row()
+                    .items_start()
+                    .gap(px(14.))
+                    .when_some(from_url(&p.preview_data_url), |el, pic| {
+                        el.child(img(pic).w(px(107.)).h(px(76.)).flex_none())
+                    })
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(5.))
+                            .child(label(&p.name))
+                            .child(self.hint(&p.description))
+                            .child(self.hint(format!(
+                                "{} icons · {} · {}",
+                                p.icon_count, p.author_name, p.license_id
+                            )))
+                            .child(row().child(self.button(
+                                cx,
+                                ("pack", i),
+                                if installed {
+                                    "Open My Icons"
+                                } else if p.update_available {
+                                    "Update pack"
+                                } else {
+                                    "Install pack"
+                                },
+                                if installed {
+                                    Cmd::Go(Page::Library)
+                                } else {
+                                    Cmd::Install(p.id.clone())
+                                },
+                                Style::Normal,
+                                true,
+                            ))),
+                    ),
+            );
+        }
+        for (i, collection) in self.packs.offline.iter().enumerate() {
+            body = body.child(self.divider()).child(label(&collection.title));
+            for (j, icon) in collection.icons.iter().enumerate() {
+                body = body.child(
+                    row()
+                        .when_some(
+                            icon.preview_data_url.as_deref().and_then(from_url),
+                            |el, pic| el.child(img(pic).size(px(38.))),
+                        )
+                        .child(label(&icon.name).flex_1().truncate())
+                        .child(self.button(
+                            cx,
+                            format!("offline-{i}-{j}"),
+                            "Save",
+                            Cmd::OfflineIcon(collection.collection_id.clone(), icon.id.clone()),
+                            Style::Normal,
+                            true,
+                        )),
+                );
+            }
+        }
+        body.child(self.hint("Offline only. No provider or update requests are sent."))
+    }
+
+    pub(super) fn history_view(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let Some(h) = &self.history else {
+            return column()
+                .p(px(24.))
+                .child(self.hint("History unavailable."))
+                .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true));
+        };
+        let status = if h.interrupted_operations.is_empty() {
+            "Folder history"
+        } else {
+            "Review interrupted changes"
+        };
+        let mut body = column().p(px(20.)).gap(px(16.)).flex_none().child(
+            self.group().child(
+                row()
+                    .p(px(18.))
+                    .gap(px(14.))
+                    .child(glyph(Glyph::History, t.accent, 30.))
+                    .child(
+                        column()
+                            .gap(px(3.))
+                            .flex_1()
+                            .child(heading(status))
+                            .child(self.hint(format!(
+                                "{} changes available to undo · Native preview only",
+                                h.undo_count
+                            ))),
+                    )
+                    .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true)),
+            ),
+        );
+        if let Some(msg) = &h.storage_warning {
+            body = body.child(self.hint(msg).text_color(rgb(t.warning)));
+        }
+        for (i, e) in h.interrupted_operations.iter().enumerate() {
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        column()
+                            .gap(px(3.))
+                            .flex_1()
+                            .child(label(&e.root_folder_path))
+                            .child(self.hint(format!(
+                                "{} of {} recorded. Check the folders first.",
+                                e.applied_items, e.total_items
+                            ))),
+                    )
+                    .child(self.button(
+                        cx,
+                        ("recover", i),
+                        "Review changes…",
+                        Cmd::Recover(e.id.clone()),
+                        Style::Normal,
+                        cfg!(windows),
+                    )),
+            );
+        }
+        if let Some(last) = &h.last_redo {
+            body = body.child(
+                row()
+                    .child(self.hint(&last.folder_path).flex_1().truncate())
+                    .child(self.button(
+                        cx,
+                        "redo",
+                        "Redo…",
+                        Cmd::Redo,
+                        Style::Normal,
+                        self.can_change() && h.can_redo,
+                    )),
+            );
+        }
+        if h.undo_stack.is_empty() {
+            body = body.child(
+                column()
+                    .py(px(52.))
+                    .items_center()
+                    .child(label("No folder changes yet"))
+                    .child(
+                        self.hint(
+                            "Painting a real folder creates history. Trying the sample does not.",
+                        )
+                        .text_center(),
+                    )
+                    .child(self.button(
+                        cx,
+                        "to-colors",
+                        "Return to Colors",
+                        Cmd::Go(Page::Colors),
+                        Style::Normal,
+                        true,
+                    )),
+            );
+        }
+        for (i, e) in h.undo_stack.iter().enumerate() {
+            let verb = if e.action_type == "restore" {
+                "Restored default"
+            } else {
+                "Painted"
+            };
+            body = body.child(self.divider()).child(
+                row()
+                    .gap(px(14.))
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(3.))
+                            .child(label(&e.folder_name).truncate())
+                            .child(self.hint(&e.folder_path).truncate()),
+                    )
+                    .child(self.hint(if e.is_legacy_unrecoverable {
+                        "No undo available".to_string()
+                    } else {
+                        format!(
+                            "{verb} · {} · {}",
+                            count(e.affected_count as usize),
+                            e.status.replace('_', " ")
+                        )
+                    }))
+                    .child(self.button(
+                        cx,
+                        ("undo", i),
+                        "Undo…",
+                        Cmd::Undo(e.id.clone()),
+                        Style::Normal,
+                        self.can_change() && !e.is_legacy_unrecoverable,
+                    )),
+            );
+        }
+        body
+    }
+
+    pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let settings = &self.settings;
+        let mut appearance = self.segmented();
+        for (id, name) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
+            let active = settings.theme == id;
+            appearance = appearance.child(
+                self.button(
+                    cx,
+                    id,
+                    name,
+                    Cmd::Theme(id),
+                    if active { Style::Active } else { Style::Ghost },
+                    true,
+                )
+                .aria_selected(active),
+            );
+        }
+        let switch = |name: &'static str, cmd: Cmd, value: bool| {
+            self.action(cx, name, name, cmd, true)
+                .flex()
+                .justify_between()
+                .items_center()
+                .px(px(5.))
+                .h(px(45.))
+                .role(Role::Switch)
+                .aria_selected(value)
+                .child(label(name))
+                .child(
+                    row()
+                        .w(px(38.))
+                        .h(px(22.))
+                        .px(px(3.))
+                        .rounded_full()
+                        .when(value, |e| e.justify_end())
+                        .bg(rgb(if value { t.primary } else { t.hover }))
+                        .child(div().size(px(16.)).rounded_full().bg(rgb(if value {
+                            t.primary_text
+                        } else {
+                            0xffffff
+                        }))),
+                )
+        };
+        column().flex_none().p(px(24.)).gap(px(17.)).child(heading("Settings"))
+            .child(row().justify_between().flex_wrap().child(label("Appearance")).child(appearance))
+            .child(switch("High-contrast focus",Cmd::FocusContrast,settings.high_contrast_focus))
+            .child(self.divider())
+            .child(label("Import to My Icons").font_weight(FontWeight::SEMIBOLD))
+            .child(switch("Skip duplicates",Cmd::SkipDuplicates,settings.default_skip_duplicates))
+            .child(switch("Include subfolders when importing",Cmd::ImportRecursive,settings.default_import_recursive))
+            .child(self.hint("Painting always starts with just the selected folder."))
+            .child(self.divider())
+            .child(label("Keyboard shortcuts"))
+            .child(self.hint("Ctrl+O   Choose folder     ·     Ctrl+Enter   Review paint     ·     Ctrl+H   History"))
+            .child(self.hint("Ctrl+1–4   Switch tools     ·     Ctrl+Z / Ctrl+Y   Undo / redo     ·     Ctrl+,   Settings"))
+            .child(self.divider())
+            .child(label("Offline preview"))
+            .child(self.hint("The library and history are separate from the installed app. Folder changes are real. No Explorer integration or online providers are enabled here."))
+    }
+}
