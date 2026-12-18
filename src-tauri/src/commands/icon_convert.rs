@@ -47,6 +47,43 @@ pub struct InspectedImportCandidate {
     pub preview_data_url: String,
 }
 
+/// Fallback for ICOs whose embedded PNGs are not RGBA: decode every PNG
+/// entry with the PNG decoder (which accepts RGB, palette, grayscale, etc.)
+/// and return the largest one converted to RGBA. Returns `Err` when there is
+/// no PNG entry or any PNG entry fails to decode, so genuinely corrupted
+/// files are still rejected by the caller.
+fn decode_png_entries_as_rgba(
+    bytes: &[u8],
+    entries: &[(u32, u32, std::ops::Range<usize>, bool)],
+) -> Result<RgbaImage, String> {
+    let mut largest: Option<RgbaImage> = None;
+    for (idx, (_ew, _eh, range, is_png)) in entries.iter().enumerate() {
+        if !is_png {
+            continue;
+        }
+        let payload = &bytes[range.clone()];
+        let (w, h) = ImageReader::with_format(Cursor::new(payload), ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|e| format!("Corrupted PNG payload in ICO entry #{idx}: {e}"))?;
+        if w == 0 || h == 0 || w > MAX_IMPORT_DIMENSION || h > MAX_IMPORT_DIMENSION {
+            return Err(format!("Invalid ICO dimensions: {w}x{h}"));
+        }
+        let rgba = image::load_from_memory_with_format(payload, ImageFormat::Png)
+            .map_err(|e| format!("Corrupted PNG payload in ICO entry #{idx}: {e}"))?
+            .to_rgba8();
+        let is_larger = largest.as_ref().is_none_or(|current| {
+            (w as u64 * h as u64) > {
+                let (cw, ch) = current.dimensions();
+                cw as u64 * ch as u64
+            }
+        });
+        if is_larger {
+            largest = Some(rgba);
+        }
+    }
+    largest.ok_or_else(|| "ICO contains no PNG entries to decode".to_string())
+}
+
 pub fn validate_ico_container(bytes: &[u8]) -> Result<(u32, u32, RgbaImage), String> {
     if bytes.len() < 22 {
         return Err("Corrupted or empty ICO file".to_string());
@@ -66,6 +103,9 @@ pub fn validate_ico_container(bytes: &[u8]) -> Result<(u32, u32, RgbaImage), Str
     }
 
     let mut max_dim = 0u32;
+    // (declared width, declared height, payload range, is_png)
+    let mut entries: Vec<(u32, u32, std::ops::Range<usize>, bool)> =
+        Vec::with_capacity(count as usize);
     for idx in 0..(count as usize) {
         let entry = &bytes[6 + idx * 16..6 + (idx + 1) * 16];
         let ew = if entry[0] == 0 { 256 } else { entry[0] as u32 };
@@ -86,11 +126,20 @@ pub fn validate_ico_container(bytes: &[u8]) -> Result<(u32, u32, RgbaImage), Str
         if !is_png && !is_bmp_dib {
             return Err(format!("Unsupported payload in ICO entry #{idx}"));
         }
+        entries.push((ew, eh, offset..end, is_png));
     }
 
-    let preview_img = image::load_from_memory_with_format(bytes, ImageFormat::Ico)
-        .map_err(|e| format!("Corrupted ICO image payload: {e}"))?;
-    let rgba = preview_img.to_rgba8();
+    let rgba = match image::load_from_memory_with_format(bytes, ImageFormat::Ico) {
+        Ok(preview_img) => preview_img.to_rgba8(),
+        Err(ico_err) => {
+            // The `image` crate's ICO decoder rejects embedded PNGs that are
+            // not already RGBA (RGB, palette, grayscale, ...), even though
+            // they are valid ICO payloads. Decode the PNG entries directly
+            // and convert to RGBA instead of rejecting the whole file.
+            decode_png_entries_as_rgba(bytes, &entries)
+                .map_err(|_| format!("Corrupted ICO image payload: {ico_err}"))?
+        }
+    };
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 || w > MAX_IMPORT_DIMENSION || h > MAX_IMPORT_DIMENSION {
         return Err(format!("Invalid ICO dimensions: {w}x{h}"));
@@ -479,6 +528,72 @@ mod tests {
         let empty = src_dir.join("empty.ico");
         fs::write(&empty, b"").unwrap();
         assert!(convert_or_import_icon_to_dir(&empty, &dst_dir).is_err());
+    }
+
+    #[test]
+    fn test_import_ico_with_non_rgba_png_entries() {
+        // Regression test for issue #6: an otherwise valid ICO whose embedded
+        // PNGs are RGB (no alpha channel) must import instead of failing with
+        // "The PNG is not in RGBA format!".
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("custom_icons");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let encode_png = |width: u32, height: u32, color: image::ExtendedColorType| {
+            let channels = match color {
+                image::ExtendedColorType::Rgb8 => 3usize,
+                image::ExtendedColorType::L8 => 1usize,
+                _ => panic!("unsupported test color type"),
+            };
+            let raw = vec![0xA0u8; (width * height) as usize * channels];
+            let mut png = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut png)
+                .write_image(&raw, width, height, color)
+                .unwrap();
+            png
+        };
+        let png_rgb32 = encode_png(32, 32, image::ExtendedColorType::Rgb8);
+        let png_gray16 = encode_png(16, 16, image::ExtendedColorType::L8);
+
+        let mut ico_bytes = Vec::new();
+        ico_bytes.extend_from_slice(&0u16.to_le_bytes());
+        ico_bytes.extend_from_slice(&1u16.to_le_bytes());
+        ico_bytes.extend_from_slice(&2u16.to_le_bytes());
+        let off1 = (6 + 32) as u32;
+        let off2 = off1 + png_rgb32.len() as u32;
+        for (sz, bit_count, data_len, off) in [
+            (32u8, 24u16, png_rgb32.len() as u32, off1),
+            (16u8, 8u16, png_gray16.len() as u32, off2),
+        ] {
+            ico_bytes.push(sz);
+            ico_bytes.push(sz);
+            ico_bytes.push(0);
+            ico_bytes.push(0);
+            ico_bytes.extend_from_slice(&1u16.to_le_bytes());
+            ico_bytes.extend_from_slice(&bit_count.to_le_bytes());
+            ico_bytes.extend_from_slice(&data_len.to_le_bytes());
+            ico_bytes.extend_from_slice(&off.to_le_bytes());
+        }
+        ico_bytes.extend_from_slice(&png_rgb32);
+        ico_bytes.extend_from_slice(&png_gray16);
+
+        // Validation converts the largest entry to RGBA for the preview.
+        let (variant_count, max_dim, rgba) =
+            validate_ico_container(&ico_bytes).expect("non-RGBA PNG ICO should validate");
+        assert_eq!(variant_count, 2);
+        assert_eq!(max_dim, 32);
+        assert_eq!(rgba.dimensions(), (32, 32));
+        assert_eq!(rgba.get_pixel(0, 0).0, [0xA0, 0xA0, 0xA0, 255]);
+
+        // And the full import path accepts it, preserving the original ICO.
+        let src_ico = src_dir.join("nintendo_ds.ico");
+        fs::write(&src_ico, &ico_bytes).unwrap();
+        let imported = convert_or_import_icon_to_dir(&src_ico, &dst_dir)
+            .expect("non-RGBA PNG ICO should import cleanly");
+        assert!(imported.preserved_original_ico);
+        assert_eq!(imported.variant_count, 2);
+        assert_eq!(fs::read(&imported.icon_path).unwrap(), ico_bytes);
     }
 
     #[test]
