@@ -2,6 +2,8 @@
 
 Develop the new Rust/GPUI app independently of the existing Tauri release. Keep existing installers, on-disk data, and Explorer registrations untouched until Windows parity is verified. Treat the existing app as the behavior reference, not the UX reference.
 
+For hand-tested Windows evidence, use the [cutover rehearsal checklist](windows-cutover-rehearsal.md). It separates isolated preview testing from signed upgrade and rollback.
+
 ## First-use workflow
 
 - Without a destination, show “Preview only,” not “Ready to paint.” With a destination, display the folder name and path, and distinguish the current icon from the preview.
