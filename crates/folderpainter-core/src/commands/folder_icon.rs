@@ -15,22 +15,10 @@ pub fn take_launch_folder_inner(state: &LaunchFolderState) -> Option<String> {
     state.0.lock().ok().and_then(|mut guard| guard.take())
 }
 
-#[cfg(feature = "tauri-shell")]
-#[tauri::command]
-pub fn take_launch_folder(state: tauri::State<'_, LaunchFolderState>) -> Option<String> {
-    take_launch_folder_inner(&state)
-}
-
 pub struct LaunchImportState(pub Mutex<Option<String>>);
 
 pub fn take_launch_import_inner(state: &LaunchImportState) -> Option<String> {
     state.0.lock().ok().and_then(|mut guard| guard.take())
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command]
-pub fn take_launch_import_folder(state: tauri::State<'_, LaunchImportState>) -> Option<String> {
-    take_launch_import_inner(&state)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -104,7 +92,6 @@ pub fn restore_icon(folder_path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn get_current_icon(folder_path: String) -> Result<Option<String>, String> {
     let folder = Path::new(&folder_path);
     if !folder.exists() {
@@ -112,16 +99,6 @@ pub fn get_current_icon(folder_path: String) -> Result<Option<String>, String> {
     }
     desktop_ini::read_icon_resource(folder)
         .map_err(|e| format!("Failed to read desktop.ini: {}", e))
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn get_folder_current_icon_preview(
-    folder_path: String,
-) -> Result<FolderIconPreview, String> {
-    tauri::async_runtime::spawn_blocking(move || get_folder_current_icon_preview_sync(&folder_path))
-        .await
-        .map_err(|e| format!("Preview task failed: {e}"))?
 }
 
 struct ResolvedFolderIconDetails {
@@ -247,20 +224,6 @@ pub fn resolve_folder_design_with_store(
     })
 }
 
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn get_folder_current_design(
-    folder_path: String,
-    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<FolderDesignInfo, String> {
-    let service = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        resolve_folder_design_with_store(&service.store, &folder_path)
-    })
-    .await
-    .map_err(|e| format!("Design resolution task failed: {e}"))?
-}
-
 #[cfg(windows)]
 fn extract_binary_icon_rgba(icon_file: &Path, icon_index: i32) -> Option<image::RgbaImage> {
     use windows::Win32::Graphics::Gdi::{
@@ -369,7 +332,7 @@ fn extract_binary_icon_rgba(icon_file: &Path, icon_index: i32) -> Option<image::
         return None;
     }
 
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     image::RgbaImage::from_raw(width, height, bgra)

@@ -1,7 +1,7 @@
 //! The actual upstream Community Gallery is separate from bundled symbol
 //! stickers, built-in artwork, and local .folderpack archives.
 use super::*;
-use folderpainter_lib::native_bridge::community_gallery as source;
+use folderpainter_core::native_bridge::community_gallery as source;
 use gpui::{Div, Focusable};
 use std::{
     collections::HashMap,

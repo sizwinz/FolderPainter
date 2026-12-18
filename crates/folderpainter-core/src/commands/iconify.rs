@@ -1,8 +1,4 @@
 use crate::commands::icon_library::{DownloadPolicy, download_remote_bytes};
-#[cfg(feature = "tauri-shell")]
-use crate::commands::icon_library::{OfflinePackCancelState, OfflinePackProgressPayload};
-#[cfg(feature = "tauri-shell")]
-use crate::commands::undo::UndoManagerState;
 use crate::storage::db::StorageStore;
 use crate::storage::library::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -10,8 +6,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-#[cfg(feature = "tauri-shell")]
-use tauri::{AppHandle, Emitter, State};
 
 pub const ICONIFY_API_BASE: &str = "https://api.iconify.design";
 
@@ -883,101 +877,6 @@ pub fn delete_offline_iconify_set_with_store(
         fs::remove_file(&path).map_err(|e| format!("Failed deleting offline set: {e}"))?;
     }
     Ok(())
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn download_iconify_set_offline(
-    prefix: String,
-    app: AppHandle,
-    state: State<'_, UndoManagerState>,
-    cancel_state: State<'_, OfflinePackCancelState>,
-) -> Result<OfflineIconifySetBundle, String> {
-    let svc = state.inner().clone();
-    let cancel = cancel_state.reset();
-    tauri::async_runtime::spawn_blocking(move || {
-        let policy = DownloadPolicy {
-            max_bytes: 8 * 1024 * 1024,
-            timeout: Duration::from_secs(12),
-            ..iconify_strict_policy()
-        };
-        let pfx = prefix.clone();
-        download_iconify_set_offline_with_store(
-            &svc.store,
-            ICONIFY_API_BASE,
-            &policy,
-            &prefix,
-            &cancel,
-            |processed, total| {
-                let _ = app.emit(
-                    "offline-pack-progress",
-                    OfflinePackProgressPayload {
-                        collection_id: format!("iconify:{pfx}"),
-                        title: pfx.clone(),
-                        processed,
-                        total,
-                        current_icon: format!("{processed}/{total}"),
-                    },
-                );
-            },
-        )
-    })
-    .await
-    .map_err(|e| format!("Offline Iconify set download failed: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn list_offline_iconify_sets(
-    state: State<'_, UndoManagerState>,
-) -> Result<Vec<OfflineIconifySetBundle>, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || list_offline_iconify_sets_with_store(&svc.store))
-        .await
-        .map_err(|e| format!("Failed listing offline Iconify sets: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn delete_offline_iconify_set(
-    prefix: String,
-    state: State<'_, UndoManagerState>,
-) -> Result<(), String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        delete_offline_iconify_set_with_store(&svc.store, &prefix)
-    })
-    .await
-    .map_err(|e| format!("Failed removing offline Iconify set: {e}"))?
-}
-
-#[cfg_attr(feature = "tauri-shell", tauri::command)]
-pub fn online_list_icon_sets() -> Vec<OnlineIconSetSpec> {
-    list_verified_online_sets()
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn online_search_icons(
-    state: State<'_, UndoManagerState>,
-    query: String,
-    prefix: Option<String>,
-    limit: Option<u32>,
-) -> Result<OnlineIconSearchResponse, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let policy = iconify_strict_policy();
-        search_online_icons_with_store(
-            &svc.store,
-            ICONIFY_API_BASE,
-            &policy,
-            &query,
-            prefix.as_deref(),
-            limit.unwrap_or(48),
-        )
-    })
-    .await
-    .map_err(|e| format!("Online catalog search failed: {e}"))?
 }
 
 #[cfg(test)]

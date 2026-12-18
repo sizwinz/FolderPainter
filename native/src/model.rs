@@ -1,6 +1,6 @@
 //! Editor and review state. No path is a target until it passes the native validator.
 use crate::views::history_conflict::HistoryConflict;
-use folderpainter_lib::native_bridge::{
+use folderpainter_core::native_bridge::{
     BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor, StickerLayer,
     UndoActionOutcome, catalog, gallery,
 };
@@ -250,7 +250,7 @@ pub enum Choice {
     Artwork(Arc<gallery::GalleryItem>),
     #[cfg(feature = "personal-community-testing")]
     PersonalArtwork(
-        Arc<folderpainter_lib::native_bridge::community_gallery::personal::PersonalPreview>,
+        Arc<folderpainter_core::native_bridge::community_gallery::personal::PersonalPreview>,
     ),
     Color(PresetColor),
     Design(Box<DesignOptions>, String),

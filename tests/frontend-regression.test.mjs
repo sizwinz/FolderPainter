@@ -405,7 +405,7 @@ test("live app and CSP exclude FolderIco APIs and allow upstream GitHub raw imag
   assert.match(gallerySrc, /collection-credits-/);
 
   const iconLibraryRs = fs.readFileSync(
-    path.join(repoRoot, "src-tauri/src/commands/icon_library.rs"),
+    path.join(repoRoot, "crates/folderpainter-core/src/commands/icon_library.rs"),
     "utf8"
   );
   const prodPart = iconLibraryRs.split("#[cfg(test)]")[0];

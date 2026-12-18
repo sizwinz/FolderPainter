@@ -3,7 +3,7 @@
 //! never during a drag or a frame's layout.
 use crate::placement::{ICON_SIZE, Placement};
 use crate::{DesignOptions, Layer, NativeBridge};
-use folderpainter_lib::commands::icon_designer::{COVER_PIVOT, OVERLAY_PIVOT};
+use folderpainter_core::commands::icon_designer::{COVER_PIVOT, OVERLAY_PIVOT};
 use gpui::{Bounds, Pixels, point, px, size};
 
 const MASK_SIDE: usize = 16;

@@ -48,7 +48,7 @@ pub(super) fn decode(frame: &[u8]) -> Result<Intent, String> {
 }
 
 pub(super) fn profile_hash(identity: &str, root: &Path) -> Result<String, String> {
-    use folderpainter_lib::storage::{db::canonical_folder_key, library::sha256_hex};
+    use folderpainter_core::storage::{db::canonical_folder_key, library::sha256_hex};
     if !root.is_absolute() {
         return Err("Expected an absolute profile directory.".into());
     }

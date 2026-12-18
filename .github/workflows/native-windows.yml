@@ -5,6 +5,9 @@ on:
     branches: ['rewrite/gpui']
     paths:
       - '.github/workflows/native-windows.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/folderpainter-core/**'
       - 'native/**'
       - 'public/catalog/offline-icons.json'
       - 'public/catalog/licenses/**'
@@ -20,6 +23,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/native-windows.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/folderpainter-core/**'
       - 'native/**'
       - 'public/catalog/offline-icons.json'
       - 'public/catalog/licenses/**'
@@ -67,30 +73,31 @@ jobs:
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
 
       - name: Check formatting
-        run: cargo fmt --manifest-path native/Cargo.toml --check
+        run: cargo fmt --manifest-path Cargo.toml --check
 
       # An optional dependency may still be listed in Cargo.lock. Inspect the
       # selected Windows dependency graph instead, including build scripts.
-      - name: Verify native binary is independent of Tauri and WebView2
+      - name: Verify native binary is independent of src-tauri, Tauri and WebView2
         run: |
-          $tree = cargo tree --manifest-path native/Cargo.toml --locked --edges normal,build --prefix none
+          $tree = cargo tree -p folderpainter-native --locked --edges normal,build --prefix none
           if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the native dependency graph' }
-          $web = $tree -match '^(tauri(?:-| )|wry |webview2-com(?:-| ))'
-          if ($web) { throw "Unexpected webview dependency: $web" }
+          $web = $tree -match '^(folderpainter |tauri(?:-| )|wry |webview2-com(?:-| ))'
+          if ($web) { throw "Unexpected src-tauri or webview dependency: $web" }
 
       # Same feature set as native/Cargo.toml: test the bundled catalog itself,
       # not only the UI linked to it. The default Tauri shell remains disabled.
-      - name: Test the shared Rust core, bundled catalog and isolated Explorer integration
+      - name: Test the shared Rust core and bundled catalog
         run: >-
-          cargo test --manifest-path src-tauri/Cargo.toml --locked
-          --no-default-features --features bundled-catalog
-          ${{ env.NATIVE_PREVIEW_FEATURES }} --lib --test phase3_explorer_cli_e2e
+          cargo test -p folderpainter-core --locked
+          --features bundled-catalog
+          ${{ env.NATIVE_PREVIEW_FEATURES }} --lib
 
-      - name: Test library migration, local pack lifecycle and production fixtures
+      - name: Test library migration, Explorer isolation, local pack lifecycle and production fixtures
         run: >-
           cargo test --manifest-path src-tauri/Cargo.toml --locked
           --no-default-features --features bundled-catalog ${{ env.NATIVE_PREVIEW_FEATURES }} --no-fail-fast
-          --test phase2_library_e2e --test phase4_icon_packs_e2e
+          --test phase2_library_e2e --test phase3_explorer_cli_e2e
+          --test phase4_icon_packs_e2e
           --test phase5_production_quality_e2e
           --test phase6_profile_upgrade_e2e
 

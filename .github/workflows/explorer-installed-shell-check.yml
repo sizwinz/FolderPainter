@@ -24,7 +24,7 @@ jobs:
       - name: Check installed-shell feature on Windows
         run: cargo check --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets
       - name: Test pure Explorer registration decisions
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib context_menu::native::tests
+        run: cargo test --locked -p folderpainter-core --lib context_menu::native::tests
       - name: Lint the feature-enabled native app
         run: cargo clippy --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets -- -D warnings
       - name: Test installed-shell launch contract

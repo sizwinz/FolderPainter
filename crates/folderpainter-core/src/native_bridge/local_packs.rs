@@ -466,7 +466,7 @@ impl NativeBridge {
         }
         let mut notices = format!(
             "\n\nOriginal FolderPainter notice:\n{}\n",
-            include_str!("../../../LICENSE")
+            include_str!("../../../../LICENSE")
         );
         if authenticated_builtin {
             notices.push_str("\nOriginal built-in folder artwork notices:\n");

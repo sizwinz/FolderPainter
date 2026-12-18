@@ -1,5 +1,5 @@
 //! One read-only projection for the History list, its thumbnail page, and review controls.
-use folderpainter_lib::commands::undo::{UndoEntry, UndoStateInfo};
+use folderpainter_core::commands::undo::{UndoEntry, UndoStateInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HistoryMove {
@@ -71,7 +71,7 @@ impl<'a> HistoryRows<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folderpainter_lib::commands::undo::InterruptedOperationInfo;
+    use folderpainter_core::commands::undo::InterruptedOperationInfo;
 
     fn entry(id: &str) -> UndoEntry {
         UndoEntry {

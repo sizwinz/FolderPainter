@@ -120,7 +120,7 @@ impl Studio {
     }
 
     pub(super) fn show_gallery_item(&mut self, item: gallery::GalleryItem, cx: &mut Context<Self>) {
-        use folderpainter_lib::native_bridge::community_gallery as community;
+        use folderpainter_core::native_bridge::community_gallery as community;
         if item.source_id == community::SAMEERA_PROVIDER_ID {
             let Ok(id) = community::reviewed_icon_id(&item.id) else {
                 return;

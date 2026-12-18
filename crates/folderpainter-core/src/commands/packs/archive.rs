@@ -408,7 +408,7 @@ pub(crate) fn validate_and_extract_pack_bytes(
     })
 }
 
-pub(super) fn read_pack_file_checked(archive_path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_pack_file_checked(archive_path: &Path) -> Result<Vec<u8>, String> {
     if !archive_path.exists() || !archive_path.is_file() {
         return Err(format!(
             "Pack archive does not exist: {}",

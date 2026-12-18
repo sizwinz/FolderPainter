@@ -1,7 +1,7 @@
 //! Read-only details for a blocked history operation. Capture the engine's
 //! outcome, not a later query of a journal that can change beneath the user.
 use super::*;
-use folderpainter_lib::storage::db::ConflictDetail;
+use folderpainter_core::storage::db::ConflictDetail;
 use gpui::{ListAlignment, ListOffset, ListState, list};
 use std::sync::Arc;
 

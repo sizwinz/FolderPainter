@@ -1,6 +1,6 @@
 use super::*;
 use crate::community_gallery::{preview_window, thumb_queue::ThumbQueue};
-use folderpainter_lib::native_bridge::community_gallery::{
+use folderpainter_core::native_bridge::community_gallery::{
     ThumbnailFailure,
     personal::{PersonalAccess, PersonalCatalog, PersonalPreview, PreviewRegion, Provider},
 };

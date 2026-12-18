@@ -15,7 +15,7 @@ use crate::storage::paths::AppPaths;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) fn provision_default_or_pinned_manifest(
+pub fn provision_default_or_pinned_manifest(
     base_dir: &Path,
     exe_path: &Path,
     resource_dir: Option<&Path>,

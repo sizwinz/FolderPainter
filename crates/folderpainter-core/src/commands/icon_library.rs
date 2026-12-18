@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-#[cfg(feature = "tauri-shell")]
-use tauri::{AppHandle, Emitter, State};
 
 pub const PROVIDER_DISABLED_MSG: &str = "This online icon catalog is disabled because its API and asset redistribution terms are unverified. Use offline Color & HSL presets, Custom Icon Designer, or Import Icons & Images.";
 
@@ -1015,54 +1013,6 @@ pub fn fetch_upstream_icons(
     })
 }
 
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn fetch_collections(
-    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<CollectionsResponse, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        ensure_online_providers_enabled(&svc.store)?;
-        let cache_dir = svc.store.paths.cache_dir();
-        fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
-        let policy = DownloadPolicy::upstream_github_catalog();
-        let sources = UpstreamSources::production();
-        fetch_upstream_collections(&cache_dir, &sources, &policy)
-    })
-    .await
-    .map_err(|e| format!("Collections task error: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn fetch_icons(
-    offset: u32,
-    limit: u32,
-    query: Option<String>,
-    collection_id: Option<String>,
-    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<CatalogResponse, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        ensure_online_providers_enabled(&svc.store)?;
-        let cache_dir = svc.store.paths.cache_dir();
-        fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
-        let policy = DownloadPolicy::upstream_github_catalog();
-        let sources = UpstreamSources::production();
-        fetch_upstream_icons(
-            &cache_dir,
-            &sources,
-            &policy,
-            offset,
-            limit,
-            query.as_deref(),
-            collection_id.as_deref(),
-        )
-    })
-    .await
-    .map_err(|e| format!("Icons fetch task error: {e}"))?
-}
-
 pub fn convert_downloaded_rgba_to_ico_bytes(rgba: RgbaImage) -> Result<Vec<u8>, String> {
     let target_size = 256u32;
     let (w, h) = rgba.dimensions();
@@ -1131,23 +1081,6 @@ pub fn download_and_convert_icon_with_dir(
     Ok(out_path.to_string_lossy().to_string())
 }
 
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn download_and_convert_icon(
-    url: String,
-    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<String, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        ensure_online_providers_enabled(&svc.store)?;
-        let icons_dir = svc.store.paths.gallery_icons_cache_dir();
-        let policy = DownloadPolicy::upstream_github_catalog();
-        download_and_convert_icon_with_dir(&icons_dir, &url, &policy)
-    })
-    .await
-    .map_err(|e| format!("Download task error: {e}"))?
-}
-
 fn simple_hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.as_bytes() {
@@ -1189,20 +1122,6 @@ pub fn load_catalog_cache(
     }
     let content = fs::read_to_string(&file_path).ok()?;
     serde_json::from_str::<CatalogResponse>(&content).ok()
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn clear_icon_cache(
-    state: tauri::State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<(), String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::commands::providers::clear_disposable_cache_with_store(&svc.store)?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Cache clear task failed: {e}"))?
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1632,115 +1551,6 @@ pub fn delete_offline_downloaded_collection_with_store(
         save_registered_offline_pack_dirs(store, &filtered)?;
     }
     Ok(())
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn download_gallery_collection_offline(
-    collection_id: String,
-    destination_dir: Option<String>,
-    register_in_library: Option<bool>,
-    app: AppHandle,
-    state: State<'_, crate::commands::undo::UndoManagerState>,
-    cancel_state: State<'_, OfflinePackCancelState>,
-) -> Result<OfflinePackDownloadReport, String> {
-    let svc = state.inner().clone();
-    let cancel = cancel_state.reset();
-    let dest_opt = destination_dir
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let register = register_in_library.unwrap_or(true);
-    let col_id_for_emit = collection_id.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let policy = DownloadPolicy::upstream_github_catalog();
-        let sources = UpstreamSources::production();
-        let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
-        download_gallery_collection_offline_with_store(
-            &svc.store,
-            &collection_id,
-            dest_opt.as_deref(),
-            register,
-            &sources,
-            &policy,
-            &cancel,
-            |processed, total, icon_name| {
-                if processed == 1 || processed == total || last_emit.elapsed().as_millis() >= 60 {
-                    last_emit = std::time::Instant::now();
-                    let _ = app.emit(
-                        "offline-pack-progress",
-                        OfflinePackProgressPayload {
-                            collection_id: col_id_for_emit.clone(),
-                            title: String::new(),
-                            processed,
-                            total,
-                            current_icon: icon_name.to_string(),
-                        },
-                    );
-                }
-            },
-        )
-    })
-    .await
-    .map_err(|e| format!("Offline pack download task error: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command]
-pub fn cancel_offline_pack_download(cancel_state: State<'_, OfflinePackCancelState>) {
-    cancel_state.cancel();
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn list_offline_downloaded_collections(
-    state: State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<Vec<OfflineDownloadedCollection>, String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        list_offline_downloaded_collections_with_store(&svc.store)
-    })
-    .await
-    .map_err(|e| format!("List offline packs task error: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn delete_offline_downloaded_collection(
-    collection_id: String,
-    state: State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<(), String> {
-    let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        delete_offline_downloaded_collection_with_store(&svc.store, &collection_id)
-    })
-    .await
-    .map_err(|e| format!("Delete offline pack task error: {e}"))?
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn open_offline_pack_folder(
-    collection_id: String,
-    app: AppHandle,
-    state: State<'_, crate::commands::undo::UndoManagerState>,
-) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let svc = state.inner().clone();
-    let folder_path = tauri::async_runtime::spawn_blocking(move || {
-        let cols = list_offline_downloaded_collections_with_store(&svc.store)?;
-        cols.into_iter()
-            .find(|c| c.collection_id == collection_id)
-            .map(|c| c.folder_path)
-            .ok_or_else(|| "Offline pack folder was not found.".to_string())
-    })
-    .await
-    .map_err(|e| format!("Open offline pack folder task error: {e}"))??;
-
-    app.opener()
-        .open_path(folder_path, None::<&str>)
-        .map_err(|e| format!("Failed opening offline pack folder: {e}"))
 }
 
 #[cfg(test)]

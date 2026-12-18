@@ -1,7 +1,7 @@
 //! GPUI consumes only typed launch intents. No forwarded operation is applied
 //! directly; file and directory imports must pass a user-owned review sheet.
 use super::*;
-use folderpainter_lib::storage::paths::AppPaths;
+use folderpainter_core::storage::paths::AppPaths;
 use launch::{Inbox, Intent, Startup};
 
 #[cfg(feature = "installed-shell")]

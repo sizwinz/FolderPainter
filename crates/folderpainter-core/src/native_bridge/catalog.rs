@@ -15,9 +15,9 @@ use std::fmt::Write;
 use std::path::Path;
 use std::sync::LazyLock;
 
-const BUNDLED_JSON: &str = include_str!("../../../public/catalog/offline-icons.json");
-const TABLER_NOTICE: &str = include_str!("../../../public/catalog/licenses/Tabler-LICENSE");
-const LUCIDE_NOTICE: &str = include_str!("../../../public/catalog/licenses/Lucide-LICENSE");
+const BUNDLED_JSON: &str = include_str!("../../../../public/catalog/offline-icons.json");
+const TABLER_NOTICE: &str = include_str!("../../../../public/catalog/licenses/Tabler-LICENSE");
+const LUCIDE_NOTICE: &str = include_str!("../../../../public/catalog/licenses/Lucide-LICENSE");
 const GLYPH_SIZE: u32 = 256;
 const MAX_PAGE_SIZE: usize = 128;
 const SELECTION_VERSION: u64 = 1;

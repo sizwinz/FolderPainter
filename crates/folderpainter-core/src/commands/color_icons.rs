@@ -16,7 +16,6 @@ pub struct PresetColor {
     pub lightness: f32,
 }
 
-#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn list_preset_colors() -> Vec<PresetColor> {
     vec![
         PresetColor {
@@ -115,7 +114,7 @@ pub fn list_preset_colors() -> Vec<PresetColor> {
 
 // Clean-room MIT-licensed folder template generated procedurally by FolderPainter.
 pub const DEFAULT_WINDOWS_FOLDER_PNG: &[u8] =
-    include_bytes!("../../assets/windows_default_folder.png");
+    include_bytes!("../../../../src-tauri/assets/windows_default_folder.png");
 
 fn rounded_rect_sdf(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
     let cx = (x0 + x1) * 0.5;
@@ -265,7 +264,6 @@ pub fn build_preset_ico_bytes(
     encode_multi_res_ico(&img256).map_err(|e| format!("Failed to encode ICO file: {}", e))
 }
 
-#[cfg_attr(feature = "tauri-shell", tauri::command)]
 pub fn get_default_folder_preview() -> Result<String, String> {
     let b64 = base64_encode(DEFAULT_WINDOWS_FOLDER_PNG);
     Ok(format!("data:image/png;base64,{}", b64))
@@ -326,21 +324,6 @@ pub fn generate_color_icon_to_dir(
         icon_path: output_path.to_string_lossy().to_string(),
         preview_data_url,
     })
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn generate_color_icon(
-    hue: f32,
-    saturation: f32,
-    lightness: f32,
-) -> Result<GeneratedIconResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_dir = get_icons_cache_dir()?;
-        generate_color_icon_to_dir(&base_dir, hue, saturation, lightness)
-    })
-    .await
-    .map_err(|e| format!("Icon generation task error: {e}"))?
 }
 
 pub fn generate_color_icon_sync(
@@ -447,7 +430,9 @@ fn default_folder_template() -> &'static CachedFolderTemplate {
             .to_rgba8();
         let pixels = raw
             .as_raw()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
                 let alpha = p[3];
                 if alpha == 0 {
@@ -484,7 +469,12 @@ pub fn tint_windows_folder(target_hue: f32, target_sat: f32, target_lit: f32) ->
     let s_clamped = target_sat.clamp(0.0, 1.0);
     let l_clamped = target_lit.clamp(0.0, 1.0);
 
-    for (dst, src) in out_bytes.chunks_exact_mut(4).zip(tmpl.pixels.iter()) {
+    for (dst, src) in out_bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(tmpl.pixels.iter())
+    {
         match *src {
             TemplatePixel::Transparent => {}
             TemplatePixel::NeutralShadow(px) => {
@@ -660,7 +650,7 @@ pub fn encode_png_data_url(img: &RgbaImage) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
-pub(crate) fn color_design_json(hue: f32, saturation: f32, lightness: f32) -> String {
+pub fn color_design_json(hue: f32, saturation: f32, lightness: f32) -> String {
     serde_json::json!({
         "version": 1,
         "hue": hue,

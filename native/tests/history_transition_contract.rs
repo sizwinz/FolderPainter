@@ -4,7 +4,7 @@
 #[path = "../src/history_rows.rs"]
 mod history_rows;
 
-use folderpainter_lib::{
+use folderpainter_core::{
     commands::{
         color_icons::build_preset_ico_bytes,
         undo::{execute_tracked_apply_with_store, execute_undo_op_with_store},
@@ -182,7 +182,7 @@ fn interrupted_apply_with_replaced_folder_cannot_be_kept_or_modify_replacement()
 
 #[test]
 fn interrupted_apply_rollback_never_restores_by_path_alone_and_preserves_attrs() -> Test {
-    use folderpainter_lib::commands::undo::recover_interrupted_with_store;
+    use folderpainter_core::commands::undo::recover_interrupted_with_store;
 
     let tmp = tempfile::tempdir()?;
     let paths = profile(tmp.path());
@@ -235,7 +235,7 @@ fn interrupted_apply_rollback_never_restores_by_path_alone_and_preserves_attrs()
 
 #[test]
 fn failed_redo_stack_commit_records_evidence_and_exposes_blocker_after_reopen() -> Test {
-    use folderpainter_lib::commands::undo::execute_redo_with_store;
+    use folderpainter_core::commands::undo::execute_redo_with_store;
 
     let tmp = tempfile::tempdir()?;
     let paths = profile(tmp.path());

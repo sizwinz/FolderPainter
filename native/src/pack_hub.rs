@@ -108,7 +108,7 @@ impl ExportDraft {
     fn new(scope: ExportScope, review: LocalPackExportReview, cx: &mut Context<Studio>) -> Self {
         let values = [
             scope.label().to_owned(),
-            folderpainter_lib::commands::packs::sanitize_slug(scope.label()),
+            folderpainter_core::commands::packs::sanitize_slug(scope.label()),
             "1.0.0".into(),
             String::new(),
             String::new(),
@@ -151,7 +151,7 @@ impl ExportDraft {
             .each_ref()
             .map(|field| field.read(cx).value().trim().to_owned());
         if !self.rights
-            || !folderpainter_lib::commands::packs::is_valid_slug(&pack_id)
+            || !folderpainter_core::commands::packs::is_valid_slug(&pack_id)
             || [&name, &version, &author_name, &license_id, &attribution]
                 .into_iter()
                 .any(|s| s.is_empty())

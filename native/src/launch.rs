@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use folderpainter_lib::{
+use folderpainter_core::{
     cli::{self, CliAction},
     shell::attributes::is_reparse_point_or_symlink,
     storage::paths::AppPaths,
@@ -198,7 +198,7 @@ fn dispatch(action: &CliAction, paths: AppPaths) -> Result<Startup, String> {
     // Installed Explorer hooks must keep the exact admitted profile.
     // Unlike the legacy CLI implementation they never consult ambient
     // default paths a second time or initialize a DB during cleanup.
-    use folderpainter_lib::commands::context_menu::native::{
+    use folderpainter_core::commands::context_menu::native::{
         NativeInstallerHook, run_admitted_explorer_hook,
     };
     let hook = match action {
@@ -470,7 +470,7 @@ impl Intent {
                 }
             }
             Self::SelectFolder(_) => {
-                folderpainter_lib::native_bridge::NativeBridge::validate(path)?
+                folderpainter_core::native_bridge::NativeBridge::validate(path)?
             }
             Self::ReviewDirectory(Some(_)) if !path.is_dir() => {
                 return Err("The import folder is not available.".into());

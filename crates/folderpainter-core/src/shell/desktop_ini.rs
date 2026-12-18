@@ -54,7 +54,9 @@ pub fn decode_ini_bytes(bytes: &[u8]) -> Result<String> {
             ));
         }
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&units)
@@ -69,7 +71,9 @@ pub fn decode_ini_bytes(bytes: &[u8]) -> Result<String> {
             ));
         }
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&units)
@@ -87,7 +91,9 @@ pub fn decode_ini_bytes(bytes: &[u8]) -> Result<String> {
         let zero_odd = bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
         if zero_odd * 2 >= bytes.len() / 2 && bytes.first() != Some(&0) {
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             if let Ok(decoded) = String::from_utf16(&units) {

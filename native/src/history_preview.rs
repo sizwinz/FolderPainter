@@ -1,6 +1,6 @@
 //! Decode and cache only the visible history page on the background executor.
 use super::*;
-use folderpainter_lib::native_bridge::history_preview::{
+use folderpainter_core::native_bridge::history_preview::{
     FolderDiff, FolderDiffPage, HISTORY_CARDS_PER_PAGE, IconDiff, SnapshotIcon, Transition,
 };
 use std::collections::HashMap;

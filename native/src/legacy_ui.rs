@@ -1,7 +1,7 @@
 //! A legacy icon may provide verified artwork for a new draft, never an
 //! updated original. The review owns the exact optional draft shown to the user.
 use super::*;
-use folderpainter_lib::native_bridge::legacy_design::{
+use folderpainter_core::native_bridge::legacy_design::{
     LegacyCopyMode, LegacyDesignAssessment, LegacyDesignReview,
 };
 
@@ -107,7 +107,7 @@ pub(super) fn editable_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folderpainter_lib::{
+    use folderpainter_core::{
         commands::{color_icons::encode_png_data_url, icon_designer::render_designed_icon_bytes},
         native_bridge::legacy_design::{assess_legacy_design, verify_legacy_appearance},
         storage::library::sha256_hex,

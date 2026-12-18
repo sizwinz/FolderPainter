@@ -1,29 +1,7 @@
-use crate::commands::color_icons::{
-    generate_color_icon, get_default_folder_preview, list_preset_colors,
-};
-use crate::commands::context_menu::{
-    apply_startup_context_menu_sync, get_context_menu_customization, get_context_menu_status,
-    refresh_explorer_shell, reorder_pinned_menu_icons, save_context_menu_customization,
-    set_context_menu_mode, unpin_missing_menu_icons,
-};
-use crate::commands::folder_icon::{
-    LaunchFolderState, LaunchImportState, get_current_icon, get_folder_current_design,
-    get_folder_current_icon_preview, take_launch_folder, take_launch_import_folder,
-};
-use crate::commands::icon_convert::{convert_image_to_icon, get_icon_preview_data_url};
-use crate::commands::icon_designer::generate_designed_icon;
+use crate::commands::context_menu::apply_startup_context_menu_sync;
+use crate::commands::folder_icon::{LaunchFolderState, LaunchImportState};
 use crate::commands::icon_import::ImportCancelState;
-use crate::commands::icon_library::{
-    OfflinePackCancelState, cancel_offline_pack_download, clear_icon_cache,
-    delete_offline_downloaded_collection, download_and_convert_icon,
-    download_gallery_collection_offline, fetch_collections, fetch_icons,
-    list_offline_downloaded_collections, open_offline_pack_folder,
-};
-use crate::commands::icon_repair::repair_icon_cache;
-use crate::commands::iconify::{
-    delete_offline_iconify_set, download_iconify_set_offline, list_offline_iconify_sets,
-    online_list_icon_sets, online_search_icons,
-};
+use crate::commands::icon_library::OfflinePackCancelState;
 use crate::commands::library::{
     get_portable_status, library_add_to_collection, library_browse_catalog, library_bulk_import,
     library_cancel_import, library_clear_disposable_cache, library_create_collection,
@@ -37,21 +15,29 @@ use crate::commands::library::{
     library_set_icon_pinned, library_set_provider_preferences, library_update_collection,
     library_update_designed_icon,
 };
-use crate::commands::packs::{
-    PackInstallCancelState, pack_browse_community, pack_cancel_install, pack_detach_icon,
-    pack_export_archive, pack_inspect_export, pack_install_archive, pack_install_builtin,
-    pack_install_community, pack_list_builtin, pack_list_installed, pack_preview_archive,
-    pack_set_state, pack_uninstall,
-};
-use crate::commands::system_fonts::list_system_fonts;
-use crate::commands::undo::{
-    OperationCancelState, StorageService, UndoManagerState, apply_icon_batch_tracked,
-    apply_icon_tracked, cancel_current_operation, dismiss_history_entry, get_undo_state,
-    recover_interrupted_operation, redo_last, restore_icon_batch_tracked, restore_icon_tracked,
-    undo_last, undo_specific,
-};
+use crate::commands::packs::PackInstallCancelState;
+use crate::commands::undo::{OperationCancelState, StorageService, UndoManagerState};
 use crate::commands::window_theme::{
     ThemeMode, apply_window_theme, parse_theme, set_window_theme, sync_native_window_frame,
+};
+use crate::tauri_commands::{
+    apply_icon_batch_tracked, apply_icon_tracked, cancel_current_operation,
+    cancel_offline_pack_download, clear_icon_cache, convert_image_to_icon,
+    delete_offline_downloaded_collection, delete_offline_iconify_set, dismiss_history_entry,
+    download_and_convert_icon, download_gallery_collection_offline, download_iconify_set_offline,
+    fetch_collections, fetch_icons, generate_color_icon, generate_designed_icon,
+    get_context_menu_customization, get_context_menu_status, get_current_icon,
+    get_default_folder_preview, get_folder_current_design, get_folder_current_icon_preview,
+    get_icon_preview_data_url, get_undo_state, list_offline_downloaded_collections,
+    list_offline_iconify_sets, list_preset_colors, list_system_fonts, online_list_icon_sets,
+    online_search_icons, open_offline_pack_folder, pack_browse_community, pack_cancel_install,
+    pack_detach_icon, pack_export_archive, pack_inspect_export, pack_install_archive,
+    pack_install_builtin, pack_install_community, pack_list_builtin, pack_list_installed,
+    pack_preview_archive, pack_set_state, pack_uninstall, recover_interrupted_operation, redo_last,
+    refresh_explorer_shell, reorder_pinned_menu_icons, repair_icon_cache,
+    restore_icon_batch_tracked, restore_icon_tracked, save_context_menu_customization,
+    set_context_menu_mode, take_launch_folder, take_launch_import_folder, undo_last, undo_specific,
+    unpin_missing_menu_icons,
 };
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};

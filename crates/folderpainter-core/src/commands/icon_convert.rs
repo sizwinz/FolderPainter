@@ -531,17 +531,6 @@ pub fn convert_or_import_icon_to_dir(
     })
 }
 
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn convert_image_to_icon(image_path: String) -> Result<ConvertedIconResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let custom_dir = get_custom_icons_dir()?;
-        convert_or_import_icon_to_dir(Path::new(&image_path), &custom_dir)
-    })
-    .await
-    .map_err(|e| format!("Icon import task failed: {e}"))?
-}
-
 pub fn decode_image_bytes_sniffed(raw_bytes: &[u8]) -> Result<RgbaImage, String> {
     if raw_bytes.is_empty() {
         return Err("Selected file is empty".to_string());
@@ -578,14 +567,6 @@ pub fn encode_rgba_preview_data_url(rgba: &RgbaImage) -> Result<String, String> 
 pub fn get_icon_preview_data_url_sync(icon_path: &str) -> Result<String, String> {
     let rgba = decode_image_path_sniffed(Path::new(icon_path), MAX_PREVIEW_FILE_BYTES)?;
     encode_rgba_preview_data_url(&rgba)
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn get_icon_preview_data_url(icon_path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || get_icon_preview_data_url_sync(&icon_path))
-        .await
-        .map_err(|e| format!("Icon preview task failed: {e}"))?
 }
 
 pub fn get_custom_icons_dir() -> Result<PathBuf, String> {

@@ -71,7 +71,7 @@ pub fn render_label(text: &str, fill: &str) -> Result<String, String> {
     }
 
     // The only color interpolated into this SVG is canonical six-digit RGB.
-    let fill = folderpainter_lib::native_bridge::NativeBridge::normalize_text_color(fill)?;
+    let fill = folderpainter_core::native_bridge::NativeBridge::normalize_text_color(fill)?;
     let runs = svg_runs(text.trim());
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_colored_label_reopens_from_a_disposable_library() {
-        use folderpainter_lib::{native_bridge::*, storage::paths::AppPaths};
+        use folderpainter_core::{native_bridge::*, storage::paths::AppPaths};
 
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_roots(temp.path().join("profile"), temp.path().join("legacy"));

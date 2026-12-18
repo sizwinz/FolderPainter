@@ -1,7 +1,7 @@
 //! Pure pointer/keyboard geometry for the editor. The compositor remains the
 //! single renderer; guides and selected handles never enter an ICO.
 use crate::{DesignOptions, Layer, StickerLayer};
-use folderpainter_lib::commands::icon_designer::{COVER_PIVOT, OVERLAY_PIVOT};
+use folderpainter_core::commands::icon_designer::{COVER_PIVOT, OVERLAY_PIVOT};
 
 pub const ICON_SIZE: f32 = 256.;
 pub const MAX_OFFSET: f32 = 256.;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::history_preview::{DiffView, IconView};
-use folderpainter_lib::native_bridge::history_preview::Transition;
+use folderpainter_core::native_bridge::history_preview::Transition;
 
 impl Studio {
     pub(super) fn icon_diff(&self, id: impl Into<ElementId>, diff: &DiffView) -> Stateful<Div> {

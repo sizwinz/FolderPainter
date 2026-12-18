@@ -1,7 +1,7 @@
 //! Resolve settings stored by the Tauri shell without rewriting them or reading
 //! its WebView profile. These helpers use the same existing backend.
 use crate::{Filter, Page};
-use folderpainter_lib::native_bridge::{LibraryQuery, LibrarySettings};
+use folderpainter_core::native_bridge::{LibraryQuery, LibrarySettings};
 
 /// Match v0.4.1's useTheme.ts for an absent or invalid backend preference, as
 /// distinct from an explicit request to follow the operating system.
@@ -70,8 +70,8 @@ pub(super) fn library_query(filter: &Filter) -> LibraryQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folderpainter_lib::native_bridge::{NativeBridge, PresetColor};
-    use folderpainter_lib::storage::{db::StorageStore, paths::AppPaths};
+    use folderpainter_core::native_bridge::{NativeBridge, PresetColor};
+    use folderpainter_core::storage::{db::StorageStore, paths::AppPaths};
     use std::fs;
 
     /// Exact app_meta field names from v0.4.1, with synthetic values.

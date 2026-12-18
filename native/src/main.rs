@@ -31,10 +31,10 @@ mod views;
 
 use base64::Engine as _;
 use emoji_picker::{EmojiPicker, EmojiPickerEvent};
-use folderpainter_lib::commands::context_menu::native::{
+use folderpainter_core::commands::context_menu::native::{
     NativeExplorerAction, NativeExplorerStatus,
 };
-use folderpainter_lib::native_bridge::*;
+use folderpainter_core::native_bridge::*;
 use gpui::{
     Bounds, Context, Entity, FocusHandle, KeyBinding, PathPromptOptions, Pixels, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, size,
@@ -769,7 +769,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use folderpainter_lib::native_bridge::legacy_design as older;
+        use folderpainter_core::native_bridge::legacy_design as older;
 
         enum EditSource {
             Local(
@@ -1376,7 +1376,7 @@ impl Studio {
                     this.page = match this.choice {
                         Choice::Color(_) => Page::Colors,
                         Choice::Symbol(_) => Page::Packs,
-                        Choice::Artwork(ref item) if item.source_id == folderpainter_lib::native_bridge::community_gallery::SAMEERA_PROVIDER_ID => Page::Community,
+                        Choice::Artwork(ref item) if item.source_id == folderpainter_core::native_bridge::community_gallery::SAMEERA_PROVIDER_ID => Page::Community,
                         Choice::Artwork(_) => Page::Gallery,
                         #[cfg(feature = "personal-community-testing")]
                         Choice::PersonalArtwork(_) => Page::Community,
@@ -2342,7 +2342,7 @@ fn main() {
         Ok(Some((profile, session))) => (Some(profile), Some(session)),
         Ok(None) => (None, None),
         Err(message) => {
-            folderpainter_lib::cli::attach_parent_console_if_needed();
+            folderpainter_core::cli::attach_parent_console_if_needed();
             eprintln!("FolderPainter could not start: {message}");
             std::process::exit(1);
         }

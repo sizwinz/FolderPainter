@@ -94,7 +94,7 @@ impl Studio {
 
     pub(super) fn results_view(&self, cx: &Context<Self>, results: &Results) -> Div {
         let t = self.theme;
-        use folderpainter_lib::native_bridge::history_preview::HISTORY_FOLDERS_PER_PAGE;
+        use folderpainter_core::native_bridge::history_preview::HISTORY_FOLDERS_PER_PAGE;
         let pages = results.total.div_ceil(HISTORY_FOLDERS_PER_PAGE).max(1);
         let page = results.page.min(pages - 1);
         let mut body = column()

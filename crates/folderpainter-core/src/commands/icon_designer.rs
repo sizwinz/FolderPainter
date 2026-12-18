@@ -1,8 +1,6 @@
 use crate::commands::color_icons::{
     base64_decode, encode_multi_res_ico, encode_png_data_url, tint_windows_folder,
 };
-#[cfg(feature = "tauri-shell")]
-use crate::storage::paths::AppPaths;
 use image::imageops::FilterType;
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -613,19 +611,6 @@ fn composite_sticker(canvas: &mut RgbaImage, sticker: &RgbaImage, placement: Sti
             false,
         );
     }
-}
-
-#[cfg(feature = "tauri-shell")]
-#[tauri::command(async)]
-pub async fn generate_designed_icon(options: DesignOptions) -> Result<DesignedIconResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_dir = AppPaths::default_local()
-            .map(|p| p.designed_icons_dir())
-            .map_err(|e| format!("Failed to locate designed icons storage: {e}"))?;
-        generate_designed_icon_to_dir(options, &base_dir)
-    })
-    .await
-    .map_err(|e| format!("Icon designer task failed: {e}"))?
 }
 
 pub fn render_designed_icon_bytes(options: &DesignOptions) -> Result<(Vec<u8>, String), String> {

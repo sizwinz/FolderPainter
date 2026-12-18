@@ -1,6 +1,6 @@
 use super::*;
 use crate::community_gallery::{Action, Review};
-use folderpainter_lib::native_bridge::community_gallery as source;
+use folderpainter_core::native_bridge::community_gallery as source;
 
 fn activated(event: &KeyDownEvent) -> bool {
     !event.is_held

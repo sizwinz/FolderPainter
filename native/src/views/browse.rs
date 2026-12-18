@@ -432,7 +432,7 @@ impl Studio {
                     )),
             );
         }
-        use folderpainter_lib::native_bridge::history_preview::HISTORY_CARDS_PER_PAGE;
+        use folderpainter_core::native_bridge::history_preview::HISTORY_CARDS_PER_PAGE;
         let pages = history_preview::Cards::pages(rows.undo_count());
         let page = self.history_cards.page.min(pages - 1);
         if pages > 1 {

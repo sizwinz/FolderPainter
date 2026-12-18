@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/folderpainter-core",
+    "native",
+    "src-tauri",
+]
+exclude = [
+    "src-tauri/shell-ext",
+]
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
