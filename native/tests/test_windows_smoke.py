@@ -44,6 +44,20 @@ class SmokeGuardTest(unittest.TestCase):
         self.launch.assert_called_once()
         self.assertFalse(self.launch.call_args.kwargs["cwd"].exists())
 
+    def test_reject_changed_temporary_copy_before_launch(self):
+        def write_changed_copy(_, destination):
+            destination.write_bytes(b"not the built executable")
+
+        with patch.object(
+            windows_smoke.shutil, "copyfile", side_effect=write_changed_copy
+        ) as copy:
+            with self.assertRaisesRegex(RuntimeError, "Smoke executable differs from the build"):
+                windows_smoke.check_window(self.binary)
+
+        copy.assert_called_once()
+        self.launch.assert_not_called()
+        self.assertFalse(copy.call_args.args[1].parent.exists())
+
     def test_failed_hung_or_non_window_startup_does_not_pass(self):
         for err in (subprocess.TimeoutExpired("fake", 45), subprocess.CalledProcessError(1, "fake")):
             self.launch.side_effect = err
