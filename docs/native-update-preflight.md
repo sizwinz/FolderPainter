@@ -35,6 +35,22 @@ and returns immutable verified bytes without writing any executable to disk.
 It is **not** connected to a startup timer, UI installation action or the
 production update feed. The transition from v0.4.1 still uses its own updater.
 
+### Batch check for a complete staged Windows release
+
+Once a signed candidate set exists, put only `latest.json`, the NSIS setup,
+the en-US and zh-CN MSIs, the portable ZIP and each corresponding `.sig` in
+one staging directory. Use the production public key verification without
+changing the live feed:
+
+```powershell
+cargo run --locked -p folderpainter-core --example verify_staged_release -- 0.4.1 .\staging
+```
+
+This checks every signature and emits SHA-256 receipts only when the entire
+set passes. The generic `windows-x86_64` target must still point to NSIS for
+v0.4.1. One MSI language can be routed; this check verifies the other language
+as a separately signed download. It does not prove actual upgrade or rollback.
+
 ### Private MSI install handoff (not enabled in normal builds)
 
 There is now an opt-in native command for the **installer-migration portion**
