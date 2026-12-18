@@ -226,6 +226,40 @@ mod tests {
     }
 
     #[test]
+    fn import_review_keys_are_present_even_when_translation_matches_english() {
+        for option in SUPPORTED_LANGUAGES {
+            let Some(table) = option.lang.table() else {
+                continue;
+            };
+            for key in [
+                "Import into My Icons?",
+                "Review import",
+                "Source",
+                "Scope",
+                "Destination",
+                "My Icons",
+                "This image only",
+                "This folder only",
+                "This folder and its subfolders",
+                "Duplicates",
+                "Skip",
+                "Keep",
+                "Cancel",
+                "Continue",
+                "Continue adds icons to your library. It does not paint any folders.",
+            ] {
+                assert!(
+                    table
+                        .binary_search_by_key(&key, |(entry, _)| *entry)
+                        .is_ok_and(|index| !table[index].1.trim().is_empty()),
+                    "missing import review copy for {}: {key}",
+                    option.code
+                );
+            }
+        }
+    }
+
+    #[test]
     fn workspace_controls_use_native_language_and_preserve_values() {
         assert_eq!(translate(AppLanguage::Es, "Colors"), "Colores");
         assert_eq!(translate(AppLanguage::Ja, "Before"), "変更前");

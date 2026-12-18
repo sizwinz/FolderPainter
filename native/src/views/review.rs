@@ -69,6 +69,31 @@ impl ReviewCopy {
             },
         }
     }
+
+    fn from_import(lang: i18n::AppLanguage, request: &launch_ui::ImportReview) -> Self {
+        let tr = |key: &'static str| i18n::translate(lang, key);
+        let mut facts = vec![
+            (tr("Scope"), tr(request.scope()).to_owned()),
+            (tr("Destination"), tr("My Icons").to_owned()),
+        ];
+        if let launch_ui::ImportReview::Directory {
+            skip_duplicates, ..
+        } = request
+        {
+            facts.push((
+                tr("Duplicates"),
+                tr(if *skip_duplicates { "Skip" } else { "Keep" }).to_owned(),
+            ));
+        }
+
+        Self {
+            // A path is user data, not UI copy, even if it is a dictionary key.
+            destination: request.path().display().to_string(),
+            facts,
+            caution: tr("Continue adds icons to your library. It does not paint any folders."),
+            glyph: Glyph::Library,
+        }
+    }
 }
 
 pub(super) enum Review<'a> {
@@ -92,34 +117,13 @@ pub(super) fn dialog(
             change.verb(),
             "Destination",
         ),
-        Review::Import(request) => {
-            let mut facts = vec![
-                ("Scope", request.scope().to_owned()),
-                ("Destination", "My Icons".into()),
-            ];
-            if let launch_ui::ImportReview::Directory {
-                skip_duplicates, ..
-            } = request
-            {
-                facts.push((
-                    "Duplicates",
-                    if *skip_duplicates { "Skip" } else { "Keep" }.into(),
-                ));
-            }
-            let copy = ReviewCopy {
-                destination: request.path().display().to_string(),
-                facts,
-                caution: "Continue adds icons to your library. It does not paint any folders.",
-                glyph: Glyph::Library,
-            };
-            (
-                copy,
-                "Import into My Icons?".into(),
-                "Review import",
-                "Continue",
-                "Source",
-            )
-        }
+        Review::Import(request) => (
+            ReviewCopy::from_import(studio.language(), request),
+            studio.tr("Import into My Icons?").to_owned(),
+            studio.tr("Review import"),
+            studio.tr("Continue"),
+            studio.tr("Source"),
+        ),
     };
     let theme = studio.theme;
     let facts = column()
@@ -191,7 +195,7 @@ pub(super) fn dialog(
                 .button(
                     cx,
                     "review-cancel",
-                    "Cancel",
+                    studio.tr("Cancel"),
                     Cmd::CancelReview,
                     Style::Normal,
                     true,
@@ -352,4 +356,43 @@ pub(super) fn sheet(
                         .border_color(rgb(t.edge)),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_review_localizes_frozen_scope_and_keeps_source_verbatim() {
+        use i18n::AppLanguage::Es;
+        use launch_ui::ImportReview;
+
+        // These are also translation keys: a source path is user data.
+        let single = ImportReview::Icon("Settings".into());
+        let copy = ReviewCopy::from_import(Es, &single);
+        assert_eq!(copy.destination, "Settings");
+        assert_eq!(
+            copy.facts,
+            vec![
+                ("Alcance", "Solo esta imagen".to_owned()),
+                ("Destino", "Mis iconos".to_owned()),
+            ]
+        );
+        assert!(copy.caution.contains("No se modificará"));
+
+        for (recursive, skip_duplicates, scope, policy) in [
+            (true, true, "Esta carpeta y sus subcarpetas", "Omitir"),
+            (false, false, "Solo esta carpeta", "Conservar"),
+        ] {
+            let folder = ImportReview::Directory {
+                path: "My Icons".into(),
+                recursive,
+                skip_duplicates,
+            };
+            let copy = ReviewCopy::from_import(Es, &folder);
+            assert_eq!(copy.destination, "My Icons");
+            assert_eq!(copy.facts[0], ("Alcance", scope.to_owned()));
+            assert_eq!(copy.facts[2], ("Duplicados", policy.to_owned()));
+        }
+    }
 }
