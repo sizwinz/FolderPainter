@@ -57,7 +57,7 @@ fn repair_never_implicitly_enables_or_switches_a_mode() {
     let mut state = observed(MenuPreference::Automatic);
     let refresh = Request::User(NativeExplorerAction::RefreshMenu);
     assert!(plan(&state, refresh).is_err());
-    state.classic = ClassicSurface::NeedsRepair;
+    state.classic = ClassicSurface::Current;
     assert_eq!(
         plan(&state, refresh),
         Ok(Plan::WriteClassic { remember: false })
@@ -233,4 +233,141 @@ fn an_empty_v2_manifest_cannot_be_reported_as_a_working_menu() {
         items: Vec::new(),
     };
     assert!(classic_plan(CLASSES_BASE, &manifest).is_err());
+}
+
+#[test]
+fn unverified_existing_classic_is_not_a_mutation_plan() {
+    // NeedsRepair is the real host's classification when a named registration
+    // remains but its prior v2 manifest or expected readback cannot be verified.
+    let mut prior = observed(MenuPreference::Classic);
+    prior.classic = ClassicSurface::NeedsRepair;
+    for request in [
+        Request::User(NativeExplorerAction::EnableClassic),
+        Request::User(NativeExplorerAction::RefreshMenu),
+        Request::User(NativeExplorerAction::DisableClassic),
+        Request::Hook(NativeInstallerHook::PostInstall),
+        Request::Hook(NativeInstallerHook::UninstallCleanup),
+    ] {
+        let effects = Cell::new(0);
+        let decision = plan(&prior, request).map(|approved| {
+            if matches!(
+                approved,
+                Plan::WriteClassic { .. } | Plan::RemoveClassic { .. }
+            ) {
+                effects.set(effects.get() + 1);
+            }
+        });
+        assert_eq!(
+            effects.get(),
+            0,
+            "unverified Classic state admitted a write/removal"
+        );
+        assert!(decision.is_err());
+    }
+}
+
+#[test]
+fn classic_evidence_fails_closed_before_effects_but_all_missing_is_fresh() {
+    use std::fs;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let prior_path = scratch.path().join("menu.json");
+    let read_marker = || match fs::read(&prior_path) {
+        Ok(bytes) => serde_json::from_slice::<ContextMenuManifest>(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let fixture_menu = |version| {
+        serde_json::to_vec(&ContextMenuManifest {
+            version,
+            title: "Test menu".into(),
+            exe_path: r"C:\Fixture\FolderPainter.exe".into(),
+            app_icon_path: "app.ico".into(),
+            restore_icon_path: "restore.ico".into(),
+            items: vec![ContextMenuItem {
+                action_kind: MenuActionKind::OpenApp,
+                ..Default::default()
+            }],
+        })
+        .unwrap()
+    };
+    let verify = |menu: ContextMenuManifest| {
+        Ok(menu.version == 2 && classic_plan(CLASSES_BASE, &menu).is_ok())
+    };
+    let effects = Cell::new(0);
+    let effect = |result: Result<ClassicSurface, String>| {
+        result
+            .and_then(ClassicSurface::existing_before_change)
+            .inspect(|_| effects.set(effects.get() + 1))
+    };
+
+    assert!(
+        effect(inspect_classic(
+            Err("Registry unreadable".into()),
+            read_marker,
+            verify
+        ))
+        .is_err()
+    );
+    assert!(
+        effect(inspect_classic(Ok(true), read_marker, verify)).is_err(),
+        "missing prior"
+    );
+    fs::write(&prior_path, b"invalid JSON").unwrap();
+    assert!(
+        effect(inspect_classic(Ok(true), read_marker, verify)).is_err(),
+        "malformed prior"
+    );
+    assert!(
+        effect(inspect_classic(
+            Ok(true),
+            || Err("access denied".into()),
+            verify
+        ))
+        .is_err()
+    );
+    fs::write(&prior_path, fixture_menu(1)).unwrap();
+    assert!(
+        effect(inspect_classic(Ok(true), read_marker, verify)).is_err(),
+        "unsupported prior"
+    );
+    fs::write(&prior_path, fixture_menu(2)).unwrap();
+    assert!(
+        effect(inspect_classic(Ok(true), read_marker, |_| Err(
+            "readback failed".into()
+        )))
+        .is_err()
+    );
+    assert_eq!(effects.get(), 0);
+
+    assert_eq!(
+        effect(inspect_classic(Ok(true), read_marker, verify)),
+        Ok(true)
+    );
+    assert_eq!(
+        effect(inspect_classic(
+            Ok(false),
+            || panic!("fresh route read a missing prior"),
+            verify
+        )),
+        Ok(false)
+    );
+}
+
+#[test]
+fn uncertain_classic_does_not_block_installer_noops() {
+    let mut prior = observed(MenuPreference::Off);
+    prior.classic = ClassicSurface::NeedsRepair;
+    assert_eq!(
+        plan(&prior, Request::Hook(NativeInstallerHook::PostInstall)),
+        Ok(Plan::NoChange(NativeExplorerOutcome::LeftDisabled))
+    );
+    prior.preference = MenuPreference::Automatic;
+    prior.modern = true;
+    assert_eq!(
+        plan(&prior, Request::Hook(NativeInstallerHook::PostInstall)),
+        Ok(Plan::NoChange(NativeExplorerOutcome::ModernLeftToInstaller))
+    );
 }

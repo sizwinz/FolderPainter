@@ -3,7 +3,7 @@
 
 use super::{
     ClassicSurface, MenuPreference, NativeExplorerOutcome, NativeExplorerStatus,
-    NativeInstallerHook, Observed, Plan, Request, plan, preference,
+    NativeInstallerHook, Observed, Plan, Request, inspect_classic, plan, preference,
 };
 use crate::{
     commands::context_menu::{
@@ -114,38 +114,32 @@ impl Install {
     }
 
     fn classic(&self) -> Result<ClassicSurface, String> {
-        if !has_owned_classic_keys()? {
-            return Ok(ClassicSurface::Absent);
-        }
-        let Ok(Some(menu)) = self.menu() else {
-            return Ok(ClassicSurface::NeedsRepair);
-        };
-        let icons = self.paths.context_menu_dir().join("icons");
-        let assets_complete =
-            std::iter::once(menu.app_icon_path.as_str())
-                .chain(std::iter::once(menu.restore_icon_path.as_str()))
-                .chain(menu.items.iter().filter_map(|item| {
-                    (!item.ico_path.is_empty()).then_some(item.ico_path.as_str())
-                }))
-                .all(|file| {
-                    let file = Path::new(file);
-                    file.parent()
-                        .is_some_and(|parent| same_path(parent, &icons))
-                        && local_path(file).is_ok()
-                        && file.is_file()
-                });
-        let checked = menu.version == 2
-            && same_path(Path::new(&menu.exe_path), &self.exe)
-            && assets_complete
-            && match classic_plan(CLASSES_BASE, &menu) {
-                Ok(expected) => expected.readback()?,
-                Err(_) => false,
-            };
-        Ok(if checked {
-            ClassicSurface::Current
-        } else {
-            ClassicSurface::NeedsRepair
-        })
+        inspect_classic(
+            has_owned_classic_keys(),
+            || self.menu(),
+            |menu| {
+                let icons = self.paths.context_menu_dir().join("icons");
+                let assets_complete = std::iter::once(menu.app_icon_path.as_str())
+                    .chain(std::iter::once(menu.restore_icon_path.as_str()))
+                    .chain(menu.items.iter().filter_map(|item| {
+                        (!item.ico_path.is_empty()).then_some(item.ico_path.as_str())
+                    }))
+                    .all(|file| {
+                        let file = Path::new(file);
+                        file.parent()
+                            .is_some_and(|parent| same_path(parent, &icons))
+                            && local_path(file).is_ok()
+                            && file.is_file()
+                    });
+                Ok(menu.version == 2
+                    && same_path(Path::new(&menu.exe_path), &self.exe)
+                    && assets_complete
+                    && match classic_plan(CLASSES_BASE, &menu) {
+                        Ok(expected) => expected.readback()?,
+                        Err(_) => false,
+                    })
+            },
+        )
     }
 
     pub(super) fn status(&self, store: &StorageStore) -> Result<NativeExplorerStatus, String> {
@@ -235,7 +229,9 @@ impl Install {
                 if is_win11_modern_registered() {
                     return Err("Windows reports that a Modern menu is registered. Classic was not changed.".into());
                 }
-                let had_classic = has_owned_classic_keys()?;
+                // Hook and UI paths both recheck immediately before the first
+                // effect. This does not replace a transaction or exact inventory.
+                let had_classic = self.classic()?.existing_before_change()?;
                 let menu = self.rebuild(store)?;
                 let expected = classic_plan(CLASSES_BASE, &menu)?;
                 let wrote = write_classic_registry_under(CLASSES_BASE, &menu).and_then(|()| {
@@ -271,7 +267,9 @@ impl Install {
                         "The installer must clean up the registered Modern package first.".into(),
                     );
                 }
-                remove_classic_registry_under(CLASSES_BASE)?;
+                if self.classic()?.existing_before_change()? {
+                    remove_classic_registry_under(CLASSES_BASE)?;
+                }
                 if has_owned_classic_keys()? {
                     return Err(
                         "Some of the Classic Explorer registration is still present.".into(),
@@ -309,8 +307,8 @@ impl Install {
             } else {
                 preference(&self.settings()?)?
             },
-            // Installer decisions never assume that a manifest or cache
-            // proves full GUI health. Only the Modern package signal is needed.
+            // Derive the hook's intent first so opt-out and Modern no-ops
+            // don't need Classic evidence. Mutating paths check it below.
             classic: ClassicSurface::Absent,
             modern: is_win11_modern_registered(),
             modern_stage: false,
@@ -319,6 +317,9 @@ impl Install {
         match plan {
             Plan::WriteClassic { .. } => {
                 local_path(&self.paths.db_path())?;
+                // Opening the store can initialize profile files. Reject an
+                // uncertain existing registration before even opening it.
+                self.classic()?.existing_before_change()?;
                 let store = StorageStore::open(self.paths.clone())?;
                 self.perform(&plan, Some(&store))
             }

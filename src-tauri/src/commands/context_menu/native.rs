@@ -13,6 +13,42 @@ pub enum ClassicSurface {
     NeedsRepair,
 }
 
+#[cfg(any(windows, test))]
+impl ClassicSurface {
+    /// A guard against an already uncertain registration, not an ownership
+    /// proof. Current only means the expected values and assets were observed.
+    fn existing_before_change(self) -> Result<bool, String> {
+        match self {
+            Self::Absent => Ok(false),
+            Self::Current => Ok(true),
+            Self::NeedsRepair => Err(
+                "FolderPainter couldn't verify the existing Classic menu. Its registration, icons and preferences were left unchanged.".into(),
+            ),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn inspect_classic<M>(
+    any_keys: Result<bool, String>,
+    read_prior: impl FnOnce() -> Result<Option<M>, String>,
+    check_prior: impl FnOnce(M) -> Result<bool, String>,
+) -> Result<ClassicSurface, String> {
+    if !any_keys? {
+        return Ok(ClassicSurface::Absent);
+    }
+    // Missing is not a fresh setup when a named registration still exists.
+    // Never turn an unreadable/malformed manifest or Registry error into absence.
+    let Some(prior) = read_prior()? else {
+        return Ok(ClassicSurface::NeedsRepair);
+    };
+    Ok(if check_prior(prior)? {
+        ClassicSurface::Current
+    } else {
+        ClassicSurface::NeedsRepair
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuPreference {
     Automatic,
@@ -125,7 +161,7 @@ fn preference(settings: &ContextMenuSettings) -> Result<MenuPreference, String> 
 #[cfg(any(windows, test))]
 fn plan(state: &Observed, request: Request) -> Result<Plan, String> {
     const MODERN_OWNED: &str = "The Windows 11 menu is managed by the installed package. Use the matching installer to change its registration.";
-    match request {
+    let proposed: Result<Plan, String> = match request {
         Request::User(NativeExplorerAction::EnableClassic) => {
             if state.modern {
                 return Err(MODERN_OWNED.into());
@@ -181,7 +217,15 @@ fn plan(state: &Observed, request: Request) -> Result<Plan, String> {
             }
             Ok(Plan::RemoveClassic { remember: false })
         }
+    };
+    let proposed = proposed?;
+    if matches!(
+        proposed,
+        Plan::WriteClassic { .. } | Plan::RemoveClassic { .. }
+    ) {
+        state.classic.existing_before_change()?;
     }
+    Ok(proposed)
 }
 
 #[cfg(windows)]
