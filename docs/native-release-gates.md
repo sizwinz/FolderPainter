@@ -110,6 +110,13 @@ Native Classic setup and removal refuse unverified existing registrations before
   - `cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features bundled-catalog --no-fail-fast --test phase2_library_e2e --test phase3_explorer_cli_e2e --test phase4_icon_packs_e2e --test phase5_production_quality_e2e --test phase6_profile_upgrade_e2e`: `1 + 3 + 2 + 5 + 5 = 16 passed, 0 failed`
   - Skipped in this session: live disposable Windows 10/11 VM checks (unavailable), graphical `--smoke-test`, real signing/publishing, and production feed updates.
 
+### Cutover follow-up: additional checks, not release approval
+
+- Classic Explorer repair now surfaces the recovery copy if the attempted asset restore also fails. The two filesystem regressions do not cover loss of the process or a live registry repair.
+- The installed-shell workflow stages both binaries under the legacy portable filenames in disposable runner storage and tests version output, admission refusal and v5 portable profile relocation. See [portable layout rehearsal](native-portable-layout-rehearsal.md). This does not exercise a v0.4.1 install or an interactive GPUI window.
+- The GPUI rail, paint controls and common library screens now use the shared locale tables. Verify long labels at 150% scaling, and keep the translation gate open for the remaining dialogs and notices.
+- Run [native update preflight](native-update-preflight.md) on each signed candidate. It verifies bounded payloads and binds the signed version and filename to the expected package family; it never installs. The stock v0.4.1 client will not automatically use a staging manifest. Record the update path actually tested.
+
 ### Upgrade and rollback rehearsal matrix (blocked on disposable Windows 10/11 VMs)
 
 Use the actual `v0.4.1` release (`79b3474`), not moving `main`. Never test against Sahaj's live registry or profile.

@@ -193,10 +193,13 @@ pub fn evaluate_manifest_update(
     let current = parse_version(current_version)?;
     let manifest = parse_manifest(manifest_json)?;
     let remote = parse_version(&manifest.version)?;
-    let (target, url, signature) = resolve_platform(&manifest, os, arch, bundle)?;
-    if remote <= current {
+    // An unchanged release need not carry an artifact for this bundle (the
+    // legacy stable feed has no portable entry). SemVer build metadata alone
+    // does not make one release newer.
+    if !remote.cmp_precedence(&current).is_gt() {
         return Ok(None);
     }
+    let (target, url, signature) = resolve_platform(&manifest, os, arch, bundle)?;
     Ok(Some(AvailableUpdate {
         version: remote,
         target,
@@ -214,6 +217,11 @@ pub fn verify_update_signature(
     announced_version: &str,
     require_signed_version: bool,
 ) -> Result<(), String> {
+    let trusted_comment = verified_comment(data, signature_b64, pubkey_b64)?;
+    verify_signed_version(&trusted_comment, announced_version, require_signed_version)
+}
+
+fn verified_comment(data: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<String, String> {
     let pubkey_text = decode_b64_utf8(pubkey_b64, "update public key")?;
     let public_key =
         PublicKey::decode(&pubkey_text).map_err(|e| format!("Invalid update public key: {e}"))?;
@@ -226,11 +234,7 @@ pub fn verify_update_signature(
         .verify(data, &signature, true)
         .map_err(|e| format!("Update signature verification failed: {e}"))?;
     // Only read the trusted comment after minisign global signature verification passes.
-    verify_signed_version(
-        signature.trusted_comment(),
-        announced_version,
-        require_signed_version,
-    )
+    Ok(signature.trusted_comment().to_owned())
 }
 
 pub fn fetch_update_manifest(endpoint: &str, offline_locked: bool) -> Result<String, String> {
@@ -239,6 +243,7 @@ pub fn fetch_update_manifest(endpoint: &str, offline_locked: bool) -> Result<Str
     }
     let url = validate_https_url(endpoint)?;
     let agent = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .new_agent();
@@ -265,7 +270,11 @@ mod tests {
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
-    fn make_keypair_and_sig(data: &[u8], trusted_comment: &str, seed_byte: u8) -> (String, String) {
+    pub(super) fn make_keypair_and_sig(
+        data: &[u8],
+        trusted_comment: &str,
+        seed_byte: u8,
+    ) -> (String, String) {
         let mut seed = [seed_byte; 32];
         if seed_byte == 0 {
             let _ = SystemRandom::new();
@@ -445,3 +454,9 @@ mod tests {
         assert!(fetch_update_manifest("http://example.com/latest.json", false).is_err());
     }
 }
+
+mod payload;
+pub use payload::{VerifiedUpdate, download_verified_update, verify_local_update};
+
+#[cfg(test)]
+mod payload_tests;
