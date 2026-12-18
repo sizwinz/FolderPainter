@@ -768,7 +768,7 @@ impl NativeBridge {
         let ico = fetch(&item.provider.raw_url(&item.path)?, RAW, item.size)?;
         let decoded = check_ico(item, &ico)?;
         network_allowed()?;
-        cache::write_icon(self.store(), item, &ico, &network_allowed).ok();
+        cache::write_icon(self.store(), item, &ico, network_allowed).ok();
         network_allowed()?;
         Ok((ico, decoded))
     }
