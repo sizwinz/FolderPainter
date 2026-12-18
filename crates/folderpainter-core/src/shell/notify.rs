@@ -549,38 +549,52 @@ mod tests {
         assert_eq!(decode_file_url_path("https://example.com/foo"), None);
     }
 
+    fn explorer_test_targets() -> impl Iterator<Item = &'static Path> {
+        // Path::parent uses the host's path syntax. Use slashes for the shared
+        // fixture and also retain a real backslash path on Windows.
+        [
+            "D:/Projects/My Repos/bundle/nsis",
+            #[cfg(windows)]
+            r"D:\Projects\My Repos\bundle\nsis",
+        ]
+        .into_iter()
+        .map(Path::new)
+    }
+
     #[test]
     fn test_should_refresh_explorer_location_matches_target_or_parent() {
-        let target = Path::new(r"D:\Projects\My Repos\bundle\nsis");
-        assert!(should_refresh_explorer_location(
-            r"D:\Projects\My Repos\bundle",
-            target
-        ));
-        assert!(should_refresh_explorer_location(
-            r"d:\projects\my repos\bundle\nsis\",
-            target
-        ));
-        assert!(!should_refresh_explorer_location(
-            r"D:\Projects\My Repos\other",
-            target
-        ));
+        for target in explorer_test_targets() {
+            assert!(should_refresh_explorer_location(
+                r"D:\Projects\My Repos\bundle",
+                target
+            ));
+            assert!(should_refresh_explorer_location(
+                r"d:\projects\my repos\bundle\nsis\",
+                target
+            ));
+            assert!(!should_refresh_explorer_location(
+                r"D:\Projects\My Repos\other",
+                target
+            ));
+        }
     }
 
     #[test]
     fn test_should_refresh_shell_window_url_covers_home_and_search_virtual_views() {
-        let target = Path::new(r"D:\Projects\My Repos\bundle\nsis");
-        assert!(should_refresh_shell_window_url(
-            "file:///D:/Projects/My%20Repos/bundle",
-            target
-        ));
-        assert!(should_refresh_shell_window_url("", target));
-        assert!(should_refresh_shell_window_url(
-            "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
-            target
-        ));
-        assert!(!should_refresh_shell_window_url(
-            "file:///D:/Projects/My%20Repos/other",
-            target
-        ));
+        for target in explorer_test_targets() {
+            assert!(should_refresh_shell_window_url(
+                "file:///D:/Projects/My%20Repos/bundle",
+                target
+            ));
+            assert!(should_refresh_shell_window_url("", target));
+            assert!(should_refresh_shell_window_url(
+                "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+                target
+            ));
+            assert!(!should_refresh_shell_window_url(
+                "file:///D:/Projects/My%20Repos/other",
+                target
+            ));
+        }
     }
 }

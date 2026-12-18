@@ -45,7 +45,7 @@ pub fn list_system_font_families() -> Result<Vec<String>, String> {
     }
     #[cfg(not(windows))]
     {
-        Ok(vec!["Segoe UI".to_string(), "Arial".to_string()])
+        Ok(vec!["Arial".to_string(), "Segoe UI".to_string()])
     }
 }
 
@@ -55,10 +55,10 @@ mod tests {
 
     #[test]
     fn test_list_system_font_families_returns_sorted_unique_fonts() {
-        let fonts = list_system_font_families().expect("DirectWrite font lookup should succeed");
+        let fonts = list_system_font_families().expect("Font lookup should succeed");
         assert!(
             !fonts.is_empty(),
-            "Windows system should expose at least one font family"
+            "At least one font family must be available"
         );
         for pair in fonts.windows(2) {
             let a = pair[0].to_lowercase();

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -199,6 +199,18 @@ pub fn is_disallowed_ip(ip: &IpAddr) -> bool {
 }
 
 pub fn validate_remote_url(raw_url: &str, policy: &DownloadPolicy) -> Result<url::Url, String> {
+    validate_remote_url_with_resolver(raw_url, policy, |host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect())
+    })
+}
+
+fn validate_remote_url_with_resolver(
+    raw_url: &str,
+    policy: &DownloadPolicy,
+    resolve: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid remote URL: {e}"))?;
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -245,10 +257,8 @@ pub fn validate_remote_url(raw_url: &str, policy: &DownloadPolicy) -> Result<url
             let port = parsed
                 .port_or_known_default()
                 .ok_or_else(|| "Missing network port".to_string())?;
-            let resolved: Vec<_> = (host_unbracketed, port)
-                .to_socket_addrs()
-                .map_err(|e| format!("Failed resolving host '{host_lower}': {e}"))?
-                .collect();
+            let resolved = resolve(host_unbracketed, port)
+                .map_err(|e| format!("Failed resolving host '{host_lower}': {e}"))?;
             if resolved.is_empty() {
                 return Err(format!("DNS resolved zero addresses for '{host_lower}'"));
             }
@@ -1677,28 +1687,41 @@ mod tests {
     }
 
     #[test]
-    fn test_upstream_github_catalog_fetches_credits_dedupes_and_rejects_folderico() {
+    fn test_upstream_github_catalog_host_and_address_policy() {
+        let policy = DownloadPolicy::upstream_github_catalog();
+        let forbidden = validate_remote_url_with_resolver(
+            "https://api.folderico.com/v1/icons/windows/win11",
+            &policy,
+            |_, _| panic!("a host outside the allowlist must not be resolved"),
+        );
+        assert!(forbidden.unwrap_err().contains("not allowlisted"));
+
+        // A deterministic DNS answer tests the production policy without
+        // relying on public DNS or the network configuration of the runner.
+        let public_ip: IpAddr = "1.1.1.1".parse().unwrap();
+        let check_addresses = |addresses: &[IpAddr]| {
+            validate_remote_url_with_resolver(FOLDER11_INDEX_URL, &policy, |host, port| {
+                assert_eq!((host, port), ("raw.githubusercontent.com", 443));
+                Ok(addresses
+                    .iter()
+                    .map(|ip| SocketAddr::new(*ip, port))
+                    .collect())
+            })
+        };
+        assert!(check_addresses(&[public_ip]).is_ok());
+        assert!(
+            check_addresses(&[public_ip, Ipv4Addr::LOCALHOST.into()])
+                .unwrap_err()
+                .contains("Blocked DNS resolution to local/private IP")
+        );
+        assert!(check_addresses(&[]).unwrap_err().contains("zero addresses"));
+    }
+
+    #[test]
+    fn test_upstream_github_catalog_fetches_credits_and_dedupes() {
         let tmp = tempfile::tempdir().unwrap();
         let cache_dir = tmp.path().join("cache");
         let icons_dir = tmp.path().join("icons");
-
-        let upstream_policy = DownloadPolicy::upstream_github_catalog();
-        assert!(
-            validate_remote_url(
-                "https://api.folderico.com/v1/icons/windows/win11",
-                &upstream_policy
-            )
-            .is_err(),
-            "upstream policy must reject api.folderico.com"
-        );
-        assert!(
-            validate_remote_url(
-                "https://raw.githubusercontent.com/icon11-community/Folder-Ico/main/Folder11.json",
-                &upstream_policy
-            )
-            .is_ok(),
-            "upstream policy must allow raw.githubusercontent.com"
-        );
 
         let mut png_bytes = Vec::new();
         {
