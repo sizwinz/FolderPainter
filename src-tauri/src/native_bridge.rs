@@ -167,6 +167,16 @@ impl NativeBridge {
         crate::commands::context_menu::native::change_admitted_explorer(self.store(), shown, action)
     }
 
+    /// Prepare a fresh cancellation flag before a library write is queued.
+    /// Share this one job with the UI's Cancel button, never reset it in the worker.
+    pub fn for_library_job(&self) -> Self {
+        Self {
+            reviewed_scope: None,
+            cancellation: Default::default(),
+            ..self.clone()
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancellation.cancel();
     }
@@ -515,15 +525,19 @@ impl NativeBridge {
 
     pub fn import_files(&self, options: &BulkImportOptions) -> Result<BulkImportReport, String> {
         let _guard = self.lock()?;
-        let cancel = self.cancellation.reset();
-        icon_import::execute_bulk_import_with_store(self.store(), options, &cancel, |_| {})
+        icon_import::execute_bulk_import_with_store(
+            self.store(),
+            options,
+            self.cancellation.0.as_ref(),
+            |_| {},
+        )
     }
 
     pub fn import_file(&self, path: &Path) -> Result<LibraryIconView, String> {
         if !path.is_file() {
             return Err("Choose a single image or ICO file.".into());
         }
-        let report = self.import_files(&BulkImportOptions {
+        let report = self.for_library_job().import_files(&BulkImportOptions {
             paths: vec![path_text(path)?.to_owned()],
             skip_duplicates: self.settings()?.default_skip_duplicates,
             ..Default::default()
@@ -548,8 +562,12 @@ impl NativeBridge {
 
     pub fn install_builtin(&self, pack_id: &str) -> Result<PackInstallReport, String> {
         let _guard = self.lock()?;
-        let cancel = self.cancellation.reset();
-        packs::install_builtin_pack_with_store(self.store(), pack_id, "skip_if_same", &cancel)
+        packs::install_builtin_pack_with_store(
+            self.store(),
+            pack_id,
+            "skip_if_same",
+            self.cancellation.0.as_ref(),
+        )
     }
 
     /// Existing offline downloads stay usable even when Offline Lock is on.
@@ -2662,6 +2680,62 @@ mod tests {
         manifest["icons"][0]["file_name"] = json!("../art.ico");
         fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         assert!(bridge.save_offline_icon("saved", "art").is_err());
+    }
+
+    #[test]
+    fn bulk_import_cancel_before_worker_start_keeps_library_unchanged() {
+        let (tmp, bridge, _) = isolated();
+        let source = tmp.path().join("incoming");
+        fs::create_dir(&source).unwrap();
+        let icon = source.join("work.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 80, 120, 255]))
+            .save(&icon)
+            .unwrap();
+        let options = BulkImportOptions {
+            paths: vec![path_text(&source).unwrap().to_owned()],
+            preserve_folder_collections: true,
+            ..Default::default()
+        };
+        let initial_collections = bridge.collections().unwrap().len();
+
+        // Model an immediate UI click before the background worker is polled.
+        let job = bridge.for_library_job();
+        job.clone().cancel();
+        let report = job.import_files(&options).unwrap();
+        assert!(
+            report.cancelled,
+            "worker ignored early cancellation: {report:?}"
+        );
+        assert_eq!(report.total_discovered, 0);
+        assert_eq!(report.imported_count, 0);
+        assert!(report.created_collections.is_empty());
+        assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
+        assert_eq!(bridge.collections().unwrap().len(), initial_collections);
+
+        // A previously cancelled job must not poison a fresh request.
+        let next = bridge.for_library_job().import_files(&options).unwrap();
+        assert!(!next.cancelled);
+        assert_eq!(next.imported_count, 1);
+    }
+
+    #[test]
+    fn builtin_install_cancel_before_worker_start_keeps_packs_unchanged() {
+        let (_tmp, bridge, _) = isolated();
+        let pack_id = "developer-essentials";
+        let initial_collections = bridge.collections().unwrap().len();
+
+        let job = bridge.for_library_job();
+        job.clone().cancel();
+        let report = job.install_builtin(pack_id).unwrap();
+        assert_eq!(report.status, "cancelled");
+        assert_eq!(report.imported_count, 0);
+        assert!(bridge.installed_packs().unwrap().is_empty());
+        assert!(bridge.library(&LibraryQuery::default()).unwrap().is_empty());
+        assert_eq!(bridge.collections().unwrap().len(), initial_collections);
+
+        let next = bridge.for_library_job().install_builtin(pack_id).unwrap();
+        assert_eq!(next.status, "installed");
+        assert!(next.imported_count > 0);
     }
 
     #[test]

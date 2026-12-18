@@ -173,11 +173,7 @@ impl NativeBridge {
 
     /// Clone before launching the worker so an immediate Cancel isn't lost.
     pub fn for_pack_install(&self) -> Self {
-        Self {
-            reviewed_scope: None,
-            cancellation: Default::default(),
-            ..self.clone()
-        }
+        self.for_library_job()
     }
 
     pub fn install_local_pack_with_progress(

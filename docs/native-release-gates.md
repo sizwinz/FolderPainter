@@ -24,6 +24,11 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - On a disposable Windows test account, open a reviewed pack export with Downloads present, absent, and redirected to a slow location. The app must remain responsive while resolving the initial directory. Choose a new path to export exactly the reviewed pack; cancel or close the app without creating an archive.
 - The directory selection unit test does not cover the Windows save dialog or establish foreground latency. Record the Windows desktop result separately before signing off on this gate.
 
+### Step A: cancel before a library worker starts
+
+- Run `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features bundled-catalog,personal-community-testing --locked --lib cancel_before_worker_start`. Both regressions must pass: an early Cancel changes neither the library nor installed packs; the next job can still complete.
+- Verify the app's Cancel button and notice on Windows, with a disposable profile. The core tests do not exercise the GPUI dispatcher or dialog.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).

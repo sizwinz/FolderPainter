@@ -627,6 +627,20 @@ impl Studio {
         cx.notify();
     }
 
+    fn run_library_job<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(NativeBridge) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let Some(bridge) = self.bridge.as_ref().filter(|_| self.busy.is_none()) else {
+            return;
+        };
+        self.active = Some(bridge.for_library_job());
+        self.run(label, true, cx, job, done);
+    }
+
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         self.request_preview(Source::Selection, Mode::Replace, cx);
     }
@@ -1151,9 +1165,8 @@ impl Studio {
                     target_collection_id: None,
                     skip_duplicates: self.settings.default_skip_duplicates,
                 };
-                self.run(
+                self.run_library_job(
                     "Importing icons into My Icons…",
-                    true,
                     cx,
                     move |b| b.import_files(&opts),
                     |this, r, cx| {
@@ -2063,12 +2076,16 @@ impl Studio {
                     self.refresh_preview(cx);
                 }
             }
-            Cmd::Install(id) => self.run(
+            Cmd::Install(id) => self.run_library_job(
                 "Installing into My Icons…",
-                true,
                 cx,
                 move |b| b.install_builtin(&id),
                 |this, r, cx| {
+                    if r.status == "cancelled" {
+                        this.notice =
+                            Notice::Hint("Install cancelled. No pack changes were kept.".into());
+                        return;
+                    }
                     let summary = format!(
                         "{} · {} added, {} updated, {} skipped",
                         r.status.replace('_', " "),
