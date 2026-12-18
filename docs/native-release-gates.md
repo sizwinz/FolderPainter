@@ -4,6 +4,24 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 
 For hand-tested Windows evidence, use the [cutover rehearsal checklist](windows-cutover-rehearsal.md). It separates isolated preview testing from signed upgrade and rollback.
 
+## Release-candidate checks (no production changes)
+
+- The [Windows installer packaging dry run](../.github/workflows/native-installer-dry-run.yml)
+  builds the GPUI/CLI and Explorer files into unsigned NSIS and both localized MSIs,
+  then unpacks them without installing. Its receipt is packaging evidence only.
+  The workflow neither uploads the installer files nor publishes anything.
+- The [released portable profile rehearsal](../native/tests/released_portable_profile.py)
+  seeds a test folder and SQLite profile with the actual pinned v0.4.1 CLI on a
+  GitHub-hosted Windows runner. It checks candidate reads and writes, then reopens
+  a cold backup with the old CLI. This does not test the GPUI window, live Explorer,
+  an installed profile, or any in-app update.
+- [Offline staged preflight](native-update-preflight.md#batch-check-for-a-complete-staged-windows-release)
+  checks the complete future package set with the existing public key. Test
+  fixtures and unsigned CI packages do not qualify as a signed release candidate.
+- Production remains blocked until safe installed startup, a production-signed
+  v0.4.1-to-GPUI upgrade with data and Explorer continuity, cold rollback, and a
+  GPUI-to-GPUI in-app update are demonstrated. Do not change the stable feed to run a test.
+
 ## First-use workflow
 
 - Without a destination, show “Preview only,” not “Ready to paint.” With a destination, display the folder name and path, and distinguish the current icon from the preview.
