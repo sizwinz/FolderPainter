@@ -1,8 +1,8 @@
 use crate::commands::folder_icon;
 use crate::shell::{attributes, desktop_ini, notify};
 use crate::storage::db::{
-    ConflictDetail, ItemStateUpdate, NewOperationItem, StorageStore, StoredOperation,
-    StoredOperationItem,
+    ConflictDetail, HistoryTransition, ItemStateUpdate, NewOperationItem, StorageStore,
+    StoredOperation, StoredOperationItem,
 };
 use crate::storage::paths::AppPaths;
 use serde::{Deserialize, Serialize};
@@ -1122,7 +1122,7 @@ pub fn execute_undo_op_with_store(
     operation_id: Option<&str>,
     force: bool,
 ) -> Result<UndoActionOutcome, String> {
-    store.ensure_no_interrupted_redo()?;
+    store.ensure_no_interrupted_transition()?;
     let undo_ops = store.list_operations_by_stack("undo")?;
     let target_op = match operation_id {
         Some(id) => undo_ops.into_iter().find(|op| op.id == id),
@@ -1205,28 +1205,30 @@ pub fn execute_undo_op_with_store(
         }
     }
 
-    // Capture current states before undo so any mid-undo error can roll back cleanly
-    let mut pre_undo_snaps = Vec::with_capacity(items.len());
+    // Finish every fallible preflight read before durably recording intent.
+    // Once a write starts, even its error does not prove the folder stayed intact.
+    let mut prepared = Vec::with_capacity(items.len());
     for item in items.iter().rev() {
         let dir = Path::new(&item.folder_path);
-        let snap = capture_dir_full_snapshot(dir)?;
-        pre_undo_snaps.push((dir.to_path_buf(), snap));
+        capture_dir_full_snapshot(dir)?;
+        prepared.push((dir, snapshot_from_stored_item(item)?));
     }
-
-    let mut applied_undo: Vec<(PathBuf, DirFullSnapshot)> = Vec::new();
-    for (idx, item) in items.iter().rev().enumerate() {
-        let dir = Path::new(&item.folder_path);
-        let target_snap = snapshot_from_stored_item(item)?;
-        if let Err(e) = restore_dir_full_snapshot(dir, &target_snap) {
-            for (rb_dir, rb_snap) in applied_undo.iter().rev() {
-                let _ = restore_dir_full_snapshot(rb_dir, rb_snap);
-            }
-            return Err(format!("Undo failed at {}: {e}", dir.display()));
-        }
-        applied_undo.push(pre_undo_snaps[idx].clone());
+    store.begin_history_transition(&op.id, HistoryTransition::Undo)?;
+    for (dir, target) in prepared {
+        restore_dir_full_snapshot(dir, &target).map_err(|e| {
+            format!(
+                "Undo stopped at {}. Check History before retrying: {e}",
+                dir.display()
+            )
+        })?;
     }
-
-    store.transition_operation_stack(&op.id, "undo", "redo", "undone")?;
+    store
+        .finish_history_transition(
+            &op.id,
+            HistoryTransition::Undo,
+            items.iter().map(|i| (i.id, None)),
+        )
+        .map_err(|e| format!("Undo changed folders but could not commit History: {e}"))?;
 
     for item in &items {
         if let Some(ref prev_design_id) = item.previous_design_id
@@ -1268,7 +1270,7 @@ pub fn execute_redo_with_store(
     store: &StorageStore,
     force: bool,
 ) -> Result<UndoActionOutcome, String> {
-    store.ensure_no_interrupted_redo()?;
+    store.ensure_no_interrupted_transition()?;
     let redo_ops = store.list_operations_by_stack("redo")?;
     let Some(op) = redo_ops.into_iter().last() else {
         return Ok(UndoActionOutcome {
@@ -1347,7 +1349,7 @@ pub fn execute_redo_with_store(
 
     // Every input read and target validation above is pre-effect. Beyond
     // this point even a failed filesystem call may have modified the folder.
-    store.begin_redo_transition(&op.id)?;
+    store.begin_history_transition(&op.id, HistoryTransition::Redo)?;
     let mut updated_raws = Vec::with_capacity(prepared.len());
     for (item_id, dir, icon_src, portable_bytes) in prepared {
         let applied_raw =
@@ -1364,7 +1366,11 @@ pub fn execute_redo_with_store(
         updated_raws.push((item_id, applied_raw));
     }
     store
-        .finish_redo_transition(&op.id, &updated_raws)
+        .finish_history_transition(
+            &op.id,
+            HistoryTransition::Redo,
+            updated_raws.iter().map(|(id, raw)| (*id, raw.as_deref())),
+        )
         .map_err(|e| format!("Redo changed folders but could not commit History: {e}"))?;
 
     if op.action_type == "apply" {
@@ -1410,7 +1416,7 @@ pub fn recover_interrupted_with_store(
     operation_id: &str,
     strategy: &str,
 ) -> Result<BatchOperationResult, String> {
-    store.ensure_no_interrupted_redo()?;
+    store.ensure_no_interrupted_transition()?;
     let op = store
         .get_operation(operation_id)?
         .ok_or_else(|| format!("Interrupted operation '{operation_id}' was not found"))?;
@@ -1974,6 +1980,131 @@ mod tests {
         for (folder, raw) in folders.iter().zip(originals) {
             assert_eq!(fs::read(folder.join(PORTABLE_ICON_FILENAME)).unwrap(), raw);
         }
+    }
+
+    #[test]
+    fn test_undo_marker_failure_is_pre_effect() {
+        let (tmp, svc) = test_service();
+        let store = &svc.store;
+        let folder = tmp.path().join("Undo marker");
+        fs::create_dir(&folder).unwrap();
+        let icon = tmp.path().join("blue.ico");
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00fixture").unwrap();
+        let id = execute_tracked_apply_with_store(
+            store,
+            &folder,
+            icon.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap()
+        .operation_id;
+        let ini = folder.join("desktop.ini");
+        let original = fs::read(&ini).unwrap();
+        store
+            .connect()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_undo_marker BEFORE INSERT ON app_meta
+             WHEN NEW.key = 'folderpainter_pending_undo_v1'
+             BEGIN SELECT RAISE(ABORT, 'fixture: no durable Undo marker'); END;",
+            )
+            .unwrap();
+        let err = execute_undo_op_with_store(store, Some(&id), false).unwrap_err();
+        assert!(err.contains("no durable Undo marker"), "{err}");
+        assert_eq!(fs::read(ini).unwrap(), original);
+        assert_eq!(store.get_operation_items(&id).unwrap()[0].state, "applied");
+        assert!(store.list_interrupted_operations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_undo_marker_survives_failed_stack_commit_and_blocks_replay() {
+        let (tmp, svc) = test_service();
+        let store = &svc.store;
+        let folder = tmp.path().join("Undo commit");
+        fs::create_dir(&folder).unwrap();
+        let icon = tmp.path().join("blue.ico");
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00fixture").unwrap();
+        let id = execute_tracked_apply_with_store(
+            store,
+            &folder,
+            icon.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap()
+        .operation_id;
+        store
+            .connect()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_undo_header BEFORE UPDATE OF stack_state ON operations
+             WHEN OLD.stack_state = 'undo' AND NEW.stack_state = 'redo'
+             BEGIN SELECT RAISE(ABORT, 'fixture: no Undo header commit'); END;",
+            )
+            .unwrap();
+        let err = execute_undo_op_with_store(store, Some(&id), false).unwrap_err();
+        assert!(err.contains("no Undo header commit"), "{err}");
+        let ini = folder.join("desktop.ini");
+        assert!(
+            !ini.exists(),
+            "the filesystem change preceded the injected DB failure"
+        );
+        let reopened = StorageStore::open(store.paths.clone()).unwrap();
+        let pending = reopened.list_interrupted_operations().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, id);
+        assert_eq!(
+            reopened.get_operation(&id).unwrap().unwrap().stack_state,
+            "undo"
+        );
+        assert_eq!(
+            reopened.get_operation_items(&id).unwrap()[0].state,
+            "applied"
+        );
+        reopened
+            .connect()
+            .unwrap()
+            .execute_batch("DROP TRIGGER refuse_undo_header;")
+            .unwrap();
+        let later = desktop_ini::encode_utf16le_bom("[ViewState]\r\nMode=8\r\n");
+        fs::write(&ini, &later).unwrap();
+        for strategy in ["keep", "rollback", "dismiss"] {
+            assert!(recover_interrupted_with_store(&reopened, &id, strategy).is_err());
+        }
+        assert!(reopened.archive_operation(&id).is_err());
+        assert!(execute_undo_op_with_store(&reopened, Some(&id), true).is_err());
+        assert!(execute_redo_with_store(&reopened, true).is_err());
+        assert!(
+            execute_tracked_apply_with_store(
+                &reopened,
+                &folder,
+                icon.to_str().unwrap(),
+                false,
+                &AtomicBool::new(false),
+                |_| Ok(()),
+                |_, _, _| {},
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&ini).unwrap(), later);
+        assert_eq!(reopened.list_interrupted_operations().unwrap()[0].id, id);
+
+        // An old writer may remove the parent. Do not hide or consume the orphan.
+        reopened
+            .connect()
+            .unwrap()
+            .execute("DELETE FROM operations WHERE id=?1", [&id])
+            .unwrap();
+        assert!(reopened.list_interrupted_operations().is_err());
+        assert_eq!(
+            reopened.get_meta("folderpainter_pending_undo_v1").unwrap(),
+            Some(id)
+        );
     }
 
     #[test]

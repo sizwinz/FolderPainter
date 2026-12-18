@@ -99,16 +99,14 @@ impl Studio {
         let (Some(bridge), Some(history)) = (self.bridge.clone(), &self.history) else {
             return;
         };
-        let page = requested.min(Cards::pages(history.undo_stack.len()) - 1);
+        let rows = crate::history_rows::HistoryRows::new(history);
+        let page = requested.min(Cards::pages(rows.undo_count()) - 1);
         self.history_cards.page = page;
-        let ids = history
-            .last_redo
-            .as_ref()
+        let ids = rows
+            .redo_row()
             .into_iter()
             .chain(
-                history
-                    .undo_stack
-                    .iter()
+                rows.undo_rows()
                     .rev()
                     .skip(page * HISTORY_CARDS_PER_PAGE)
                     .take(HISTORY_CARDS_PER_PAGE),

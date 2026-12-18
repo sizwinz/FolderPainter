@@ -2,7 +2,7 @@
 use crate::views::history_conflict::HistoryConflict;
 use folderpainter_lib::native_bridge::{
     BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor, StickerLayer,
-    UndoActionOutcome, UndoStateInfo, catalog, gallery,
+    UndoActionOutcome, catalog, gallery,
 };
 use gpui::{Hsla, hsla, rgb};
 use std::{
@@ -478,13 +478,6 @@ pub enum Change {
     },
 }
 
-/// The recovery list may also contain the exact saved Redo entry named by a
-/// durable marker. A regular unfinished operation lives on the journal stack.
-pub(super) fn is_quarantined_redo(history: &UndoStateInfo, id: &str) -> bool {
-    history.interrupted_operations.iter().any(|op| op.id == id)
-        && history.redo_stack.iter().any(|op| op.id == id)
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
     Quiet,
@@ -701,55 +694,6 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folderpainter_lib::commands::undo::{InterruptedOperationInfo, UndoEntry};
-
-    #[test]
-    fn a_redo_is_quarantined_only_when_also_reported_as_interrupted() {
-        let redo_entry = |id: &str| UndoEntry {
-            id: id.into(),
-            folder_path: String::new(),
-            folder_name: String::new(),
-            previous_icon: None,
-            new_icon: None,
-            action_type: "apply".into(),
-            recursive: false,
-            timestamp: 0,
-            preview_data_url: None,
-            affected_count: 1,
-            is_legacy_unrecoverable: false,
-            status: "completed".into(),
-        };
-        let interrupted = |id: &str| InterruptedOperationInfo {
-            id: id.into(),
-            action_type: "apply".into(),
-            root_folder_path: String::new(),
-            root_folder_name: String::new(),
-            recursive: false,
-            created_at: 0,
-            total_items: 1,
-            applied_items: 0,
-        };
-        let history = UndoStateInfo {
-            can_undo: false,
-            can_redo: true,
-            undo_count: 0,
-            redo_count: 2,
-            last_undo: None,
-            last_redo: Some(redo_entry("clean-redo")),
-            undo_stack: Vec::new(),
-            redo_stack: vec![redo_entry("quarantined-redo"), redo_entry("clean-redo")],
-            interrupted_operations: vec![
-                interrupted("unfinished-apply"),
-                interrupted("quarantined-redo"),
-            ],
-            storage_warning: None,
-        };
-
-        assert!(is_quarantined_redo(&history, "quarantined-redo"));
-        assert!(!is_quarantined_redo(&history, "unfinished-apply"));
-        assert!(!is_quarantined_redo(&history, "clean-redo"));
-        assert!(!is_quarantined_redo(&history, "missing"));
-    }
 
     #[test]
     fn color_values_stay_in_bounds() {

@@ -8,6 +8,7 @@ mod emoji_picker;
 mod gallery_browse;
 mod glyph;
 mod history_preview;
+mod history_rows;
 mod input;
 mod label;
 mod launch;
@@ -1415,11 +1416,23 @@ impl Studio {
                 .is_some_and(|h| h.interrupted_operations.is_empty())
     }
 
-    fn review(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_change() && !matches!(change, Change::Recover { .. }) {
-            return;
+    fn can_review_change(&self, change: &Change) -> bool {
+        match change {
+            Change::Recover { id, .. } => {
+                cfg!(windows)
+                    && self.busy.is_none()
+                    && self.bridge.is_some()
+                    && self
+                        .history
+                        .as_ref()
+                        .is_some_and(|h| history_rows::HistoryRows::new(h).can_review(id))
+            }
+            _ => self.can_change(),
         }
-        if !cfg!(windows) {
+    }
+
+    fn review(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_review_change(&change) {
             return;
         }
         self.open_modal(Modal::Change(Box::new(change)), window, cx);
@@ -1459,6 +1472,11 @@ impl Studio {
         }
     }
     fn perform(&mut self, change: Change, cx: &mut Context<Self>) {
+        if !self.can_review_change(&change) {
+            self.notice =
+                Notice::Warn("History changed. Refresh History before changing folders.".into());
+            return;
+        }
         let current = self
             .target
             .as_ref()

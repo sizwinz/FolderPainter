@@ -274,19 +274,19 @@ impl Studio {
                 .child(self.hint("History unavailable."))
                 .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true));
         };
-        let redo_quarantined = h
-            .interrupted_operations
-            .iter()
-            .any(|op| model::is_quarantined_redo(h, &op.id));
-        let status = if redo_quarantined {
+        let rows = crate::history_rows::HistoryRows::new(h);
+        let status = if rows.paused.is_some() {
             "Folder changes paused"
         } else if h.interrupted_operations.is_empty() {
             "Folder history"
         } else {
             "Review interrupted changes"
         };
-        let summary = if redo_quarantined {
-            "Redo didn't finish. No recovery is available in this build.".to_owned()
+        let summary = if let Some((_, step)) = rows.paused {
+            format!(
+                "{} didn't finish. No recovery is available in this build.",
+                step.name()
+            )
         } else {
             format!(
                 "{} change{} available to undo · Native preview only",
@@ -314,13 +314,13 @@ impl Studio {
             body = body.child(self.hint(msg).text_color(rgb(t.warning)));
         }
         for (i, e) in h.interrupted_operations.iter().enumerate() {
-            if model::is_quarantined_redo(h, &e.id) {
+            if let Some((_, step)) = rows.paused.filter(|(id, _)| *id == e.id.as_str()) {
                 body = body.child(
                     self.group().child(
                         column()
                             .p(px(14.))
                             .gap(px(4.))
-                            .child(label("Interrupted Redo"))
+                            .child(label(format!("Interrupted {}", step.name())))
                             .child(self.hint(&e.root_folder_path).whitespace_normal())
                             .child(
                                 self.hint("FolderPainter can't verify which folders changed. The history record is preserved. You can still browse your icons.")
@@ -343,7 +343,7 @@ impl Studio {
                                 e.applied_items, e.total_items
                             ))),
                     )
-                    .when(!redo_quarantined, |row| {
+                    .when(rows.paused.is_none(), |row| {
                         row.child(self.button(
                             cx,
                             ("recover", i),
@@ -355,11 +355,7 @@ impl Studio {
                     }),
             );
         }
-        if let Some(last) = h
-            .last_redo
-            .as_ref()
-            .filter(|last| !model::is_quarantined_redo(h, &last.id))
-        {
+        if let Some(last) = rows.redo_row() {
             body = body.child(
                 self.group().child(
                     row()
@@ -372,7 +368,7 @@ impl Studio {
                                 .gap(px(3.))
                                 .child(label(&last.folder_name))
                                 .child(self.hint(&last.folder_path).whitespace_normal())
-                                .child(self.hint(if redo_quarantined {
+                                .child(self.hint(if rows.paused.is_some() {
                                     "Undone · Redo paused"
                                 } else {
                                     "Undone · Next to redo"
@@ -391,7 +387,7 @@ impl Studio {
                             Style::Ghost,
                             true,
                         ))
-                        .when(!redo_quarantined, |el| {
+                        .when(rows.paused.is_none(), |el| {
                             el.child(self.button(
                                 cx,
                                 "redo",
@@ -427,14 +423,13 @@ impl Studio {
             );
         }
         use folderpainter_lib::native_bridge::history_preview::HISTORY_CARDS_PER_PAGE;
-        let pages = history_preview::Cards::pages(h.undo_stack.len());
+        let pages = history_preview::Cards::pages(rows.undo_count());
         let page = self.history_cards.page.min(pages - 1);
         if pages > 1 {
             body = body.child(self.folder_pager(cx, page, pages, Cmd::HistoryPage));
         }
-        for (i, e) in h
-            .undo_stack
-            .iter()
+        for (i, e) in rows
+            .undo_rows()
             .rev()
             .skip(page * HISTORY_CARDS_PER_PAGE)
             .take(HISTORY_CARDS_PER_PAGE)
@@ -483,7 +478,7 @@ impl Studio {
                                 true,
                             ))
                         })
-                        .when(!redo_quarantined, |el| {
+                        .when(rows.paused.is_none(), |el| {
                             el.child(self.button(
                                 cx,
                                 ("undo", i),
