@@ -26,7 +26,7 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 
 ### Step A: cancel before a library worker starts
 
-- Run `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features bundled-catalog,personal-community-testing --locked --lib cancel_before_worker_start`. Both regressions must pass: an early Cancel changes neither the library nor installed packs; the next job can still complete.
+- Run `cargo test -p folderpainter-core --no-default-features --features bundled-catalog,personal-community-testing --locked --lib cancel_before_worker_start`. Both regressions must pass: an early Cancel changes neither the library nor installed packs; the next job can still complete.
 - Verify the app's Cancel button and notice on Windows, with a disposable profile. The core tests do not exercise the GPUI dispatcher or dialog.
 
 ### Step A: text input
@@ -71,8 +71,53 @@ Native Classic setup and removal refuse unverified existing registrations before
 
 - Verified at `eaecb69`: `ClassicPlan` now snapshots all 3 Classic roots without following `REG_LINK` symlinks (`REG_OPTION_OPEN_LINK`), validates subkey segment length (`<= 255` UTF-16 code units), stages and readback-verifies the submenu tree before touching live keys, stages replacement icons and remapped `menu.json` in a sibling directory (`build_manifest_staged_with_config`), swaps with a backup directory, and restores both the exact prior registry snapshot (keys, value names, REG types, raw bytes) and prior assets if a commit or readback fails.
 - Verified at `eaecb69` on Windows host: `phase3_explorer_cli_e2e` (`3 passed, 0 failed`, private-hive lifecycle plus overlong-key and injected mid-commit rollback), `context_menu::native::tests` (`9 passed, 0 failed`), `native` clippy with `--features installed-shell` clean, two-process `launch_contract` named-pipe handoff passed for both default and `installed-shell`, and `native/tests/test_windows_smoke.py` (`5 passed`).
-- Note: `src-tauri` clippy under Rust `1.100.1` has 14 pre-existing `chunks_exact_to_as_chunks` lints in untouched files (`color_icons.rs`, `registry.rs`, `folder_icon.rs`, `desktop_ini.rs`, `context_menu/tests.rs`); `native` clippy passes with `-D warnings`.
+- Note: `src-tauri` clippy under Rust `1.100.1` had 14 pre-existing `chunks_exact_to_as_chunks` lints at `eaecb69`; Step B (`aa79204`) fixed the 7 lib occurrences in `crates/folderpainter-core` so `cargo clippy -p folderpainter-native --locked --all-targets -- -D warnings` passes cleanly.
 - Still blocked on disposable Windows 10/11 VMs: live Explorer repair across Explorer restart, graphical desktop `--smoke-test` + first paint + keyboard/pointer + 100%/150%/200% DPI + Microsoft Pinyin / Japanese IME, and signed `v0.4.1` (`79b3474`) -> GPUI upgrade and cold rollback (installed and portable separately).
+
+### Step B: root Cargo workspace and `crates/folderpainter-core` (`aa79204`)
+
+- Extracted shared logic (`cli`, `shell/`, `storage/`, `native_bridge`, pure `commands/`, and later `updater`) into `crates/folderpainter-core` in a root Cargo workspace (`members = ["crates/folderpainter-core", "native", "src-tauri"]`, `exclude = ["src-tauri/shell-ext"]`). Removed the `native -> src-tauri` dependency without altering SQLite schema v5, `desktop.ini`, or COM contracts.
+- Measured dependency graph (`cargo tree --locked --edges normal,build --prefix none`):
+  - `folderpainter-native`: `691` lines (unchanged from baseline), `0` `folderpainter`/`tauri`/`wry`/`webview2-com` edges.
+  - `folderpainter-core --features bundled-catalog`: `276` lines (vs `270` pre-workspace headless `src-tauri`), `0` forbidden edges.
+  - Windows crate versions intentionally left unforced: `folderpainter-core` uses `windows 0.60.0` / `windows-sys 0.61.2`, `folderpainter-native` uses `windows 0.60.0`, `0.62.2` / `windows-sys 0.61.2`.
+
+### Step C: module splits and foreground I/O audit (`7120944`)
+
+- Split `crates/folderpainter-core/src/native_bridge.rs` into `native_bridge.rs` (`1,150` lines), `native_bridge/scope.rs` (`172`), `native_bridge/design.rs` (`246`), and `native_bridge/tests.rs` (`1,440`).
+- Split `native/src/main.rs` into `main.rs` (`1,603` lines), `studio_types.rs` (`184`), and `studio_commands.rs` (`644`). `native/src/input.rs` (IME/grapheme) and `native/src/launch.rs` were untouched.
+- Foreground audit: startup preset swatch rendering (`main.rs:396-401`), design loading (`main.rs:667-670`), sticker/emoji rasterization (`main.rs:512-513,1027,1053,1102-1113`), and all bridge mutations run inside `cx.background_spawn` / `self.run(...)`. Embedded static images (`main.rs:299,301`) decode once during `Studio::new`.
+- Contention finding (recorded, not suppressed): `CLI_WRITER_WAIT` is `5s` (`crates/folderpainter-core/src/cli.rs:1017`). During Step C, `phase5_production_quality_e2e::test_phase5_corrupt_inputs_concurrent_ops_and_legacy_settings_compatibility` hit exit code `1` on thread 3 while competing for disk I/O alongside the 1,000-icon test, then passed in isolation (`2.74s`) and in both subsequent full `phase5` runs (`30.80s` and `32.12s`). Do not mask this without measuring real Windows multi-process CLI latency.
+
+### Step D: local parity, packaging contracts, and signed updater core (`d901dd8`, `30c9eb7`, `130755a`, `19fcb9d`)
+
+- **Build scripts & CI (`d901dd8`):** Fixed `scripts/build-portable.ps1` to resolve `CARGO_TARGET_DIR\release` or workspace root `target\release` (instead of stale `src-tauri\target\release`), updated `.github/workflows/ci.yml` cache workspace to `. -> target` and added `folderpainter-core` lib tests, and extended `tests/release-version.test.mjs` to check `crates/folderpainter-core/Cargo.toml` and `native/Cargo.toml`.
+- **10-locale i18n parity (`30c9eb7`):** Added build-time parser in `native/build.rs` generating sorted static tables from canonical `src/lib/zh.ts` and `src/lib/locales/*.ts` (807 keys each, build fails on drift or duplicate keys), `native/src/i18n.rs` (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `pt-BR`, `ru`, exact `normalize_language` matching `src/lib/i18n.tsx`), a Settings Language selector, and `.github/workflows/native-windows.yml` path triggers. Partial UI wiring only: `settings_view` matching keys are translated; remaining GPUI-only strings outside Settings still need translation keys before claiming full localized UI parity.
+- **Signed updater core (`130755a`):** Added read-only `crates/folderpainter-core/src/updater.rs` reusing `base64`, `minisign-verify`, and `semver` already in `Cargo.lock` (`folderpainter-native` tree: `694` lines, `0` forbidden edges). Matches `tauri-plugin-updater` v2 manifest schema, production pubkey/endpoint constants from `src-tauri/tauri.conf.json`, minisign Ed25519 verification, signed `version:` trusted-comment anti-downgrade check, HTTPS-only URLs, Offline Lock refusal, and portable-vs-installer fallback blocking (`Portable` never falls back to `windows-x86_64`). No production feed change, download execution, or UI auto-update button is enabled until signed VM rehearsal passes.
+- **Packaging contract tests (`19fcb9d`):** Added `tests/packaging-contract.test.mjs` asserting NSIS (`currentUser`, `hooks.nsh`), WiX MSI (`upgradeCode: dfb90a72-8879-5cf7-9972-9b28e88c46ca`, `allowDowngrades: false`), MSIX sparse package (`Executable="folderpainter.exe"`, `folderpainter_shell_ext.dll`, CLSID `6C4D7F10-8A2B-4E91-9D34-3A91C0B10001`), portable script, and updater constants.
+- **Cutover binary-name requirement (not yet switched):** `src-tauri/windows/hooks.nsh:2,7`, `src-tauri/msix/AppxManifest.xml:43`, and `src-tauri/shell-ext/src/lib.rs:159` all expect `folderpainter.exe`. `native/Cargo.toml:10` still builds `FolderPainter-GPUI.exe` while previewing alongside legacy Tauri (`src/` and `src-tauri/src/tauri_shell.rs` remain intact).
+- **Verified at `19fcb9d` on Windows host (`rustc 1.100.1-x86_64-pc-windows-msvc`):**
+  - `node --test tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs tests/release-version.test.mjs`: `20 passed, 0 failed`
+  - PowerShell AST parse check on `scripts/build-portable.ps1` and `src-tauri/scripts/build-context-menu.ps1`: passed
+  - `cargo fmt --manifest-path Cargo.toml -- --check`: passed
+  - `cargo clippy -p folderpainter-native --locked --features installed-shell --all-targets -- -D warnings`: passed (`0` warnings)
+  - `cargo test -p folderpainter-core --locked --features bundled-catalog --lib updater::tests`: `4 passed, 0 failed` (prior full core lib at `7120944`: `197 passed, 0 failed`)
+  - `cargo test -p folderpainter-native --locked --bin FolderPainter-GPUI`: `96 passed, 0 failed, 1 ignored` (at `30c9eb7`)
+  - `cargo test -p folderpainter-native --locked --test launch_contract --test history_transition_contract`: `12 passed, 1 ignored` + `8 passed, 0 failed`
+  - `cargo test --manifest-path src-tauri/shell-ext/Cargo.toml --locked`: `8 passed, 0 failed` (2 pre-existing `Atomic::fetch_update` deprecation warnings)
+  - `cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features bundled-catalog --no-fail-fast --test phase2_library_e2e --test phase3_explorer_cli_e2e --test phase4_icon_packs_e2e --test phase5_production_quality_e2e --test phase6_profile_upgrade_e2e`: `1 + 3 + 2 + 5 + 5 = 16 passed, 0 failed`
+  - Skipped in this session: live disposable Windows 10/11 VM checks (unavailable), graphical `--smoke-test`, real signing/publishing, and production feed updates.
+
+### Upgrade and rollback rehearsal matrix (blocked on disposable Windows 10/11 VMs)
+
+Use the actual `v0.4.1` release (`79b3474`), not moving `main`. Never test against Sahaj's live registry or profile.
+
+| Path | Steps to execute on disposable Windows 10/11 VM | Pass criteria | Status |
+| --- | --- | --- | --- |
+| Installed NSIS (`v0.4.1` -> signed GPUI #1 -> GPUI #2) | Install `FolderPainter_0.4.1_x64-setup.exe`, create custom colors, editable designs, History entries, and Classic Explorer menu. Back up `%LocalAppData%\com.folderpainter.app`. Serve signed GPUI #1 `latest.json` on a staging/local HTTPS endpoint (do not alter production feed). Trigger `v0.4.1` updater, then repeat to GPUI #2. | Existing SQLite v5 profile opens intact, `hooks.nsh` runs cleanly with drained processes, Classic Explorer menu works after Explorer restart, GPUI #2 updates via minisign + `version:` binding. | Blocked (no VM / no signed GPUI artifact) |
+| Installed MSI (`v0.4.1` -> signed GPUI #1 -> GPUI #2) | Same as NSIS using `en-US` and `zh-CN` MSI (`upgradeCode` `dfb90a72-8879-5cf7-9972-9b28e88c46ca`, `allowDowngrades: false`). | In-place upgrade preserves profile and prevents downgrade install. | Blocked (no VM / no signed GPUI artifact) |
+| Installed cold rollback (GPUI #1 -> `v0.4.1`) | Confirm zero GPUI/CLI/Explorer processes remain, uninstall GPUI #1, restore cold pre-native `%LocalAppData%\com.folderpainter.app` backup, reinstall `v0.4.1`. | `v0.4.1` reads profile with no journal/lock conflict (`v0.4.1` does not understand new recovery markers or writer lease). | Blocked (no VM) |
+| Portable (`v0.4.1` -> GPUI #1 -> GPUI #2 -> cold rollback) | Extract `FolderPainter_0.4.1_x64-portable.zip`, populate `portable.ini` + `data\`, back up directory, replace binary with GPUI #1 (confirm `windows-x86_64-portable` target never pulls an installer), verify updater refuses installer fallback, test cold rollback from backup. | `%LocalAppData%` untouched throughout; `portable.ini` and `data\` stay isolated and readable. | Blocked (no VM) |
 
 ## What the native Windows job actually verifies
 
