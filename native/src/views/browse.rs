@@ -26,7 +26,7 @@ impl Studio {
                 self.button(
                     cx,
                     id,
-                    title,
+                    self.tr(title),
                     Cmd::Filter(filter.clone()),
                     if lib.filter == filter {
                         Style::Active
@@ -177,7 +177,7 @@ impl Studio {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .child(heading("My Icons"))
+                    .child(heading(self.tr("My Icons")))
                     .child(
                         row()
                             .child(self.button(
@@ -218,11 +218,11 @@ impl Studio {
                         .py(px(18.))
                         .items_center()
                         .child(glyph(Glyph::Library, t.dim, 31.))
-                        .child(label(if query.is_empty() && lib.filter == Filter::All {
+                        .child(label(self.tr(if query.is_empty() && lib.filter == Filter::All {
                             "No saved icons yet"
                         } else {
                             "No matching icons"
-                        }))
+                        })))
                         .child(
                             self.hint("Save a design or import ICO, PNG, JPEG, BMP or WebP.")
                                 .text_center(),
@@ -272,7 +272,14 @@ impl Studio {
             return column()
                 .p(px(24.))
                 .child(self.hint("History unavailable."))
-                .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true));
+                .child(self.button(
+                    cx,
+                    "reload",
+                    self.tr("Refresh"),
+                    Cmd::Reload,
+                    Style::Normal,
+                    true,
+                ));
         };
         let rows = crate::history_rows::HistoryRows::new(h);
         let status = if rows.paused.is_some() {
@@ -307,7 +314,14 @@ impl Studio {
                             .child(heading(status))
                             .child(self.hint(summary).whitespace_normal()),
                     )
-                    .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true)),
+                    .child(self.button(
+                        cx,
+                        "reload",
+                        self.tr("Refresh"),
+                        Cmd::Reload,
+                        Style::Normal,
+                        true,
+                    )),
             ),
         );
         if let Some(msg) = &h.storage_warning {
@@ -392,7 +406,7 @@ impl Studio {
                         .child(self.button(
                             cx,
                             "redo-details",
-                            "Details",
+                            self.tr("Details"),
                             Cmd::ShowResults(last.id.clone()),
                             Style::Ghost,
                             true,
@@ -482,7 +496,7 @@ impl Studio {
                             el.child(self.button(
                                 cx,
                                 ("journal", i),
-                                "Details",
+                                self.tr("Details"),
                                 Cmd::ShowResults(e.id.clone()),
                                 Style::Ghost,
                                 true,
@@ -604,10 +618,6 @@ impl Studio {
         panel
     }
 
-    fn language(&self) -> i18n::AppLanguage {
-        i18n::normalize_language(Some(&self.settings.language))
-    }
-
     pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let settings = &self.settings;
@@ -675,7 +685,7 @@ impl Studio {
             .child(column().gap(px(8.)).child(label(tr("Language"))).child(languages))
             .child(switch("High-contrast focus",Cmd::FocusContrast,settings.high_contrast_focus))
             .child(self.divider())
-            .child(label("Import to My Icons").font_weight(FontWeight::SEMIBOLD))
+            .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
             .child(switch("Skip duplicates",Cmd::SkipDuplicates,settings.default_skip_duplicates))
             .child(switch("Include subfolders when importing",Cmd::ImportRecursive,settings.default_import_recursive))
             .child(self.hint("Painting starts with selected folders only. Subfolders are opt-in."))

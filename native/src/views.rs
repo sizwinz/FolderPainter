@@ -137,6 +137,16 @@ fn dot(color: u32) -> Div {
 }
 
 impl Studio {
+    fn language(&self) -> i18n::AppLanguage {
+        i18n::normalize_language(Some(&self.settings.language))
+    }
+
+    /// Only call for UI copy. File names, provider credits and saved user
+    /// labels must remain unchanged even if they happen to be dictionary keys.
+    fn tr(&self, key: &'static str) -> &'static str {
+        i18n::translate(self.language(), key)
+    }
+
     fn hint(&self, s: impl Into<String>) -> Div {
         div()
             .text_size(px(13.))

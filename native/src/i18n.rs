@@ -126,6 +126,11 @@ pub(crate) fn normalize_language(raw: Option<&str>) -> AppLanguage {
     let Some(raw) = raw else {
         return AppLanguage::En;
     };
+    // Settings normally contains a canonical code. The render path performs
+    // many label lookups and should not allocate to normalize it each time.
+    if let Some(option) = SUPPORTED_LANGUAGES.iter().find(|option| option.code == raw) {
+        return option.lang;
+    }
     let clean = raw.trim().to_lowercase().replace('_', "-");
     if clean == "zh-tw" || clean == "zh-hk" || clean == "zh-mo" || clean.starts_with("zh-hant") {
         return AppLanguage::ZhTw;
@@ -167,7 +172,6 @@ pub(crate) fn translate(lang: AppLanguage, message: &str) -> &str {
         .unwrap_or(message)
 }
 
-#[allow(dead_code)]
 pub(crate) fn format_translation(
     lang: AppLanguage,
     message: &str,
@@ -219,6 +223,31 @@ mod tests {
         ] {
             assert_eq!(normalize_language(raw), expected, "input={raw:?}");
         }
+    }
+
+    #[test]
+    fn workspace_controls_use_native_language_and_preserve_values() {
+        assert_eq!(translate(AppLanguage::Es, "Colors"), "Colores");
+        assert_eq!(translate(AppLanguage::Ja, "Before"), "変更前");
+        assert_eq!(
+            format_translation(
+                AppLanguage::De,
+                "Folders to review: {count}",
+                &[("count", "27")]
+            ),
+            "Zu prüfende Ordner: 27"
+        );
+        assert_eq!(
+            format_translation(
+                AppLanguage::ZhCn,
+                "Enter exact {control} ({unit})",
+                &[
+                    ("control", translate(AppLanguage::ZhCn, "Rotation")),
+                    ("unit", "°")
+                ],
+            ),
+            "输入“旋转”的精确值（°）"
+        );
     }
 
     #[test]

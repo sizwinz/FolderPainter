@@ -5,28 +5,26 @@ impl Studio {
         let t = self.theme;
         let item = |page: Page, icon: Glyph| {
             let on = self.page == page;
-            self.action(
-                cx,
-                page.name(),
-                page.name(),
-                Cmd::Go(page),
-                self.bridge.is_some(),
-            )
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(4.))
-            .w(px(62.))
-            .h(px(53.))
-            .when(on, |e| e.bg(rgb(t.soft)))
-            .aria_selected(on)
-            .child(glyph(icon, if on { t.ink } else { t.dim }, 20.))
-            .child(
-                self.hint(page.name())
-                    .text_size(px(11.))
-                    .line_height(px(14.)),
-            )
+            let title = self.tr(page.name());
+            self.action(cx, page.name(), title, Cmd::Go(page), self.bridge.is_some())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .w(px(62.))
+                .h(px(53.))
+                .when(on, |e| e.bg(rgb(t.soft)))
+                .aria_selected(on)
+                .tooltip(super::symbols_grid::caption(title.into(), t))
+                .child(glyph(icon, if on { t.ink } else { t.dim }, 20.))
+                .child(
+                    self.hint(title)
+                        .max_w(px(58.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .line_height(px(14.)),
+                )
         };
         column()
             .items_center()
@@ -38,28 +36,34 @@ impl Studio {
             .child(img(self.logo.clone()).size(px(33.)).flex_none())
             .child(div().w(px(35.)).h(px(1.)).my(px(6.)).bg(rgb(t.edge)))
             .child(
-                self.action(cx, "home", "Return to Colors", Cmd::Go(Page::Colors), true)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(44.))
-                    .rounded(px(12.))
-                    .bg(rgb(t.surface))
-                    .border_color(rgb(if matches!(self.page, Page::Colors | Page::Create) {
-                        t.hover
-                    } else {
-                        t.edge
-                    }))
-                    .child(img(self.before_image().clone()).size(px(31.))),
+                self.action(
+                    cx,
+                    "home",
+                    self.tr("Back to Colors"),
+                    Cmd::Go(Page::Colors),
+                    true,
+                )
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(44.))
+                .rounded(px(12.))
+                .bg(rgb(t.surface))
+                .border_color(rgb(if matches!(self.page, Page::Colors | Page::Create) {
+                    t.hover
+                } else {
+                    t.edge
+                }))
+                .child(img(self.before_image().clone()).size(px(31.))),
             )
             .child(
                 self.icon_button(
                     cx,
                     "add-target",
                     if self.target.is_some() {
-                        "Add folders"
+                        self.tr("Add folders")
                     } else {
-                        "Choose folder"
+                        self.tr("Choose Folder")
                     },
                     Glyph::Add,
                     Cmd::Pick(if self.target.is_some() {
@@ -80,7 +84,7 @@ impl Studio {
     fn target_name(&self) -> String {
         self.target
             .as_ref()
-            .map_or_else(|| "Sample folder".to_owned(), Target::name)
+            .map_or_else(|| self.tr("Sample folder").to_owned(), Target::name)
     }
 
     fn tabs(&self, cx: &Context<Self>, compact: bool) -> Div {
@@ -92,7 +96,8 @@ impl Studio {
             (Page::Packs, Glyph::Packs),
         ];
         self.segmented()
-            .flex_none()
+            .when(compact, |el| el.flex_wrap())
+            .when(!compact, |el| el.flex_none())
             .children(pages.map(|(page, icon)| {
                 let selected = page == self.page
                     || (page == Page::Packs
@@ -100,7 +105,7 @@ impl Studio {
                 self.action(
                     cx,
                     page.name(),
-                    page.name(),
+                    self.tr(page.name()),
                     Cmd::Go(if page == Page::Packs {
                         Page::Community
                     } else {
@@ -128,7 +133,7 @@ impl Studio {
                 .text_size(px(13.))
                 .whitespace_nowrap()
                 .font_weight(FontWeight::MEDIUM)
-                .child(page.name())
+                .child(self.tr(page.name()))
             }))
     }
 
@@ -137,7 +142,7 @@ impl Studio {
             return self.button(
                 cx,
                 "back-library-review",
-                "Back to My Icons",
+                self.tr("Back to My Icons"),
                 Cmd::CancelLibraryReview,
                 Style::Normal,
                 true,
@@ -147,7 +152,7 @@ impl Studio {
             return self.button(
                 cx,
                 "cancel-pack-toolbar",
-                "Back to Packs",
+                self.tr("Back to Packs"),
                 Cmd::BackPacks,
                 Style::Normal,
                 true,
@@ -157,7 +162,7 @@ impl Studio {
             return self.button(
                 cx,
                 "selection-done",
-                "Back to preview",
+                self.tr("Back to preview"),
                 Cmd::CloseManager,
                 Style::Primary,
                 true,
@@ -167,7 +172,7 @@ impl Studio {
             return self.button(
                 cx,
                 "open-studio",
-                "Back to Colors",
+                self.tr("Back to Colors"),
                 Cmd::Go(Page::Colors),
                 Style::Normal,
                 true,
@@ -175,9 +180,13 @@ impl Studio {
         }
         if let Some(target) = &self.target {
             let name = if target.folders > 1 {
-                format!("Review {} folders", target.folders)
+                i18n::format_translation(
+                    self.language(),
+                    "Folders to review: {count}",
+                    &[("count", &target.folders.to_string())],
+                )
             } else {
-                "Review & paint".into()
+                self.tr("Review & paint").into()
             };
             self.button(
                 cx,
@@ -192,7 +201,7 @@ impl Studio {
             self.button(
                 cx,
                 "choose",
-                "Choose folder",
+                self.tr("Choose Folder"),
                 Cmd::Pick(Pick::Destination),
                 Style::Primary,
                 self.bridge.is_some(),
@@ -217,7 +226,7 @@ impl Studio {
                             self.icon_button(
                                 cx,
                                 "history",
-                                "History",
+                                self.tr("History"),
                                 Glyph::History,
                                 Cmd::Go(Page::History),
                                 self.bridge.is_some(),
@@ -228,7 +237,7 @@ impl Studio {
                             self.icon_button(
                                 cx,
                                 "settings",
-                                "Settings",
+                                self.tr("Settings"),
                                 Glyph::Settings,
                                 Cmd::Go(Page::Settings),
                                 self.bridge.is_some(),
@@ -240,12 +249,12 @@ impl Studio {
         let target_status = self
             .target
             .as_ref()
-            .map_or_else(|| "Preview only".to_owned(), |t| t.scope());
+            .map_or_else(|| self.tr("Preview only").to_owned(), |t| t.scope());
         let destination = self
             .action(
                 cx,
                 "target",
-                "Choose another folder",
+                self.tr("Change Folder"),
                 Cmd::Pick(Pick::Destination),
                 self.bridge.is_some(),
             )
@@ -295,7 +304,7 @@ impl Studio {
                     self.button(
                         cx,
                         label,
-                        label,
+                        self.tr(label),
                         Cmd::Compare(before),
                         if selected {
                             Style::Active
@@ -338,13 +347,13 @@ impl Studio {
                 |el| el.child(self.placement_overlay(cx, side)),
             )
             .when(image.is_none(), |el| {
-                el.child(self.hint(if !self.browse_selection_ready() {
+                el.child(self.hint(self.tr(if !self.browse_selection_ready() {
                     "Choose a folder icon"
                 } else if self.preview_job.is_some() {
                     "Updating…"
                 } else {
                     "Preview unavailable"
-                }))
+                })))
             })
     }
 
@@ -362,7 +371,7 @@ impl Studio {
                 e.child(self.button(
                     cx,
                     "undo-sample",
-                    "Undo sample",
+                    self.tr("Undo sample"),
                     Cmd::UndoSample,
                     Style::Normal,
                     true,
@@ -372,7 +381,7 @@ impl Studio {
                 e.child(self.button(
                     cx,
                     "try-sample",
-                    "Try on sample",
+                    self.tr("Try on sample"),
                     Cmd::TrySample,
                     Style::Normal,
                     self.preview_ready() && !self.showing_before,
@@ -398,7 +407,7 @@ impl Studio {
                 self.button(
                     cx,
                     name,
-                    name,
+                    self.tr(name),
                     Cmd::SetRecursive(!one),
                     if one == single {
                         Style::Active
@@ -449,7 +458,7 @@ impl Studio {
                     .child(self.icon_button(
                         cx,
                         "clear",
-                        "Clear selection",
+                        self.tr("Clear selection"),
                         Glyph::Close,
                         Cmd::ClearTarget,
                         true,
@@ -464,7 +473,7 @@ impl Studio {
                         div()
                             .id("portable")
                             .role(Role::CheckBox)
-                            .aria_label("Copy icon into folder")
+                            .aria_label(self.tr("Copy icon into folder"))
                             .aria_toggled(self.portable.into())
                             .flex()
                             .items_center()
@@ -516,7 +525,7 @@ impl Studio {
                                         ))
                                     }),
                             )
-                            .child(self.hint("Copy icon into folder")),
+                            .child(self.hint(self.tr("Copy icon into folder"))),
                     )
                     .child(self.hint(target.scope())),
             )
@@ -540,7 +549,7 @@ impl Studio {
                             e.child(self.button(
                                 cx,
                                 "restore",
-                                "Restore default…",
+                                self.tr("Restore Default Icon"),
                                 Cmd::Restore,
                                 Style::Ghost,
                                 self.can_change(),
@@ -552,7 +561,7 @@ impl Studio {
                             self.button(
                                 cx,
                                 "undo",
-                                "Undo…",
+                                self.tr("Undo"),
                                 Cmd::Undo(last.id.clone()),
                                 Style::Ghost,
                                 self.can_change(),
@@ -730,7 +739,7 @@ impl Studio {
             banner = banner.child(
                 row()
                     .justify_between()
-                    .child(self.hint("Preview only"))
+                    .child(self.hint(self.tr("Preview only")))
                     .child(self.sample_tools(cx)),
             );
         }

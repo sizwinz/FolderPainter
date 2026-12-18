@@ -453,3 +453,21 @@ test("portable packaging script, npm script, and WebView2 window config are conf
     "Portable build script should honor CARGO_TARGET_DIR when overridden"
   );
 });
+
+// Enforce translated labels before shipping a locale-enabled native workspace.
+const NATIVE_WORKSPACE_KEYS = ["Colors", "Create", "My Icons", "Icons & Packs", "History", "Settings",
+  "Before", "Preview", "Review & paint", "Folders to review: {count}", "Choose Folder",
+  "Back to My Icons", "Back to Packs", "Back to preview", "Back to Colors", "Preview only",
+  "Community", "Starter & Pack Artwork", "Symbols", "Sample folder", "Try on sample", "Undo sample", "Selected only", "Just this folder",
+  "Include subfolders", "Copy icon into folder", "Hue", "Saturation", "Lightness",
+  "Zoom", "Size", "Rotation", "Horizontal", "Vertical", "Opacity", "Enter exact {control} ({unit})"];
+for (const [locale, file] of LOCALE_FILES) {
+  test(`native navigation, paint scope and designer controls: ${locale}`, () => {
+    const dict = Object.fromEntries(parseLocaleDictionary(file));
+    for (const key of NATIVE_WORKSPACE_KEYS) {
+      assert.ok(dict[key]?.trim(), `${locale} missing ${key}`);
+      const tokens = s => [...s.matchAll(/\{\w+\}/g)].map(m => m[0]).sort();
+      assert.deepEqual(tokens(dict[key]), tokens(key), `${locale}: ${key}`);
+    }
+  });
+}

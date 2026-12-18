@@ -75,7 +75,7 @@ impl Studio {
                     self.button(
                         cx,
                         title,
-                        title,
+                        self.tr(title),
                         cmd,
                         if on { Style::Active } else { Style::Ghost },
                         true,
@@ -102,7 +102,7 @@ impl Studio {
             .justify_between()
             .px(px(19.))
             .pt(px(14.))
-            .child(heading("Icons & Packs"))
+            .child(heading(self.tr("Icons & Packs")))
             .child(tabs);
         let content = match self.page {
             Page::Community => self.community_view(cx),

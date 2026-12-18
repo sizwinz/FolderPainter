@@ -69,7 +69,7 @@ impl Studio {
             .role(Role::Slider)
             .focusable()
             .tab_index(0)
-            .aria_label(ch.label())
+            .aria_label(self.tr(ch.label()))
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(min as f64)
             .aria_max_numeric_value(max as f64)
@@ -113,7 +113,7 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(label(ch.label()))
+                    .child(label(self.tr(ch.label())))
                     .when(ch.is_placement(), |row| {
                         row.child(
                             self.button(
@@ -125,10 +125,10 @@ impl Studio {
                                 true,
                             )
                             .h(px(29.))
-                            .aria_label(format!(
-                                "Enter exact {} ({})",
-                                ch.label(),
-                                ch.unit()
+                            .aria_label(i18n::format_translation(
+                                self.language(),
+                                "Enter exact {control} ({unit})",
+                                &[("control", self.tr(ch.label())), ("unit", ch.unit())],
                             )),
                         )
                     })
@@ -228,7 +228,7 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(label("Presets"))
+                    .child(label(self.tr("Presets")))
                     .child(self.hint(label_text)),
             )
             .child(self.swatches(cx))
@@ -572,7 +572,7 @@ impl Studio {
         let mut list = column().gap(px(3.)).flex_none().child(
             row()
                 .justify_between()
-                .child(label("Layers"))
+                .child(label(self.tr("Layers")))
                 .when(self.can_undo_remove(cx), |row| {
                     row.child(self.button(
                         cx,
@@ -746,9 +746,9 @@ impl Studio {
             .flex_none()
             .justify_between()
             .child(heading(if create {
-                "Create an icon"
+                self.tr("Make an Icon")
             } else {
-                "Folder color"
+                self.tr("Folder color")
             }))
             .when(create && can_reset, |e| {
                 e.child(self.button(
@@ -812,7 +812,7 @@ impl Studio {
                                     if origin.is_some() {
                                         "Save a copy"
                                     } else {
-                                        "Save to My Icons"
+                                        self.tr("Save to My Icons")
                                     },
                                     Cmd::Save,
                                     if origin.is_some() {
