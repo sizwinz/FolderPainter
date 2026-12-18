@@ -31,15 +31,26 @@ if ($LASTEXITCODE) { throw 'Native CLI build failed' }
 
 $gui = Join-Path $release 'FolderPainter-GPUI.exe'
 $cli = Join-Path $release 'folderpainter-cli.exe'
-foreach ($exe in @($gui, $cli)) {
-    # --version exits before GUI startup, profile writes, or registration.
-    $out = & $exe --version --json
-    if ($LASTEXITCODE) { throw "Cannot read binary version: $exe" }
-    $info = $out | ConvertFrom-Json
-    if ($info.name -ne 'FolderPainter' -or $info.version -ne $version) {
-        throw "Binary identity or version does not match package.json: $exe"
-    }
-}
+# Reuse the portable rehearsal's subprocess approach: wait and drain stdout
+# for both console and Windows GUI-subsystem binaries before checking JSON.
+$versionProbe = Join-Path $work 'check-versions.py'
+@'
+import json
+import subprocess
+import sys
+
+version, *binaries = sys.argv[1:]
+expected = {"name": "FolderPainter", "version": version}
+for exe in binaries:
+    result = subprocess.run(
+        [exe, "--version", "--json"], capture_output=True,
+        text=True, encoding="utf-8", timeout=30, check=True,
+    )
+    if json.loads(result.stdout) != expected:
+        raise SystemExit(f"Binary identity or version does not match package.json: {exe}")
+'@ | Set-Content -LiteralPath $versionProbe -Encoding utf8NoBOM
+python -B $versionProbe $version $gui $cli
+if ($LASTEXITCODE) { throw 'Binary identity or version check failed' }
 python -B native/tests/check_windows_icon.py $gui src-tauri/icons/icon.ico
 if ($LASTEXITCODE) { throw 'GPUI executable resource check failed' }
 Copy-Item -LiteralPath $gui -Destination (Join-Path $release 'folderpainter.exe')
