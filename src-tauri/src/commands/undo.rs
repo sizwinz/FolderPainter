@@ -1,4 +1,5 @@
 use crate::commands::folder_icon;
+use crate::shell::folder_identity::FolderIdentity;
 use crate::shell::{attributes, desktop_ini, notify};
 use crate::storage::db::{
     ConflictDetail, HistoryTransition, ItemStateUpdate, NewOperationItem, StorageStore,
@@ -598,6 +599,7 @@ where
         })
         .transpose()?;
 
+    let mut identities = std::collections::HashMap::with_capacity(all_dirs.len());
     let mut snapshots = Vec::with_capacity(all_dirs.len());
     let mut new_items = Vec::with_capacity(all_dirs.len());
     let mut prev_design_ids: Vec<Option<String>> = Vec::with_capacity(all_dirs.len());
@@ -606,6 +608,8 @@ where
             check_cancel()?;
             check(dir).map_err(|e| format!("Cannot prepare {}: {e}", dir.display()))?;
         }
+        let identity = FolderIdentity::capture(dir)
+            .map_err(|err| format!("Cannot identify the folder at {}: {err}", dir.display()))?;
         let prev_design_id = folder_icon::resolve_dir_ico_sha256(dir).and_then(|sha| {
             store
                 .lookup_folder_design_id(&dir.to_string_lossy(), &sha)
@@ -614,6 +618,8 @@ where
         });
         prev_design_ids.push(prev_design_id);
         let snap = capture_dir_full_snapshot(dir)?;
+        identity.verify(dir)?;
+        identities.insert(dir.as_path(), identity);
         new_items.push(snapshot_to_new_item(dir, &snap, icon_path));
         snapshots.push(snap);
     }
@@ -647,6 +653,17 @@ where
         &new_items,
     )?;
 
+    // Keep the caller's scope check and separately compare the actual
+    // directory. The same reviewed pathname may now name a different folder.
+    let check_live_target = |dir: &Path| -> Result<(), String> {
+        if let Some(check) = check_destination {
+            check(dir)?;
+        }
+        identities
+            .get(dir)
+            .ok_or_else(|| format!("No captured identity for {}", dir.display()))?
+            .verify(dir)
+    };
     let total = all_dirs.len();
     let mut applied_records: Vec<(i64, PathBuf, DirFullSnapshot)> = Vec::new();
     let mut pending_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
@@ -663,8 +680,7 @@ where
         let item_id = op_handle.item_ids[idx];
         on_progress(idx + 1, total, dir);
 
-        let safe =
-            before_dir_hook(dir).and_then(|_| check_destination.map_or(Ok(()), |check| check(dir)));
+        let safe = before_dir_hook(dir).and_then(|_| check_live_target(dir));
         if let Err(err) = safe {
             failure_at = Some((idx, format!("{}: {err}", dir.display()), false));
             break;
@@ -686,7 +702,7 @@ where
             }
             Err(err) => {
                 // The failing write may also have changed the directory.
-                let rollback_error = restore_checked(dir, snap, check_destination).err();
+                let rollback_error = restore_checked(dir, snap, Some(&check_live_target)).err();
                 let rollback_failed = rollback_error.is_some();
                 let message = match rollback_error {
                     Some(rollback) => {
@@ -745,7 +761,7 @@ where
         let _ = store.update_items_batch(&unattempted_updates);
 
         let (rolled_back, rollback_errors) =
-            rollback_snapshots(store, &applied_records, check_destination);
+            rollback_snapshots(store, &applied_records, Some(&check_live_target));
         errors.extend(rollback_errors.iter().cloned());
 
         let failed_count = u32::from(failure_at.is_some()) + rollback_errors.len() as u32;
@@ -1798,6 +1814,93 @@ mod tests {
         let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
         let svc = StorageService::open_with_paths(paths);
         (tmp, svc)
+    }
+
+    #[test]
+    fn test_ordinary_folder_replacement_prevents_applying_a_stale_before_image() {
+        let (tmp, svc) = test_service();
+        let folder = tmp.path().join("Selected");
+        let original = tmp.path().join("Moved elsewhere");
+        fs::create_dir(&folder).unwrap();
+        let ini =
+            desktop_ini::encode_utf16le_bom("[.ShellClassInfo]\r\nIconResource=old.ico,0\r\n");
+        fs::write(folder.join("desktop.ini"), &ini).unwrap();
+
+        let result = execute_tracked_restore_batch_with_store(
+            &svc.store,
+            std::slice::from_ref(&folder),
+            false,
+            &AtomicBool::new(false),
+            |dir| {
+                // A file manager moves the selected folder; another, ordinary
+                // directory takes its old name and even has identical bytes.
+                fs::rename(dir, &original).unwrap();
+                fs::create_dir(dir).unwrap();
+                fs::write(dir.join("desktop.ini"), &ini).unwrap();
+                Ok(())
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(result.status, "rolled_back", "{result:?}");
+        assert_eq!((result.succeeded, result.rolled_back), (0, 0));
+        assert_eq!(fs::read(folder.join("desktop.ini")).unwrap(), ini);
+        assert_eq!(fs::read(original.join("desktop.ini")).unwrap(), ini);
+        assert!(
+            svc.store
+                .list_operations_by_stack("undo")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_ordinary_folder_replacement_prevents_rolling_back_someone_elses_folder() {
+        let (tmp, svc) = test_service();
+        let folders = [tmp.path().join("First"), tmp.path().join("Second")];
+        let original = tmp.path().join("Moved elsewhere");
+        let icon = tmp.path().join("selected.ico");
+        fs::write(&icon, b"test icon").unwrap();
+        for dir in &folders {
+            fs::create_dir(dir).unwrap();
+        }
+        let old_ini =
+            desktop_ini::encode_utf16le_bom("[.ShellClassInfo]\r\nIconResource=old.ico,0\r\n");
+        fs::write(folders[0].join("desktop.ini"), old_ini).unwrap();
+
+        let result = execute_tracked_apply_batch_with_store(
+            &svc.store,
+            &folders,
+            icon.to_str().unwrap(),
+            false,
+            false,
+            None,
+            None,
+            &AtomicBool::new(false),
+            |dir| {
+                if dir == folders[1] {
+                    fs::rename(&folders[0], &original).unwrap();
+                    fs::create_dir(&folders[0]).unwrap();
+                    return Err("ordinary cancellation fixture".into());
+                }
+                Ok(())
+            },
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(result.status, "partial_failed", "{result:?}");
+        assert_eq!(result.rolled_back, 0);
+        assert!(!folders[0].join("desktop.ini").exists());
+        assert_eq!(
+            desktop_ini::read_icon_resource(&original)
+                .unwrap()
+                .as_deref(),
+            icon.to_str()
+        );
+        let rows = svc.store.get_operation_items(&result.operation_id).unwrap();
+        assert!(rows.iter().any(|row| row.state == "rollback_failed"));
     }
 
     #[cfg(unix)]
