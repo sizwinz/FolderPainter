@@ -53,3 +53,12 @@ jobs:
           python -B native/tests/test_portable_layout.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B native/tests/portable_layout.py "$env:CARGO_TARGET_DIR\debug" --disposable-windows-vm
+      - name: Check rollback with the actual v0.4.1 portable CLI
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        timeout-minutes: 5
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python -B native/tests/test_released_portable_profile.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B native/tests/released_portable_profile.py
