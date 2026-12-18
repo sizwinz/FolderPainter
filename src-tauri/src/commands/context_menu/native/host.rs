@@ -9,8 +9,9 @@ use crate::{
     commands::context_menu::{
         CLASSES_BASE, ContextMenuManifest, ContextMenuSettings, SHELL_EXT_DLL_NAME,
         build_manifest_with_config, is_dev_executable, is_win11_modern_registered, is_windows_11,
-        registry::{classic_plan, has_owned_classic_keys},
-        remove_classic_registry_under, save_settings_to_path, write_classic_registry_under,
+        manifest::build_manifest_staged_with_config,
+        registry::{ClassicRegistrySnapshot, classic_plan, has_owned_classic_keys},
+        remove_classic_registry_under, save_settings_to_path,
     },
     shell::{attributes::is_reparse_point_or_symlink, notify},
     storage::{
@@ -218,6 +219,83 @@ impl Install {
         .map_err(|e| format!("The Explorer menu changed, but saving its preference failed: {e}"))
     }
 
+    fn perform_classic_write(&self, store: Option<&StorageStore>) -> Result<(), String> {
+        let store = store.ok_or("Explorer menu generation needs the admitted profile.")?;
+        self.check_store(store)?;
+        let ctx = self.paths.context_menu_dir();
+        for path in [ctx.clone(), ctx.join("menu.json"), ctx.join("icons")] {
+            local_path(&path)?;
+        }
+        let live_icons = ctx.join("icons");
+        match fs::read_dir(&live_icons) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry =
+                        entry.map_err(|e| format!("Cannot inspect Explorer icon cache: {e}"))?;
+                    if is_reparse_point_or_symlink(&entry.path()) {
+                        return Err(
+                            "The Explorer icon cache contains a filesystem redirect.".into()
+                        );
+                    }
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot read Explorer icon cache: {e}")),
+        }
+        fs::create_dir_all(&ctx)
+            .map_err(|e| format!("Cannot prepare Explorer data directory: {e}"))?;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let stage_dir = ctx.join(format!(".fp_stage_{nonce}"));
+        let backup_dir = ctx.join(format!(".fp_backup_{nonce}"));
+
+        let config = store.get_context_menu_config()?;
+        let library_icons = store.query_library_icons(&LibraryQuery::default())?;
+        let stage_result =
+            (|| -> Result<(ContextMenuManifest, ClassicRegistrySnapshot, _), String> {
+                let menu = build_manifest_staged_with_config(
+                    &stage_dir,
+                    &ctx,
+                    &self.exe,
+                    VERSION,
+                    &config,
+                    &library_icons,
+                )?;
+                let expected = classic_plan(CLASSES_BASE, &menu)?;
+                let snapshot = ClassicRegistrySnapshot::capture(CLASSES_BASE)?;
+                expected.verify_staged(CLASSES_BASE)?;
+                Ok((menu, snapshot, expected))
+            })();
+        let (_menu, snapshot, expected) = match stage_result {
+            Ok(ok) => ok,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(err);
+            }
+        };
+
+        let swap = swap_staged_assets(&ctx, &stage_dir, &backup_dir);
+        if let Err(err) = swap {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(err);
+        }
+
+        if let Err(err) = expected.write_with_snapshot(&snapshot, |_| Ok(())) {
+            let restore_assets = restore_swapped_assets(&ctx, &backup_dir);
+            let _ = fs::remove_dir_all(&stage_dir);
+            return match restore_assets {
+                Ok(()) => Err(err),
+                Err(asset_err) => Err(format!(
+                    "{err} Restoring previous Explorer assets failed (backup kept at {}): {asset_err}",
+                    backup_dir.display()
+                )),
+            };
+        }
+
+        let _ = fs::remove_dir_all(&backup_dir);
+        let _ = fs::remove_dir_all(&stage_dir);
+        Ok(())
+    }
+
     pub(super) fn perform(
         &self,
         plan: &Plan,
@@ -230,32 +308,9 @@ impl Install {
                     return Err("Windows reports that a Modern menu is registered. Classic was not changed.".into());
                 }
                 // Hook and UI paths both recheck immediately before the first
-                // effect. This does not replace a transaction or exact inventory.
-                let had_classic = self.classic()?.existing_before_change()?;
-                let menu = self.rebuild(store)?;
-                let expected = classic_plan(CLASSES_BASE, &menu)?;
-                let wrote = write_classic_registry_under(CLASSES_BASE, &menu).and_then(|()| {
-                    if expected.readback()? {
-                        Ok(())
-                    } else {
-                        Err("Explorer registry readback did not match the new commands.".into())
-                    }
-                });
-                if let Err(error) = wrote {
-                    // No prior registrations to protect. Do not remove a user's
-                    // existing registered mode just because a repair failed.
-                    let rollback = if had_classic {
-                        None
-                    } else {
-                        remove_classic_registry_under(CLASSES_BASE).err()
-                    };
-                    return Err(match rollback {
-                        Some(rollback) => {
-                            format!("{error} New menu cleanup also failed: {rollback}")
-                        }
-                        None => error,
-                    });
-                }
+                // effect and keep refusal of unverified existing registrations.
+                self.classic()?.existing_before_change()?;
+                self.perform_classic_write(store)?;
                 if *remember {
                     self.remember(true)?;
                 }
@@ -377,4 +432,66 @@ fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, 
     serde_json::from_slice(&data)
         .map(Some)
         .map_err(|e| format!("The Explorer settings or manifest are invalid: {e}"))
+}
+
+fn swap_staged_assets(ctx: &Path, stage_dir: &Path, backup_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(backup_dir)
+        .map_err(|e| format!("Cannot create Explorer asset backup directory: {e}"))?;
+    let live_icons = ctx.join("icons");
+    let backup_icons = backup_dir.join("icons");
+    let staged_icons = stage_dir.join("icons");
+    let live_menu = ctx.join("menu.json");
+    let backup_menu = backup_dir.join("menu.json");
+    let staged_menu = stage_dir.join("menu.json");
+
+    if live_icons.exists() {
+        fs::rename(&live_icons, &backup_icons)
+            .map_err(|e| format!("Cannot back up previous Explorer icons: {e}"))?;
+    }
+    if live_menu.exists()
+        && let Err(err) = fs::rename(&live_menu, &backup_menu)
+    {
+        if backup_icons.exists() {
+            let _ = fs::rename(&backup_icons, &live_icons);
+        }
+        return Err(format!(
+            "Cannot back up previous Explorer menu manifest: {err}"
+        ));
+    }
+    if let Err(err) = fs::rename(&staged_icons, &live_icons) {
+        let _ = restore_swapped_assets(ctx, backup_dir);
+        return Err(format!("Cannot activate staged Explorer icons: {err}"));
+    }
+    if let Err(err) = fs::rename(&staged_menu, &live_menu) {
+        let _ = restore_swapped_assets(ctx, backup_dir);
+        return Err(format!(
+            "Cannot activate staged Explorer menu manifest: {err}"
+        ));
+    }
+    Ok(())
+}
+
+fn restore_swapped_assets(ctx: &Path, backup_dir: &Path) -> Result<(), String> {
+    let live_icons = ctx.join("icons");
+    let backup_icons = backup_dir.join("icons");
+    let live_menu = ctx.join("menu.json");
+    let backup_menu = backup_dir.join("menu.json");
+
+    if live_menu.exists() {
+        fs::remove_file(&live_menu)
+            .map_err(|e| format!("Cannot remove failed menu manifest: {e}"))?;
+    }
+    if live_icons.exists() {
+        fs::remove_dir_all(&live_icons)
+            .map_err(|e| format!("Cannot remove failed icons directory: {e}"))?;
+    }
+    if backup_icons.exists() {
+        fs::rename(&backup_icons, &live_icons)
+            .map_err(|e| format!("Cannot restore previous Explorer icons: {e}"))?;
+    }
+    if backup_menu.exists() {
+        fs::rename(&backup_menu, &live_menu)
+            .map_err(|e| format!("Cannot restore previous Explorer menu manifest: {e}"))?;
+    }
+    Ok(())
 }

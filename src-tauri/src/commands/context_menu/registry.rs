@@ -5,12 +5,13 @@ use super::*;
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ,
+    KEY_WRITE, REG_DWORD, REG_LINK, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegEnumKeyExW, RegEnumValueW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 #[cfg(windows)]
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 #[cfg(windows)]
 fn to_wide_sz_bytes(value: &str) -> Vec<u8> {
@@ -179,22 +180,397 @@ impl ClassicPlan {
         }
         Ok(true)
     }
+}
 
-    #[cfg(windows)]
-    fn write(&self) -> Result<(), String> {
-        reg_delete_tree_if_present(&self.shell_root)?;
-        for entry in &self.values {
-            match &entry.value {
-                ClassicValue::Text(text) => reg_set_sz(&entry.key, entry.name.as_deref(), text)?,
-                ClassicValue::Dword(number) => reg_set_dword(
-                    &entry.key,
-                    entry
-                        .name
-                        .as_deref()
-                        .ok_or("Expected an Explorer value name.")?,
-                    *number,
-                )?,
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RegistryValueSnapshot {
+    name: Option<String>,
+    value_type: u32,
+    data: Vec<u8>,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RegistryKeySnapshot {
+    path: String,
+    values: Vec<RegistryValueSnapshot>,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClassicRegistrySnapshot {
+    roots: Vec<String>,
+    keys: Vec<RegistryKeySnapshot>,
+}
+
+#[cfg(windows)]
+fn classic_root_keys(base_classes_key: &str) -> [String; 3] {
+    [
+        format!(r"{base_classes_key}\Directory\shell\FolderPainter"),
+        format!(r"{base_classes_key}\Directory\Background\shell\FolderPainter"),
+        format!(r"{base_classes_key}\Directory\ContextMenus\FolderPainter"),
+    ]
+}
+
+#[cfg(windows)]
+fn reg_open_no_follow(subkey: &str) -> Result<Option<HKEY>, String> {
+    let wide = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    // SAFETY: read-only open with REG_OPTION_OPEN_LINK so redirects are not followed.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &wide,
+            Some(REG_OPTION_OPEN_LINK.0),
+            KEY_READ | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if status == WIN32_ERROR(2) || status == WIN32_ERROR(3) {
+        return Ok(None);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(format!(
+            "Could not inspect registry key {subkey}: {status:?}"
+        ));
+    }
+    let mut sym_type = REG_VALUE_TYPE::default();
+    let link_name = HSTRING::from("SymbolicLinkValue");
+    let link_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(link_name.as_ptr()),
+            None,
+            Some(&mut sym_type),
+            None,
+            None,
+        )
+    };
+    if link_status == ERROR_SUCCESS && sym_type == REG_LINK {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return Err(format!(
+            "Refusing to modify redirected registry symlink at {subkey}."
+        ));
+    }
+    Ok(Some(hkey))
+}
+
+#[cfg(windows)]
+fn snapshot_registry_tree(subkey: &str, out: &mut Vec<RegistryKeySnapshot>) -> Result<(), String> {
+    let Some(hkey) = reg_open_no_follow(subkey)? else {
+        return Ok(());
+    };
+    let result = (|| {
+        let mut subkey_count = 0u32;
+        let mut max_subkey_len = 0u32;
+        let mut value_count = 0u32;
+        let mut max_value_name_len = 0u32;
+        let mut max_value_len = 0u32;
+        // SAFETY: hkey is open and all output pointers are valid stack locals.
+        let info = unsafe {
+            RegQueryInfoKeyW(
+                hkey,
+                None,
+                None,
+                None,
+                Some(&mut subkey_count),
+                Some(&mut max_subkey_len),
+                None,
+                Some(&mut value_count),
+                Some(&mut max_value_name_len),
+                Some(&mut max_value_len),
+                None,
+                None,
+            )
+        };
+        if info != ERROR_SUCCESS {
+            return Err(format!("RegQueryInfoKeyW failed for {subkey}: {info:?}"));
+        }
+
+        let mut values = Vec::with_capacity(value_count as usize);
+        let name_cap = max_value_name_len as usize + 2;
+        for idx in 0..value_count {
+            let mut name_buf = vec![0u16; name_cap];
+            let mut name_len = name_buf.len() as u32;
+            let mut val_type = 0u32;
+            let mut data_buf = vec![0u8; max_value_len as usize + 4];
+            let mut data_len = data_buf.len() as u32;
+            // SAFETY: buffers are sized using RegQueryInfoKeyW maxima (+ headroom).
+            let res = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    idx,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    Some(&mut val_type),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if res != ERROR_SUCCESS {
+                return Err(format!("RegEnumValueW failed for {subkey}: {res:?}"));
             }
+            data_buf.truncate(data_len as usize);
+            let name = if name_len == 0 {
+                None
+            } else {
+                Some(String::from_utf16_lossy(&name_buf[..name_len as usize]))
+            };
+            values.push(RegistryValueSnapshot {
+                name,
+                value_type: val_type,
+                data: data_buf,
+            });
+        }
+        out.push(RegistryKeySnapshot {
+            path: subkey.to_string(),
+            values,
+        });
+
+        let mut child_names = Vec::with_capacity(subkey_count as usize);
+        let key_cap = max_subkey_len as usize + 2;
+        for idx in 0..subkey_count {
+            let mut key_buf = vec![0u16; key_cap];
+            let mut key_len = key_buf.len() as u32;
+            // SAFETY: buffer is sized using RegQueryInfoKeyW max_subkey_len + headroom.
+            let res = unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    Some(PWSTR(key_buf.as_mut_ptr())),
+                    &mut key_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            if res != ERROR_SUCCESS {
+                return Err(format!("RegEnumKeyExW failed for {subkey}: {res:?}"));
+            }
+            child_names.push(String::from_utf16_lossy(&key_buf[..key_len as usize]));
+        }
+        Ok(child_names)
+    })();
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    let child_names = result?;
+    for child in child_names {
+        snapshot_registry_tree(&format!(r"{subkey}\{child}"), out)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reg_set_raw(
+    subkey: &str,
+    value_name: Option<&str>,
+    value_type: u32,
+    data: &[u8],
+) -> Result<(), String> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_READ,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW failed for {subkey}: {res:?}"));
+    }
+    let name_w = value_name.map(HSTRING::from);
+    let name_pcwstr = name_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr()));
+    let set_res = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_pcwstr,
+            None,
+            REG_VALUE_TYPE(value_type),
+            Some(data),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if set_res != ERROR_SUCCESS {
+        return Err(format!(
+            "RegSetValueExW failed for {subkey} ({value_name:?}): {set_res:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reg_ensure_key(subkey: &str) -> Result<(), String> {
+    let subkey_w = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_READ,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW failed for {subkey}: {res:?}"));
+    }
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_not_symlink(subkey: &str) -> Result<(), String> {
+    if let Some(hkey) = reg_open_no_follow(subkey)? {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl ClassicRegistrySnapshot {
+    pub(super) fn capture(base_classes_key: &str) -> Result<Self, String> {
+        let roots = classic_root_keys(base_classes_key).to_vec();
+        let mut keys = Vec::new();
+        for root in &roots {
+            snapshot_registry_tree(root, &mut keys)?;
+        }
+        Ok(Self { roots, keys })
+    }
+
+    pub(super) fn restore(&self) -> Result<(), String> {
+        for root in &self.roots {
+            ensure_not_symlink(root)?;
+            reg_delete_tree_if_present(root)?;
+        }
+        for key in &self.keys {
+            reg_ensure_key(&key.path)?;
+            for value in &key.values {
+                reg_set_raw(
+                    &key.path,
+                    value.name.as_deref(),
+                    value.value_type,
+                    &value.data,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn write_entries(
+    values: &[ClassicEntry],
+    on_after_write: &mut impl FnMut(usize) -> Result<(), String>,
+) -> Result<(), String> {
+    for (idx, entry) in values.iter().enumerate() {
+        match &entry.value {
+            ClassicValue::Text(text) => reg_set_sz(&entry.key, entry.name.as_deref(), text)?,
+            ClassicValue::Dword(number) => reg_set_dword(
+                &entry.key,
+                entry
+                    .name
+                    .as_deref()
+                    .ok_or("Expected an Explorer value name.")?,
+                *number,
+            )?,
+        }
+        on_after_write(idx)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl ClassicPlan {
+    fn stage_root_values(&self, staged_shell_root: &str) -> Vec<ClassicEntry> {
+        self.values
+            .iter()
+            .filter_map(|entry| {
+                let tail = entry.key.strip_prefix(&self.shell_root)?;
+                Some(ClassicEntry {
+                    key: format!("{staged_shell_root}{tail}"),
+                    name: entry.name.clone(),
+                    value: entry.value.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn verify_staged(&self, base_classes_key: &str) -> Result<(), String> {
+        let stage_parent = format!(
+            r"{base_classes_key}\Directory\ContextMenus\FolderPainter_fp_stage_{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let stage_shell = format!(r"{stage_parent}\shell");
+        let staged_entries = self.stage_root_values(&stage_shell);
+        let stage_result = write_entries(&staged_entries, &mut |_| Ok(())).and_then(|()| {
+            let staged_plan = ClassicPlan {
+                parent_keys: self.parent_keys.clone(),
+                shell_root: stage_shell,
+                values: staged_entries,
+            };
+            if staged_plan.readback()? {
+                Ok(())
+            } else {
+                Err("Staged Explorer registry verification failed.".into())
+            }
+        });
+        let cleanup_err = reg_delete_tree_if_present(&stage_parent).err();
+        match (stage_result, cleanup_err) {
+            (Ok(()), None) => Ok(()),
+            (Err(err), Some(cleanup)) => Err(format!("{err} Stage cleanup failed: {cleanup}")),
+            (Err(err), None) => Err(err),
+            (Ok(()), Some(cleanup)) => Err(format!("Stage cleanup failed: {cleanup}")),
+        }
+    }
+
+    pub(super) fn write_with_snapshot(
+        &self,
+        snapshot: &ClassicRegistrySnapshot,
+        mut on_after_write: impl FnMut(usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let commit = (|| {
+            for root in &snapshot.roots {
+                ensure_not_symlink(root)?;
+            }
+            reg_delete_tree_if_present(&self.shell_root)?;
+            write_entries(&self.values, &mut on_after_write)?;
+            if !self.readback()? {
+                return Err("Explorer registry readback did not match the new commands.".into());
+            }
+            Ok(())
+        })();
+        if let Err(err) = commit {
+            return match snapshot.restore() {
+                Ok(()) => Err(err),
+                Err(restore_err) => Err(format!(
+                    "{err} Restoring the previous Explorer registration also failed: {restore_err}"
+                )),
+            };
         }
         Ok(())
     }
@@ -442,6 +818,17 @@ pub(super) fn classic_plan(
     {
         return Err("Select at least one Explorer menu action before registering.".into());
     }
+    for entry in &plan.values {
+        if entry
+            .key
+            .split('\\')
+            .any(|segment| segment.encode_utf16().count() > 255)
+        {
+            return Err(
+                "An Explorer registry key name exceeds the Windows 255-character limit.".into(),
+            );
+        }
+    }
 
     for key in plan.parent_keys.clone() {
         plan.text(&key, Some("MUIVerb"), &manifest.title)?;
@@ -537,13 +924,28 @@ pub fn write_classic_registry_under(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        classic_plan(base_classes_key, manifest)?.write()
+        let plan = classic_plan(base_classes_key, manifest)?;
+        let snapshot = ClassicRegistrySnapshot::capture(base_classes_key)?;
+        plan.verify_staged(base_classes_key)?;
+        plan.write_with_snapshot(&snapshot, |_| Ok(()))
     }
     #[cfg(not(windows))]
     {
         let _ = (base_classes_key, manifest);
         Err("Windows Registry integration is only supported on Windows".to_string())
     }
+}
+
+#[cfg(windows)]
+pub fn write_classic_registry_with_failure_hook_under(
+    base_classes_key: &str,
+    manifest: &ContextMenuManifest,
+    mut on_after_write: impl FnMut(usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let plan = classic_plan(base_classes_key, manifest)?;
+    let snapshot = ClassicRegistrySnapshot::capture(base_classes_key)?;
+    plan.verify_staged(base_classes_key)?;
+    plan.write_with_snapshot(&snapshot, &mut on_after_write)
 }
 pub fn remove_classic_registry_under(base_classes_key: &str) -> Result<(), String> {
     #[cfg(not(windows))]

@@ -17,6 +17,8 @@ pub use msix::{
     has_package_prefix_in_names, is_same_or_descendant_path, is_win11_modern_registered,
     prune_old_staged_packages, resolve_context_menu_bundle_dir,
 };
+#[cfg(windows)]
+pub use registry::write_classic_registry_with_failure_hook_under;
 pub use registry::{
     check_classic_registry_under, is_developer_mode_enabled, is_windows_11,
     remove_classic_registry_under, write_classic_registry_under,

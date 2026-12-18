@@ -390,6 +390,48 @@ pub fn build_manifest_with_config(
     Ok(manifest)
 }
 
+#[cfg(windows)]
+pub(super) fn build_manifest_staged_with_config(
+    stage_dir: &Path,
+    live_base_dir: &Path,
+    exe_path: &Path,
+    app_version: &str,
+    config: &ContextMenuConfig,
+    library_icons: &[LibraryIconView],
+) -> Result<ContextMenuManifest, String> {
+    let mut manifest = build_manifest_with_config(
+        stage_dir,
+        exe_path,
+        None,
+        app_version,
+        false,
+        config,
+        library_icons,
+    )?;
+    let stage_icons = stage_dir.join("icons");
+    let live_icons = live_base_dir.join("icons");
+    let remap = |raw: &str| -> Result<String, String> {
+        if raw.is_empty() {
+            return Ok(String::new());
+        }
+        let path = Path::new(raw);
+        let rel = path
+            .strip_prefix(&stage_icons)
+            .map_err(|_| format!("Staged icon path escaped staging directory: {raw}"))?;
+        if !path.is_file() {
+            return Err(format!("Staged icon asset is missing: {raw}"));
+        }
+        Ok(live_icons.join(rel).to_string_lossy().into_owned())
+    };
+    manifest.app_icon_path = remap(&manifest.app_icon_path)?;
+    manifest.restore_icon_path = remap(&manifest.restore_icon_path)?;
+    for item in &mut manifest.items {
+        item.ico_path = remap(&item.ico_path)?;
+    }
+    atomic_write_json(&stage_dir.join("menu.json"), &manifest)?;
+    Ok(manifest)
+}
+
 pub fn provision_context_menu_files_with_pins(
     base_dir: &Path,
     exe_path: &Path,

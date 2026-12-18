@@ -450,3 +450,153 @@ fn test_phase3_cli_unicode_quoting_concurrent_gui_and_partial_failures() {
         None
     );
 }
+
+#[test]
+fn test_classic_registry_repair_preserves_prior_tree_on_mid_write_failure() {
+    #[cfg(windows)]
+    private_test_hive::run_for(
+        stringify!(test_classic_registry_repair_preserves_prior_tree_on_mid_write_failure),
+        || private_test_hive::with_private_hkcu(exercise_failed_classic_repair),
+    );
+    #[cfg(not(windows))]
+    exercise_failed_classic_repair();
+}
+
+fn exercise_failed_classic_repair() {
+    use folderpainter_lib::commands::context_menu::ContextMenuItem;
+
+    let base_key = r"Software\Classes";
+    let original = ContextMenuManifest {
+        version: 2,
+        title: "Original Classic Menu".to_string(),
+        exe_path: r"C:\Fixture\folderpainter.exe".to_string(),
+        app_icon_path: r"C:\Fixture\app.ico".to_string(),
+        restore_icon_path: r"C:\Fixture\restore.ico".to_string(),
+        items: vec![
+            ContextMenuItem {
+                id: "cobalt_blue".to_string(),
+                title: "Cobalt Blue".to_string(),
+                ico_path: r"C:\Fixture\cobalt.ico".to_string(),
+                action_kind: MenuActionKind::ApplyPreset,
+                target_id: Some("cobalt_blue".to_string()),
+                group: Some("presets".to_string()),
+            },
+            ContextMenuItem {
+                id: "action_restore".to_string(),
+                title: "Restore Default Icon".to_string(),
+                ico_path: r"C:\Fixture\restore.ico".to_string(),
+                action_kind: MenuActionKind::RestoreDefault,
+                target_id: None,
+                group: Some("actions".to_string()),
+            },
+        ],
+    };
+    write_classic_registry_under(base_key, &original).unwrap();
+    assert!(check_classic_registry_under(base_key));
+
+    // A 300-char ASCII ID passes require_id (<= 512) yet exceeds the Windows
+    // 255-char registry key name limit, forcing a real mid-write failure.
+    let overlong_id = "x".repeat(300);
+    let broken = ContextMenuManifest {
+        version: 2,
+        title: "Replacement Menu".to_string(),
+        exe_path: r"C:\Fixture\folderpainter.exe".to_string(),
+        app_icon_path: r"C:\Fixture\app.ico".to_string(),
+        restore_icon_path: r"C:\Fixture\restore.ico".to_string(),
+        items: vec![ContextMenuItem {
+            id: overlong_id.clone(),
+            title: "Broken Entry".to_string(),
+            ico_path: r"C:\Fixture\broken.ico".to_string(),
+            action_kind: MenuActionKind::ApplySavedIcon,
+            target_id: Some(overlong_id),
+            group: Some("pinned".to_string()),
+        }],
+    };
+    assert!(
+        write_classic_registry_under(base_key, &broken).is_err(),
+        "overlong registry subkey name must fail"
+    );
+    assert!(
+        check_classic_registry_under(base_key),
+        "prior Classic menu shell tree must survive a failed replacement"
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            read_hkcu_string(
+                &format!(r"{base_key}\Directory\shell\FolderPainter"),
+                Some("MUIVerb")
+            ),
+            Some("Original Classic Menu".to_string())
+        );
+        assert_eq!(
+            read_hkcu_string(
+                &format!(r"{base_key}\Directory\ContextMenus\FolderPainter\shell\000_cobalt_blue"),
+                Some("MUIVerb")
+            ),
+            Some("Cobalt Blue".to_string())
+        );
+
+        // Also inject a failure AFTER shell_root has been cleared and partial
+        // replacement values were written, verifying exact snapshot rollback.
+        let replacement = ContextMenuManifest {
+            version: 2,
+            title: "New Valid Menu".to_string(),
+            exe_path: r"C:\Fixture\folderpainter.exe".to_string(),
+            app_icon_path: r"C:\Fixture\app.ico".to_string(),
+            restore_icon_path: r"C:\Fixture\restore.ico".to_string(),
+            items: vec![
+                ContextMenuItem {
+                    id: "ruby_red".to_string(),
+                    title: "Ruby Red".to_string(),
+                    ico_path: r"C:\Fixture\ruby.ico".to_string(),
+                    action_kind: MenuActionKind::ApplyPreset,
+                    target_id: Some("ruby_red".to_string()),
+                    group: Some("presets".to_string()),
+                },
+                ContextMenuItem {
+                    id: "action_restore".to_string(),
+                    title: "Restore Default Icon".to_string(),
+                    ico_path: r"C:\Fixture\restore.ico".to_string(),
+                    action_kind: MenuActionKind::RestoreDefault,
+                    target_id: None,
+                    group: Some("actions".to_string()),
+                },
+            ],
+        };
+        let err = folderpainter_lib::commands::context_menu::write_classic_registry_with_failure_hook_under(
+            base_key,
+            &replacement,
+            |idx| {
+                if idx == 2 {
+                    Err("injected mid-commit failure".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("injected mid-commit failure"), "{err}");
+        assert_eq!(
+            read_hkcu_string(
+                &format!(r"{base_key}\Directory\shell\FolderPainter"),
+                Some("MUIVerb")
+            ),
+            Some("Original Classic Menu".to_string())
+        );
+        assert_eq!(
+            read_hkcu_string(
+                &format!(r"{base_key}\Directory\ContextMenus\FolderPainter\shell\000_cobalt_blue"),
+                Some("MUIVerb")
+            ),
+            Some("Cobalt Blue".to_string())
+        );
+        assert_eq!(
+            read_hkcu_string(
+                &format!(r"{base_key}\Directory\ContextMenus\FolderPainter\shell\000_ruby_red"),
+                Some("MUIVerb")
+            ),
+            None
+        );
+    }
+}
