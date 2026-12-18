@@ -82,22 +82,29 @@ impl Inbox {
         self.receiver.ready();
     }
 
-    pub fn next_if_idle(&self, idle: bool) -> Result<Option<Intent>, String> {
+    /// Dequeue without touching the filesystem. The window must validate
+    /// the original intent off-thread before it can be presented.
+    pub fn take_pending_if_idle(&self, idle: bool) -> Result<Option<Intent>, String> {
         if !idle {
             return Ok(None);
         }
         #[cfg(windows)]
         {
-            let event = self.receiver.try_next()?;
-            if let Some(intent) = &event {
-                intent.validate()?;
-            }
-            Ok(event)
+            self.receiver.try_next()
         }
         #[cfg(not(windows))]
         {
             Ok(None)
         }
+    }
+
+    #[cfg(all(windows, test))]
+    pub fn next_if_idle(&self, idle: bool) -> Result<Option<Intent>, String> {
+        let event = self.take_pending_if_idle(idle)?;
+        if let Some(intent) = &event {
+            intent.validate()?;
+        }
+        Ok(event)
     }
 }
 

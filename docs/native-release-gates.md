@@ -39,6 +39,11 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - Run the `shell::desktop_ini::tests` regressions on Windows, including locked-file write and removal failures, read-only replacement, and backup restoration. Assert that the original bytes and Windows attributes survive a failed operation.
 - The old file is never deleted to retry replacement. If Windows cannot restore a recovery copy after a failed replacement, keep the copy and surface its path. Verify recovery on disposable folders, not on an installed user's files.
 
+### Step A: defer launch-path validation
+
+- On Windows, open an Explorer target from a slow or disconnected location and exercise a second launch while a dialog or operation is active. The window must stay responsive, retain intent order, and revalidate a deferred path before presenting it.
+- Linux unit tests verify the queue behavior; only the Windows handoff test exercises the named pipe, and neither substitutes for real Explorer smoke testing.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).

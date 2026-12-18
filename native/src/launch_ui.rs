@@ -88,10 +88,25 @@ pub(super) fn prepare() -> Result<Option<(Profile, Session)>, String> {
     }
 }
 
+// Treat validation as a disposable result, not permission to interrupt the
+// window. Returning the original intent preserves its place in the queue.
+fn finish_checked_launch(
+    idle: bool,
+    intent: Intent,
+    checked: Result<(), String>,
+    deliver: impl FnOnce(Result<Intent, String>),
+) -> Option<Intent> {
+    if !idle {
+        return Some(intent);
+    }
+    deliver(checked.map(|()| intent));
+    None
+}
+
 impl Session {
     /// Owned by the window task; no independent service remains after close.
     pub(super) async fn run(self, window: gpui::WindowHandle<Studio>, cx: &mut gpui::AsyncApp) {
-        let mut initial = Some(self.initial);
+        let mut pending = Some(self.initial);
         let mut ready = false;
         let mut last_error = None;
         loop {
@@ -107,36 +122,50 @@ impl Session {
                 ready = true;
             }
             if idle {
-                let request = match initial.take() {
-                    Some(intent) => intent.validate().map(|()| Some(intent)),
-                    None => self.inbox.next_if_idle(true),
+                let request = match pending.take() {
+                    Some(intent) => Ok(Some(intent)),
+                    None => self.inbox.take_pending_if_idle(idle),
                 };
                 match request {
                     Ok(Some(intent)) => {
-                        last_error = None;
-                        if window
-                            .update(cx, |s, w, cx| s.present_launch(intent, w, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(message) if last_error.as_ref() != Some(&message) => {
-                        last_error = Some(message.clone());
+                        let (intent, checked) = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let checked = intent.validate();
+                                (intent, checked)
+                            })
+                            .await;
                         if window
                             .update(cx, |s, w, cx| {
-                                w.activate_window();
-                                s.open_modal(Modal::Notice(message), w, cx);
+                                pending = finish_checked_launch(
+                                    s.launch_idle(),
+                                    intent,
+                                    checked,
+                                    |result| s.show_launch_result(result, &mut last_error, w, cx),
+                                );
                             })
                             .is_err()
                         {
                             break;
                         }
                     }
-                    _ => {}
+                    Err(message) => {
+                        if window
+                            .update(cx, |s, w, cx| {
+                                if s.launch_idle() {
+                                    s.show_launch_result(Err(message), &mut last_error, w, cx);
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
                 }
-                // Other platforms have no IPC receiver.
-                if !cfg!(windows) {
+                // Other platforms have only the initial intent, including a
+                // deferred retry if the window was busy when validation finished.
+                if !cfg!(windows) && pending.is_none() {
                     break;
                 }
             }
@@ -160,6 +189,14 @@ pub(super) enum ImportReview {
 }
 
 impl ImportReview {
+    fn directory(path: PathBuf, settings: &LibrarySettings) -> Self {
+        Self::Directory {
+            path,
+            recursive: settings.default_import_recursive,
+            skip_duplicates: settings.default_skip_duplicates,
+        }
+    }
+
     pub(super) fn path(&self) -> &std::path::Path {
         match self {
             Self::Icon(path) | Self::Directory { path, .. } => path,
@@ -218,6 +255,28 @@ impl Studio {
                 .is_some_and(|h| h.interrupted_operations.is_empty())
     }
 
+    fn show_launch_result(
+        &mut self,
+        result: Result<Intent, String>,
+        last_error: &mut Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(intent) => {
+                *last_error = None;
+                self.present_launch(intent, window, cx);
+            }
+            Err(message) if last_error.as_ref() != Some(&message) => {
+                *last_error = Some(message.clone());
+                window.activate_window();
+                self.open_modal(Modal::Notice(message), window, cx);
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Only called after background validation and the final idle check.
     fn present_launch(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         match intent {
@@ -226,7 +285,11 @@ impl Studio {
             Intent::ReviewIcon(path) => {
                 self.open_modal(Modal::Import(ImportReview::Icon(path)), window, cx)
             }
-            Intent::ReviewDirectory(Some(path)) => self.review_directory(path, window, cx),
+            Intent::ReviewDirectory(Some(path)) => self.open_modal(
+                Modal::Import(ImportReview::directory(path, &self.settings)),
+                window,
+                cx,
+            ),
             Intent::ReviewDirectory(None) => self.pick_directory_to_review(window, cx),
         }
     }
@@ -264,11 +327,7 @@ impl Studio {
     }
 
     fn review_directory(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let request = ImportReview::Directory {
-            path,
-            recursive: self.settings.default_import_recursive,
-            skip_duplicates: self.settings.default_skip_duplicates,
-        };
+        let request = ImportReview::directory(path, &self.settings);
         match request.validate(&self.settings) {
             Ok(()) => self.open_modal(Modal::Import(request), window, cx),
             Err(message) => self.open_modal(Modal::Notice(message), window, cx),
@@ -329,6 +388,44 @@ mod tests {
         settings.default_skip_duplicates = !settings.default_skip_duplicates;
         assert!(review.validate(&settings).is_err());
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn checked_launch_waits_for_idle_and_revalidates_a_disappeared_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queued.ico");
+        std::fs::write(&path, b"review only; not decoded").unwrap();
+        let original = Intent::ReviewIcon(path.clone());
+        let first_check = original.validate();
+        assert!(first_check.is_ok());
+
+        // A modal opened while the worker was checking. Keep the original
+        // request, not the worker's now-stale successful validation.
+        let waiting = finish_checked_launch(false, original.clone(), first_check, |_| {
+            panic!("a busy window must not present a launch")
+        });
+        assert_eq!(waiting.as_ref(), Some(&original));
+
+        std::fs::rename(&path, tmp.path().join("renamed.ico")).unwrap();
+        let waiting = waiting.unwrap();
+        let fresh_check = waiting.validate();
+        let mut result = None;
+        let retry = finish_checked_launch(true, waiting, fresh_check, |checked| {
+            result = Some(checked);
+        });
+        assert!(retry.is_none());
+        assert!(result.unwrap().is_err());
+    }
+
+    #[test]
+    fn checked_launch_presents_the_original_intent_once_when_idle() {
+        let intent = Intent::ReviewDirectory(None);
+        let mut presented = Vec::new();
+        let retry = finish_checked_launch(true, intent.clone(), Ok(()), |checked| {
+            presented.push(checked.unwrap());
+        });
+        assert_eq!(presented, [intent]);
+        assert!(retry.is_none());
     }
 
     #[test]
