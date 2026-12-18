@@ -1106,6 +1106,7 @@ pub fn execute_undo_op_with_store(
     operation_id: Option<&str>,
     force: bool,
 ) -> Result<UndoActionOutcome, String> {
+    store.ensure_no_interrupted_redo()?;
     let undo_ops = store.list_operations_by_stack("undo")?;
     let target_op = match operation_id {
         Some(id) => undo_ops.into_iter().find(|op| op.id == id),
@@ -1249,6 +1250,7 @@ pub fn execute_redo_with_store(
     store: &StorageStore,
     force: bool,
 ) -> Result<UndoActionOutcome, String> {
+    store.ensure_no_interrupted_redo()?;
     let redo_ops = store.list_operations_by_stack("redo")?;
     let Some(op) = redo_ops.into_iter().last() else {
         return Ok(UndoActionOutcome {
@@ -1280,8 +1282,11 @@ pub fn execute_redo_with_store(
         ));
     }
 
-    let items: Vec<StoredOperationItem> = store
-        .get_operation_items(&op.id)?
+    let stored_items = store.get_operation_items(&op.id)?;
+    if stored_items.iter().any(|item| item.state == "applied") {
+        return Err("Redo has unverified applied items. Check History before retrying.".into());
+    }
+    let items: Vec<_> = stored_items
         .into_iter()
         .filter(|i| i.state == "undone")
         .collect();
@@ -1289,7 +1294,10 @@ pub fn execute_redo_with_store(
         return Err(format!("No undone directory records found for {}", op.id));
     }
 
-    let mut pre_redo_snaps = Vec::with_capacity(items.len());
+    use std::collections::hash_map::Entry;
+
+    let mut prepared = Vec::with_capacity(items.len());
+    let mut portable_cache = std::collections::HashMap::<String, Arc<[u8]>>::new();
     for item in &items {
         let dir = Path::new(&item.folder_path);
         folder_icon::validate_target_folder(dir).map_err(|e| {
@@ -1298,46 +1306,48 @@ pub fn execute_redo_with_store(
                 item.folder_path
             )
         })?;
-        let snap = capture_dir_full_snapshot(dir)?;
-        pre_redo_snaps.push((dir.to_path_buf(), snap));
-    }
-
-    let mut portable_cache: std::collections::HashMap<String, Vec<u8>> =
-        std::collections::HashMap::new();
-    let mut updated_raws: Vec<ItemStateUpdate<'_>> = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        let dir = Path::new(&item.folder_path);
-        let portable = item_was_portable_apply(item);
+        capture_dir_full_snapshot(dir)?;
         let icon_src = item.applied_icon.as_deref().or(op.target_icon.as_deref());
-        let portable_bytes = if portable && op.action_type == "apply" {
-            let src_path =
+        let portable_bytes = if item_was_portable_apply(item) && op.action_type == "apply" {
+            let src =
                 icon_src.ok_or_else(|| "Missing icon path for portable redo action".to_string())?;
-            if !portable_cache.contains_key(src_path) {
-                let bytes = fs::read(src_path).map_err(|e| {
-                    format!("Failed reading icon {src_path} for portable copy: {e}")
-                })?;
-                portable_cache.insert(src_path.to_string(), bytes);
-            }
-            portable_cache.get(src_path).map(|v| v.as_slice())
+            let bytes = match portable_cache.entry(src.to_owned()) {
+                Entry::Occupied(entry) => Arc::clone(entry.get()),
+                Entry::Vacant(entry) => {
+                    let bytes: Arc<[u8]> = fs::read(src)
+                        .map_err(|e| format!("Failed reading icon {src} for portable copy: {e}"))?
+                        .into();
+                    Arc::clone(entry.insert(bytes))
+                }
+            };
+            Some(bytes)
         } else {
             None
         };
-        let res = mutate_single_dir(dir, &op.action_type, icon_src, portable_bytes);
-        match res {
-            Ok(applied_raw) => {
-                updated_raws.push((item.id, "applied", applied_raw, None));
-            }
-            Err(e) => {
-                for (rb_dir, rb_snap) in pre_redo_snaps[..idx].iter().rev() {
-                    let _ = restore_dir_full_snapshot(rb_dir, rb_snap);
-                }
-                return Err(format!("Redo failed at {}: {e}", dir.display()));
-            }
-        }
+        prepared.push((item.id, dir, icon_src, portable_bytes));
     }
 
-    store.update_items_batch(&updated_raws)?;
-    store.transition_operation_stack(&op.id, "redo", "undo", "applied")?;
+    // Every input read and target validation above is pre-effect. Beyond
+    // this point even a failed filesystem call may have modified the folder.
+    store.begin_redo_transition(&op.id)?;
+    let mut updated_raws = Vec::with_capacity(prepared.len());
+    for (item_id, dir, icon_src, portable_bytes) in prepared {
+        let applied_raw =
+            mutate_single_dir(dir, &op.action_type, icon_src, portable_bytes.as_deref()).map_err(
+                |e| {
+                    // We cannot prove a safe reversal of interrupted writes from
+                    // a pathname. Preserve the recovery record and existing files.
+                    format!(
+                        "Redo stopped at {}. Check History before retrying: {e}",
+                        dir.display()
+                    )
+                },
+            )?;
+        updated_raws.push((item_id, applied_raw));
+    }
+    store
+        .finish_redo_transition(&op.id, &updated_raws)
+        .map_err(|e| format!("Redo changed folders but could not commit History: {e}"))?;
 
     if op.action_type == "apply" {
         for item in &items {
@@ -1382,6 +1392,7 @@ pub fn recover_interrupted_with_store(
     operation_id: &str,
     strategy: &str,
 ) -> Result<BatchOperationResult, String> {
+    store.ensure_no_interrupted_redo()?;
     let op = store
         .get_operation(operation_id)?
         .ok_or_else(|| format!("Interrupted operation '{operation_id}' was not found"))?;
@@ -1766,6 +1777,175 @@ mod tests {
     }
 
     #[test]
+    fn test_redo_keeps_undone_items_when_stack_transition_fails() {
+        let (tmp, svc) = test_service();
+        let store = &svc.store;
+        let folder = tmp.path().join("Redo fixture");
+        fs::create_dir(&folder).unwrap();
+        let icon = tmp.path().join("redo.ico");
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00redo").unwrap();
+
+        let operation = execute_tracked_apply_with_store(
+            store,
+            &folder,
+            icon.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(operation.status, "completed");
+        let id = operation.operation_id;
+        let undo = execute_undo_op_with_store(store, Some(&id), false).unwrap();
+        assert_eq!(undo.status, "completed");
+        let before = store.get_operation_items(&id).unwrap();
+        assert_eq!(before[0].state, "undone");
+        assert!(before[0].applied_desktop_ini_raw.is_some());
+
+        // Give Redo a different raw desktop.ini to persist, then fail only
+        // the parent stack UPDATE, after all writes to the disposable folder.
+        fs::write(
+            folder.join("desktop.ini"),
+            desktop_ini::encode_utf16le_bom("[ViewState]\r\nMode=2\r\n"),
+        )
+        .unwrap();
+        store
+            .connect()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_test_redo_transition
+                 BEFORE UPDATE OF stack_state ON operations
+                 WHEN OLD.stack_state = 'redo' AND NEW.stack_state = 'undo'
+                 BEGIN SELECT RAISE(ABORT, 'test refused redo transition'); END;",
+            )
+            .unwrap();
+        let error = execute_redo_with_store(store, false).unwrap_err();
+        assert!(error.contains("test refused redo transition"), "{error}");
+
+        // This regression covers SQLite consistency, not crash recovery of
+        // the preceding filesystem work, which has already run.
+        assert_eq!(
+            store.get_operation(&id).unwrap().unwrap().stack_state,
+            "redo"
+        );
+        let after = store.get_operation_items(&id).unwrap();
+        assert_eq!(after[0].state, "undone");
+        assert_eq!(
+            after[0].applied_desktop_ini_raw,
+            before[0].applied_desktop_ini_raw
+        );
+
+        let reopened = StorageStore::open(store.paths.clone()).unwrap();
+        let store = &reopened;
+        let awaiting_review = store.list_interrupted_operations().unwrap();
+        assert_eq!(awaiting_review.len(), 1);
+        assert_eq!(awaiting_review[0].id, id);
+
+        store
+            .connect()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_test_redo_transition;")
+            .unwrap();
+        let newer = desktop_ini::encode_utf16le_bom("[ViewState]\r\nMode=3\r\n");
+        let ini = folder.join("desktop.ini");
+        attributes::clear_file_readonly_hidden_system(&ini).unwrap();
+        fs::write(ini, &newer).unwrap();
+        assert!(
+            execute_redo_with_store(store, false)
+                .unwrap_err()
+                .contains("interrupted Redo")
+        );
+        for strategy in ["keep", "rollback", "dismiss"] {
+            assert!(recover_interrupted_with_store(store, &id, strategy).is_err());
+        }
+        assert!(store.archive_operation(&id).is_err());
+        assert!(execute_undo_op_with_store(store, None, false).is_err());
+        let untouched = tmp.path().join("Unrelated fixture");
+        fs::create_dir(&untouched).unwrap();
+        let blocked = execute_tracked_apply_with_store(
+            store,
+            &untouched,
+            icon.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap_err();
+        assert!(blocked.contains("interrupted Redo"));
+        assert!(!untouched.join("desktop.ini").exists());
+        assert_eq!(fs::read(folder.join("desktop.ini")).unwrap(), newer);
+        assert_eq!(store.list_interrupted_operations().unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn test_redo_does_not_replay_an_existing_transition_marker() {
+        let (tmp, svc) = test_service();
+        let store = &svc.store;
+        let folder = tmp.path().join("Redo marker fixture");
+        fs::create_dir(&folder).unwrap();
+        let icon = tmp.path().join("redo.ico");
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00redo").unwrap();
+
+        let operation = execute_tracked_apply_with_store(
+            store,
+            &folder,
+            icon.to_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let id = operation.operation_id;
+        execute_undo_op_with_store(store, Some(&id), false).unwrap();
+        assert!(!folder.join("desktop.ini").exists());
+
+        // A normal preflight failure does not create an interruption.
+        fs::remove_file(&icon).unwrap();
+        assert!(execute_redo_with_store(store, false).is_err());
+        assert!(store.list_interrupted_operations().unwrap().is_empty());
+        fs::write(&icon, b"\x00\x00\x01\x00\x01\x00redo").unwrap();
+
+        // Stage only the durable marker in a disposable profile, as a caller
+        // would leave it on an interruption before any filesystem effect.
+        store
+            .set_meta("folderpainter_pending_redo_v1", &id)
+            .unwrap();
+        assert!(
+            execute_redo_with_store(store, false)
+                .unwrap_err()
+                .contains("interrupted Redo")
+        );
+        assert!(!folder.join("desktop.ini").exists());
+        assert_eq!(
+            store.get_operation(&id).unwrap().unwrap().stack_state,
+            "redo"
+        );
+
+        // An old writer may remove the parent without knowing the new key.
+        // That must remain a visible error, not a clean or auto-cleared state.
+        store
+            .connect()
+            .unwrap()
+            .execute("DELETE FROM operations WHERE id = ?1", [&id])
+            .unwrap();
+        assert!(
+            store
+                .list_interrupted_operations()
+                .unwrap_err()
+                .contains("no longer matches its History entry")
+        );
+        assert!(execute_redo_with_store(store, false).is_err());
+        assert_eq!(
+            store.get_meta("folderpainter_pending_redo_v1").unwrap(),
+            Some(id)
+        );
+        assert!(!folder.join("desktop.ini").exists());
+    }
+
+    #[test]
     fn test_recursive_apply_and_exact_per_folder_undo_preserves_distinct_icons_and_attrs() {
         let (tmp, svc) = test_service();
         let root = tmp.path().join("Root");
@@ -1841,6 +2021,7 @@ mod tests {
         // Redo reapplies exact new.ico to all 3 folders
         let redo_res = execute_redo_with_store(&svc.store, false).expect("redo should succeed");
         assert_eq!(redo_res.status, "completed");
+        assert!(svc.store.list_interrupted_operations().unwrap().is_empty());
         assert_eq!(
             desktop_ini::read_icon_resource(&child_b).unwrap(),
             Some(icon_new.to_string_lossy().into_owned())

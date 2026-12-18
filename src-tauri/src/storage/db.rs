@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 const BUSY_TIMEOUT_MS: u64 = 5000;
+const PENDING_REDO_KEY: &str = "folderpainter_pending_redo_v1";
+const PENDING_REDO_MESSAGE: &str =
+    "An interrupted Redo is awaiting review. Check History before changing more folders.";
 
 pub fn canonical_folder_key(path: &str) -> String {
     let trimmed = path.trim();
@@ -801,6 +804,7 @@ impl StorageStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to start begin_operation transaction: {e}"))?;
+        Self::ensure_no_interrupted_redo_in(&tx)?;
 
         let op_id = Uuid::new_v4().to_string();
         let now = now_unix_secs();
@@ -960,6 +964,7 @@ impl StorageStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to start finalize_operation transaction: {e}"))?;
+        Self::ensure_no_interrupted_redo_in(&tx)?;
 
         let now = now_unix_secs();
         let (stack_state, stack_seq) = if push_to_undo {
@@ -1034,6 +1039,24 @@ impl StorageStore {
 
     pub fn list_interrupted_operations(&self) -> Result<Vec<StoredOperation>, String> {
         let conn = self.connect()?;
+        let orphaned: bool = conn
+            .query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM app_meta m WHERE m.key = ?1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM operations o WHERE o.id = m.value AND o.stack_state = 'redo'
+                    )
+                )",
+                [PENDING_REDO_KEY],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to inspect Redo recovery record: {e}"))?;
+        if orphaned {
+            return Err(
+                "An interrupted Redo no longer matches its History entry. Keep the profile intact for recovery."
+                    .into(),
+            );
+        }
         let mut stmt = conn
             .prepare(
                 "
@@ -1043,12 +1066,13 @@ impl StorageStore {
                        rolled_back_count, error_summary, preview_data_url
                 FROM operations
                 WHERE status = 'in_progress'
+                   OR id = (SELECT value FROM app_meta WHERE key = ?1)
                 ORDER BY created_at DESC
                 ",
             )
             .map_err(|e| format!("Failed to prepare interrupted operations query: {e}"))?;
         let rows = stmt
-            .query_map([], row_to_stored_operation)
+            .query_map([PENDING_REDO_KEY], row_to_stored_operation)
             .map_err(|e| format!("Failed to query interrupted operations: {e}"))?;
         let mut out = Vec::new();
         for row in rows {
@@ -1191,6 +1215,111 @@ impl StorageStore {
         Ok(out)
     }
 
+    pub(crate) fn ensure_no_interrupted_redo(&self) -> Result<(), String> {
+        Self::ensure_no_interrupted_redo_in(&self.connect()?)
+    }
+
+    fn ensure_no_interrupted_redo_in(conn: &Connection) -> Result<(), String> {
+        let pending: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM app_meta WHERE key = ?1)",
+                [PENDING_REDO_KEY],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to check Redo recovery state: {e}"))?;
+        if pending {
+            return Err(PENDING_REDO_MESSAGE.into());
+        }
+        Ok(())
+    }
+
+    /// Keep the legacy stack and item states intact until Redo commits.
+    /// The existing metadata table records a conservative recovery gate, not
+    /// permission to replay the operation or evidence of what reached disk.
+    pub(crate) fn begin_redo_transition(&self, operation_id: &str) -> Result<(), String> {
+        let mut conn = self.connect()?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(|e| format!("Failed to configure the Redo recovery commit: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to start Redo recovery transaction: {e}"))?;
+        Self::ensure_no_interrupted_redo_in(&tx)?;
+        let inserted = tx
+            .execute(
+                "
+                INSERT INTO app_meta (key, value)
+                SELECT ?1, id FROM operations
+                WHERE id = ?2 AND stack_state = 'redo' AND status = 'completed'
+                  AND NOT EXISTS (SELECT 1 FROM operations WHERE status = 'in_progress')
+                ",
+                params![PENDING_REDO_KEY, operation_id],
+            )
+            .map_err(|e| format!("Failed to record Redo before changing folders: {e}"))?;
+        if inserted != 1 {
+            return Err("The Redo history changed or has unresolved work. Check History.".into());
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit Redo recovery state: {e}"))
+    }
+
+    pub(crate) fn finish_redo_transition(
+        &self,
+        operation_id: &str,
+        applied_raws: &[(i64, Option<Vec<u8>>)],
+    ) -> Result<(), String> {
+        if applied_raws.is_empty() {
+            return Err("No completed Redo items to commit.".into());
+        }
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to start Redo completion transaction: {e}"))?;
+        let removed = tx
+            .execute(
+                "DELETE FROM app_meta WHERE key = ?1 AND value = ?2",
+                params![PENDING_REDO_KEY, operation_id],
+            )
+            .map_err(|e| format!("Failed to resolve Redo recovery state: {e}"))?;
+        if removed != 1 {
+            return Err("The matching Redo recovery record was not found.".into());
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "
+                    UPDATE operation_items
+                    SET state = 'applied',
+                        applied_desktop_ini_raw = COALESCE(?3, applied_desktop_ini_raw),
+                        error_message = NULL
+                    WHERE id = ?1 AND operation_id = ?2 AND state = 'undone'
+                    ",
+                )
+                .map_err(|e| format!("Failed to prepare Redo item update: {e}"))?;
+            for (item_id, raw) in applied_raws {
+                let affected = stmt
+                    .execute(params![item_id, operation_id, raw])
+                    .map_err(|e| format!("Failed to update Redo item {item_id}: {e}"))?;
+                if affected != 1 {
+                    return Err(format!("Redo item {item_id} changed before commit."));
+                }
+            }
+        }
+        let remaining: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM operation_items
+                                WHERE operation_id = ?1 AND state = 'undone')",
+                [operation_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to verify Redo items: {e}"))?;
+        if remaining {
+            return Err("The Redo item list changed before commit.".into());
+        }
+        Self::transition_stack_header(&tx, operation_id, "redo", "undo")?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit Redo items and stack: {e}"))
+    }
+
     pub fn transition_operation_stack(
         &self,
         operation_id: &str,
@@ -1203,6 +1332,30 @@ impl StorageStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to start stack transition transaction: {e}"))?;
 
+        Self::ensure_no_interrupted_redo_in(&tx)?;
+        Self::transition_stack_header(&tx, operation_id, expected_from_stack, to_stack)?;
+
+        tx.execute(
+            "
+            UPDATE operation_items
+            SET state = ?2
+            WHERE operation_id = ?1 AND state IN ('applied', 'undone')
+            ",
+            params![operation_id, new_item_state],
+        )
+        .map_err(|e| format!("Failed to update item state during stack transition: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit stack transition: {e}"))?;
+        Ok(())
+    }
+
+    fn transition_stack_header(
+        tx: &rusqlite::Transaction<'_>,
+        operation_id: &str,
+        expected_from_stack: &str,
+        to_stack: &str,
+    ) -> Result<(), String> {
         let max_seq: i64 = tx
             .query_row(
                 "SELECT COALESCE(MAX(stack_seq), 0) FROM operations WHERE stack_state = ?1",
@@ -1235,19 +1388,6 @@ impl StorageStore {
                 "Operation '{operation_id}' was not in expected '{expected_from_stack}' stack"
             ));
         }
-
-        tx.execute(
-            "
-            UPDATE operation_items
-            SET state = ?2
-            WHERE operation_id = ?1 AND state IN ('applied', 'undone')
-            ",
-            params![operation_id, new_item_state],
-        )
-        .map_err(|e| format!("Failed to update item state during stack transition: {e}"))?;
-
-        tx.commit()
-            .map_err(|e| format!("Failed to commit stack transition: {e}"))?;
         Ok(())
     }
 
@@ -1256,6 +1396,7 @@ impl StorageStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to begin archive transaction: {e}"))?;
+        Self::ensure_no_interrupted_redo_in(&tx)?;
         let affected = tx
             .execute(
                 "UPDATE operations SET stack_state = 'archived', status = CASE WHEN status = 'in_progress' THEN 'abandoned' ELSE status END, updated_at = ?2 WHERE id = ?1",

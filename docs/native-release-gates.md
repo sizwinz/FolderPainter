@@ -54,6 +54,14 @@ This slice covers GPUI's existing mutation guards, mutable CLI commands, and adm
 - GPUI Keep leaves journals with pending rows open. It does not replay uncertain edits, add an Undo entry, or claim those rows were skipped. This safeguard is not a complete recovery workflow.
 - An interrupted pending row is not necessarily unchanged. Record directory identity, original bytes and attributes, and intended icon or link before mutating disk. Verify file presence and bytes, attributes, portable ICO and link after writing; unreadable does not mean absent. Finalize only changes that match the recorded intent. Leave ambiguous legacy entries for review rather than replaying by path or counting them as skipped. Exercise interruption in Apply, Undo and Redo, and prove no schema change breaks the old profile or rollback.
 
+### Step A: interrupted Redo quarantine
+
+This is not automated recovery. Redo records a marker in the existing SQLite metadata before changing any folder. A successful commit moves the stack and updates the item records while clearing the marker in one transaction. A preflight refusal creates no marker. Failure after marking can leave some files changed; retry, recovery by path, and new tracked folder changes stay blocked on reopen. A missing or moved History record must produce a warning, not clear the marker. No SQLite schema version changed.
+
+- Run `cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib test_redo_` on Windows. The fixtures cover commit failure, refusal to replay, preflight failure, and reopening the database. A passing fixture is not a release gate.
+- On disposable Windows 10/11 profiles, verify ordinary Redo and separately interrupt before the first folder write and after a file change but before History commits. Include a portable icon and a folder with unrelated `desktop.ini` settings. Record the executable SHA, before/after file bytes and attributes, and the stack and marker after reopening. Check that retry, Keep and new writes do not modify either folder, and that no automatic rollback is reported.
+- Automatic reconciliation still needs durable directory identity and verified before/after icon and link evidence. Interrupted Apply and Undo have separate gaps. Rehearse cold rollback from a verified pre-native backup; never reopen marked candidate data in v0.4.1, which ignores the marker. Keep installed admission blocked until the signed installed and portable Windows rehearsals pass.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).
