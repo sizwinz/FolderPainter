@@ -2,7 +2,7 @@ name: Explorer installed-shell check only
 
 on:
   push:
-    branches: ['test/explorer-installed-shell-ci']
+    branches: ['test/explorer-installed-shell-ci', 'rewrite/gpui']
 
 permissions:
   contents: read
@@ -27,3 +27,14 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib context_menu::native::tests
       - name: Lint the feature-enabled native app
         run: cargo clippy --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets -- -D warnings
+      - name: Test installed-shell launch contract
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: cargo test --manifest-path native/Cargo.toml --locked --no-default-features --features installed-shell --test launch_contract
+      # This starts two copies of a test executable, never the installed app.
+      - name: Exercise installed-shell two-process handoff with a synthetic profile
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        timeout-minutes: 2
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --locked --no-default-features
+          --features installed-shell --test launch_contract
+          -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
