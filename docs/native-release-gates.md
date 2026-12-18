@@ -37,6 +37,8 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 ### Step A: preserve desktop.ini on I/O failure
 
 - Run the `shell::desktop_ini::tests` regressions on Windows, including locked-file write and removal failures, read-only replacement, and backup restoration. Assert that the original bytes and Windows attributes survive a failed operation.
+- Tracked writes distinguish a missing `desktop.ini` from a verified empty one. The batch stops before changing folders if the observed file cannot be read, is not regular, or is a Windows reparse point. This does not reinterpret migrated rows with missing raw bytes. Cover the Unix-only refusal regression separately on Windows, including cloud placeholders where supported.
+- Tracked Apply/Restore now recheck short-lived folder identity before mutation and in-process rollback. This detects a replacement already present at the same path. The check is not atomic with path-based writes and is not durable evidence for recovery after restart.
 - The old file is never deleted to retry replacement. If Windows cannot restore a recovery copy after a failed replacement, keep the copy and surface its path. Verify recovery on disposable folders, not on an installed user's files.
 
 ### Step A: defer launch-path validation
@@ -54,22 +56,24 @@ This slice covers GPUI's existing mutation guards, mutable CLI commands, and adm
 - GPUI Keep leaves journals with pending rows open. It does not replay uncertain edits, add an Undo entry, or claim those rows were skipped. This safeguard is not a complete recovery workflow.
 - An interrupted pending row is not necessarily unchanged. Record directory identity, original bytes and attributes, and intended icon or link before mutating disk. Verify file presence and bytes, attributes, portable ICO and link after writing; unreadable does not mean absent. Finalize only changes that match the recorded intent. Leave ambiguous legacy entries for review rather than replaying by path or counting them as skipped. Exercise interruption in Apply, Undo and Redo, and prove no schema change breaks the old profile or rollback.
 
-### Step A: interrupted Redo quarantine
+### Step A: interrupted Undo and Redo quarantine
 
-This is not automated recovery. Redo records a marker in the existing SQLite metadata before changing any folder. A successful commit moves the stack and updates the item records while clearing the marker in one transaction. A preflight refusal creates no marker. Failure after marking can leave some files changed; retry, recovery by path, and new tracked folder changes stay blocked on reopen. A missing or moved History record must produce a warning, not clear the marker. No SQLite schema version changed.
+This is not automated recovery. Undo and Redo record intent in existing SQLite metadata before changing folders. A successful transaction updates the item records and stack and removes the marker together. A preflight refusal creates no marker. Failure after marking may leave files changed; retry, recovery by path, and new tracked writes stay blocked. History shows a read-only warning, not an ordinary completed entry. An inconsistent record must fail closed. The schema version is unchanged.
 
-- Run `cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib test_redo_` on Windows. The fixtures cover commit failure, refusal to replay, preflight failure, and reopening the database. A passing fixture is not a release gate.
-- On disposable Windows 10/11 profiles, verify ordinary Redo and separately interrupt before the first folder write and after a file change but before History commits. Include a portable icon and a folder with unrelated `desktop.ini` settings. Record the executable SHA, before/after file bytes and attributes, and the stack and marker after reopening. Check that retry, Keep and new writes do not modify either folder, and that no automatic rollback is reported.
-- Automatic reconciliation still needs durable directory identity and verified before/after icon and link evidence. Interrupted Apply and Undo have separate gaps. Rehearse cold rollback from a verified pre-native backup; never reopen marked candidate data in v0.4.1, which ignores the marker. Keep installed admission blocked until the signed installed and portable Windows rehearsals pass.
+- Undo refuses the whole batch, including Force, if History says a portable ICO existed but its bytes are missing. A verified empty file is different.
+- Run the shared Undo/Redo tests and `cargo test --locked --manifest-path native/Cargo.toml --test history_transition_contract`. These check a failed SQLite stack commit, reopening the profile, and blocked retries. They do not simulate a killed process, a failed OS write, or a lost power event.
+- On disposable Windows 10/11 profiles, exercise ordinary Apply, Undo, and Redo and interrupt before the first write and after a file change but before commit. Record the exact EXE, directory identity, file bytes and attributes, portable ICO, design links, stack, and marker. Do not automatically replay until identity and before/after evidence survive restart. v0.4.1 ignores the markers, so cold rollback must restore a verified pre-native backup.
+
+### Step A: Classic Explorer repair is not admitted
+
+Native Classic setup and removal refuse unverified existing registrations before changing the menu. A matching subset of expected values does not prove ownership. The current writer still deletes the old subtree before rebuilding; treating a plausible readback as permission for transactional replacement is not safe. Keep installed admission disabled.
+
+- The phase 3 Windows test runs the legacy registry lifecycle in a separate process with a temporary private hive and an isolation check. It does not install FolderPainter or run Explorer.
+- On disposable Windows 10/11 installations, first prove exact ownership without following redirects and preserve the prior registration, manifest, and asset bytes on refusal or failure. Check the old menu still opens the intended folder, then verify successful repair survives an Explorer restart.
 
 ## What the native Windows job actually verifies
 
-The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).
-They cover catalog attribution and rendering as well as the phase 2 library/migration,
-phase 3 isolated Explorer/CLI, phase 4 pack and phase 5 persistence/concurrency
-fixtures. The isolated Explorer tests are **not** an installed shell extension check.
-The phase 5 manifest test checks compatibility with the existing packaging contract;
-it does not install or sign a native replacement.
+The preview workflow covers the shared Rust tests with `bundled-catalog`, phase 2 library migration, phase 3 private-hive Explorer/CLI, phase 4 packs, phase 5 persistence/concurrency, and phase 6 synthetic profile upgrade. The rewrite job also tests the native UI and uses `personal-community-testing`. The separate installed-shell workflow compiles and lints that feature, tests registration decisions and exercises a synthetic two-process launch. Neither workflow installs the app or qualifies a signed upgrade, Classic repair, or cold rollback.
 
 ### Launch handoff is a code-level fixture
 
