@@ -44,6 +44,15 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - On Windows, open an Explorer target from a slow or disconnected location and exercise a second launch while a dialog or operation is active. The window must stay responsive, retain intent order, and revalidate a deferred path before presenting it.
 - Linux unit tests verify the queue behavior; only the Windows handoff test exercises the named pipe, and neither substitutes for real Explorer smoke testing.
 
+### Step A: profile writer arbitration and interrupted recovery
+
+This slice covers GPUI's existing mutation guards, mutable CLI commands, and admitted non-hook headless dispatch. Legacy Tauri GUI writes, legacy read-command bootstrap and installer registry hooks are not covered. Installed admission remains disabled.
+
+- A writer lease on the actual profile must cover mutable startup and every write from GPUI, the CLI, retained Tauri entry points, Explorer and installer hooks. Acquire it before checking recovery or writing any asset, folder, SQLite or settings state; hold it through the last write. Use an OS-backed persistent sentinel outside purgeable cache, not the GUI launch pipe. Do not wait on the UI thread. Synchronous CLI writes may retry briefly, but timeout must preserve the CLI error contract and make no changes. Ordinary reads must remain available.
+- Test separate GPUI instances and actual headless CLI processes contending on one profile, unrelated profiles proceeding, process exit and termination releasing the lease, and untouched files/history on timeout. Keep the existing concurrent success cases in phase 5, concurrent-read case in phase 3, and the phase 6 and launch contracts. A profile lock does not serialize two distinct profiles writing to the same external folder.
+- The shipped v0.4.1 binary cannot honor a new lease, and its updater can skip intermediate releases. Prove that the old GUI, CLI and Explorer children are drained and cannot restart during the signed cutover. Keep admission disabled until that cold transition and rollback pass independently for installed and portable users.
+- An interrupted pending row is not necessarily unchanged. Record directory identity, original bytes and attributes, and intended icon or link before mutating disk. Verify file presence and bytes, attributes, portable ICO and link after writing; unreadable does not mean absent. Finalize only changes that match the recorded intent. Leave ambiguous legacy entries for review rather than replaying by path or counting them as skipped. Exercise interruption in Apply, Undo and Redo, and prove no schema change breaks the old profile or rollback.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).

@@ -17,6 +17,7 @@ use crate::shell::desktop_ini::{read_icon_spec, resolve_icon_reference};
 use crate::storage::db::StorageStore;
 use crate::storage::library::{LibraryQuery, sha256_hex};
 use crate::storage::paths::AppPaths;
+use crate::storage::profile_writer::ProfileWriter;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1013,7 +1014,120 @@ pub fn help_text() -> String {
     .join("\n")
 }
 
+const CLI_WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileUse {
+    Read,
+    LibraryWrite,
+    FolderWrite,
+    InstallerHook,
+}
+
+impl ProfileUse {
+    fn needs_writer(self) -> bool {
+        matches!(self, Self::LibraryWrite | Self::FolderWrite)
+    }
+}
+
+fn profile_use(action: &CliAction) -> ProfileUse {
+    match action {
+        CliAction::ApplyIcon { .. }
+        | CliAction::ApplyFile { .. }
+        | CliAction::ApplyPreset { .. }
+        | CliAction::ApplyFavorite { .. }
+        | CliAction::ContextApply { .. }
+        | CliAction::ContextRestore { .. }
+        | CliAction::Restore { .. } => ProfileUse::FolderWrite,
+        CliAction::ImportPack { .. } | CliAction::ExportPack { .. } => ProfileUse::LibraryWrite,
+        // Installer hooks use a separate admitted path and registry contract.
+        CliAction::ContextRegisterClassic | CliAction::UninstallCleanup => {
+            ProfileUse::InstallerHook
+        }
+        CliAction::None
+        | CliAction::OpenFolder(_)
+        | CliAction::ImportFolder { .. }
+        | CliAction::ListFavorites
+        | CliAction::ListFavoritesJson
+        | CliAction::ListIcons { .. }
+        | CliAction::ListCollections { .. }
+        | CliAction::GetCurrentIcon { .. }
+        | CliAction::ValidatePack { .. }
+        | CliAction::ListPacks { .. }
+        | CliAction::Help
+        | CliAction::Version { .. }
+        | CliAction::Invalid { .. } => ProfileUse::Read,
+    }
+}
+
+fn cli_json(action: &CliAction) -> bool {
+    match action {
+        CliAction::ApplyIcon { json, .. }
+        | CliAction::ApplyFile { json, .. }
+        | CliAction::ApplyPreset { json, .. }
+        | CliAction::Restore { json, .. }
+        | CliAction::ListIcons { json }
+        | CliAction::ListCollections { json }
+        | CliAction::GetCurrentIcon { json, .. }
+        | CliAction::ValidatePack { json, .. }
+        | CliAction::ImportPack { json, .. }
+        | CliAction::ListPacks { json }
+        | CliAction::ExportPack { json, .. }
+        | CliAction::Version { json }
+        | CliAction::Invalid { json, .. } => *json,
+        CliAction::ListFavoritesJson => true,
+        _ => false,
+    }
+}
+
+/// Only synchronous CLI callers wait. Do not dispatch this from the GPUI thread.
+fn wait_for_profile_writer(root: &Path) -> Result<ProfileWriter, String> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        if let Some(guard) = ProfileWriter::try_acquire(root)? {
+            return Ok(guard);
+        }
+        let remaining = CLI_WRITER_WAIT.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err("Another change is in progress. Wait for it to finish.".into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+}
+
 pub fn execute_cli_with_store(action: &CliAction, store: &StorageStore) -> CliExecutionOutput {
+    let profile_use = profile_use(action);
+    let _writer = if profile_use.needs_writer() {
+        match wait_for_profile_writer(&store.paths.data_root) {
+            Ok(writer) => Some(writer),
+            Err(err) => return CliExecutionOutput::error(err, 1, cli_json(action)),
+        }
+    } else {
+        None
+    };
+    execute_cli_after_profile_check(action, store, profile_use)
+}
+
+fn execute_cli_after_profile_check(
+    action: &CliAction,
+    store: &StorageStore,
+    profile_use: ProfileUse,
+) -> CliExecutionOutput {
+    if profile_use == ProfileUse::FolderWrite {
+        match store.list_interrupted_operations() {
+            Ok(items) if items.is_empty() => {}
+            Ok(_) => {
+                return CliExecutionOutput::error(
+                    "Check History for an interrupted operation before changing more folders."
+                        .into(),
+                    1,
+                    cli_json(action),
+                );
+            }
+            Err(err) => return CliExecutionOutput::error(err, 1, cli_json(action)),
+        }
+    }
     let cancel = AtomicBool::new(false);
     match action {
         CliAction::None | CliAction::OpenFolder(_) | CliAction::ImportFolder { .. } => {
@@ -1586,7 +1700,67 @@ pub fn attach_parent_console_if_needed() {
 #[cfg(not(windows))]
 pub fn attach_parent_console_if_needed() {}
 
+/// Native dispatch calls this only after profile admission. Never resolve an
+/// ambient path again or fall back to a different profile on failure.
+pub fn execute_cli_for_admitted_profile(action: &CliAction, paths: AppPaths) -> CliExecutionOutput {
+    if matches!(
+        action,
+        CliAction::ContextRegisterClassic | CliAction::UninstallCleanup
+    ) {
+        return CliExecutionOutput::error(
+            "Installer hooks require the native installer dispatcher.".into(),
+            2,
+            false,
+        );
+    }
+    execute_cli_from_profile(action, paths, true)
+}
+
+fn execute_cli_from_profile(
+    action: &CliAction,
+    paths: AppPaths,
+    strict_migration: bool,
+) -> CliExecutionOutput {
+    // Opening can initialize SQLite and portable settings even for nominally
+    // read-only commands. Claim the lease before that bootstrap.
+    let _writer = match wait_for_profile_writer(&paths.data_root) {
+        Ok(writer) => writer,
+        Err(err) => return CliExecutionOutput::error(err, 1, cli_json(action)),
+    };
+    let store = match StorageStore::open(paths) {
+        Ok(store) => store,
+        Err(err) => return CliExecutionOutput::error(err, 1, cli_json(action)),
+    };
+    let migration = store
+        .migrate_legacy_history()
+        .and_then(|_| store.get_meta("last_migration_error"));
+    let warning = match migration {
+        Ok(warning) => warning.filter(|w| !w.trim().is_empty()),
+        Err(err) => Some(err),
+    };
+    if let Some(warning) = warning {
+        if strict_migration {
+            return CliExecutionOutput::error(
+                format!("Resolve the profile migration before continuing: {warning}"),
+                1,
+                cli_json(action),
+            );
+        }
+        eprintln!("FolderPainter storage warning: {warning}");
+    }
+    execute_cli_after_profile_check(action, &store, profile_use(action))
+}
+
 pub fn execute_cli_from_env(action: &CliAction) -> CliExecutionOutput {
+    if profile_use(action).needs_writer() {
+        // Claim before bootstrap; do not write into an implicit fallback.
+        let paths = match AppPaths::default_local() {
+            Ok(paths) => paths,
+            Err(err) => return CliExecutionOutput::error(err, 1, cli_json(action)),
+        };
+        return execute_cli_from_profile(action, paths, false);
+    }
+
     match action {
         CliAction::None | CliAction::OpenFolder(_) | CliAction::ImportFolder { .. } => {
             CliExecutionOutput::gui_passthrough()
@@ -1691,6 +1865,77 @@ mod tests {
     use super::*;
     use crate::commands::folder_icon::get_current_icon;
     use crate::commands::undo::{execute_tracked_apply_with_store, execute_undo_op_with_store};
+
+    #[test]
+    fn test_profile_writer_contention_blocks_cli_mutation_but_not_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        let store = StorageStore::open(paths.clone()).unwrap();
+        let folder = tmp.path().join("paint-target");
+        fs::create_dir(&folder).unwrap();
+        let held_by_another_writer =
+            fs::File::create(paths.data_root.join(".folderpainter-writer.lock")).unwrap();
+        held_by_another_writer.try_lock().unwrap();
+        let write = CliAction::ApplyPreset {
+            preset: "crimson_red".into(),
+            folders: vec![folder.to_str().unwrap().into()],
+            recursive: false,
+            portable: false,
+            json: true,
+        };
+
+        let read = execute_cli_with_store(&CliAction::ListIcons { json: true }, &store);
+        assert_eq!(read.exit_code, 0, "{}", read.stderr);
+        let blocked = execute_cli_with_store(&write, &store);
+        assert_eq!(blocked.exit_code, 1, "{blocked:?}");
+        let json: serde_json::Value = serde_json::from_str(&blocked.stderr).unwrap();
+        assert_eq!(json["ok"], false);
+        assert!(!folder.join("desktop.ini").exists());
+        assert_eq!(fs::read_dir(paths.icons_dir()).unwrap().count(), 0);
+        assert!(store.list_interrupted_operations().unwrap().is_empty());
+
+        drop(held_by_another_writer);
+        let allowed = execute_cli_with_store(&write, &store);
+        assert_eq!(allowed.exit_code, 0, "{}", allowed.stderr);
+        assert!(folder.join("desktop.ini").is_file());
+    }
+
+    #[test]
+    fn test_profile_writer_cli_refuses_new_write_when_a_journal_needs_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+        let store = StorageStore::open(paths.clone()).unwrap();
+        let folder = tmp.path().join("paint-target");
+        fs::create_dir(&folder).unwrap();
+        store
+            .begin_operation(
+                "apply",
+                folder.to_str().unwrap(),
+                "fixture",
+                None,
+                false,
+                None,
+                &[],
+            )
+            .unwrap();
+
+        let result = execute_cli_with_store(
+            &CliAction::ApplyPreset {
+                preset: "crimson_red".into(),
+                folders: vec![folder.to_str().unwrap().into()],
+                recursive: false,
+                portable: false,
+                json: true,
+            },
+            &store,
+        );
+        assert_eq!(result.exit_code, 1, "{result:?}");
+        let json: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
+        assert!(json["error"].as_str().unwrap().contains("interrupted"));
+        assert!(!folder.join("desktop.ini").exists());
+        assert_eq!(fs::read_dir(paths.icons_dir()).unwrap().count(), 0);
+        assert_eq!(store.list_interrupted_operations().unwrap().len(), 1);
+    }
 
     #[test]
     fn test_preset_id_from_name() {

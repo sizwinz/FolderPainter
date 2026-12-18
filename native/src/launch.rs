@@ -213,19 +213,9 @@ fn dispatch(action: &CliAction, paths: AppPaths) -> Result<Startup, String> {
         return Ok(Startup::Exit(0));
     }
 
-    // Exact existing headless Apply and Restore behavior, including History
-    // and target validation. A named menu action is an explicit user action.
-    // Never use an implicit or temporary stock profile on errors.
-    let store = folderpainter_lib::storage::db::StorageStore::open(paths)?;
-    store.migrate_legacy_history()?;
-    if let Some(warning) = store.get_meta("last_migration_error")?
-        && !warning.trim().is_empty()
-    {
-        return Err(format!(
-            "Resolve the profile migration before continuing: {warning}"
-        ));
-    }
-    let result = cli::execute_cli_with_store(action, &store);
+    // The shared writer lease begins before mutable profile startup, not
+    // after opening SQLite. Preserve the exact admitted path and CLI output.
+    let result = cli::execute_cli_for_admitted_profile(action, paths);
     if !result.handled_headless {
         return Err("Unexpected GUI request in the command dispatcher.".into());
     }

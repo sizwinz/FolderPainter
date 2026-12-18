@@ -22,6 +22,7 @@ use crate::storage::{
     design::{compute_file_sha256, preserve_design_document_assets},
     library::{SaveIconInput, atomic_write_durable_ico, sha256_hex},
     paths::AppPaths,
+    profile_writer::ProfileWriter,
 };
 use image::ImageEncoder;
 use serde_json::{Value, json};
@@ -82,6 +83,13 @@ struct ApplyIcon {
     library_id: Option<String>,
 }
 
+const PROFILE_BUSY: &str = "Another change is in progress. Wait for it to finish.";
+
+struct NativeWriteGuard<'a> {
+    _profile: ProfileWriter,
+    _local: MutexGuard<'a, ()>,
+}
+
 impl NativeBridge {
     /// Preview data and its history must stay separate from the installed
     /// build. Portable launches still keep all data next to the executable.
@@ -106,6 +114,9 @@ impl NativeBridge {
     pub fn open_with_paths(paths: AppPaths) -> Result<Self, String> {
         // Unlike StorageService::open_default, do not panic or silently
         // redirect history into a temporary directory on initialization error.
+        // Opening initializes the profile and can migrate it. Include those
+        // writes, not only later user commands, in the same writer boundary.
+        let _profile = Self::profile_writer(&paths.data_root)?;
         let store = StorageStore::open(paths)?;
         let startup_warning = match store.migrate_legacy_history() {
             Ok(_) => store.get_meta("last_migration_error")?,
@@ -128,18 +139,25 @@ impl NativeBridge {
         &self.service.store
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, ()>, String> {
-        self.writing.try_lock().map_err(|err| match err {
-            std::sync::TryLockError::WouldBlock => {
-                "Another change is in progress. Wait for it to finish.".to_string()
-            }
+    fn profile_writer(root: &Path) -> Result<ProfileWriter, String> {
+        ProfileWriter::try_acquire(root)?.ok_or_else(|| PROFILE_BUSY.to_owned())
+    }
+
+    fn lock(&self) -> Result<NativeWriteGuard<'_>, String> {
+        let local = self.writing.try_lock().map_err(|err| match err {
+            std::sync::TryLockError::WouldBlock => PROFILE_BUSY.to_owned(),
             std::sync::TryLockError::Poisoned(_) => {
                 "Restart FolderPainter before making more changes.".to_string()
             }
+        })?;
+        let profile = Self::profile_writer(&self.store().paths.data_root)?;
+        Ok(NativeWriteGuard {
+            _profile: profile,
+            _local: local,
         })
     }
 
-    fn folder_write(&self) -> Result<MutexGuard<'_, ()>, String> {
+    fn folder_write(&self) -> Result<NativeWriteGuard<'_>, String> {
         let guard = self.lock()?;
         if !self.store().list_interrupted_operations()?.is_empty() {
             return Err(
@@ -1723,6 +1741,74 @@ mod tests {
                 .is_err()
         );
         assert!(bridge.history().unwrap().interrupted_operations.is_empty());
+    }
+
+    #[test]
+    fn test_profile_writer_independent_bridges_serialize_same_profile() {
+        let (tmp, primary, target) = isolated();
+        let paths = primary.store().paths.clone();
+        let peer = NativeBridge::open_with_paths(paths.clone()).unwrap();
+        let other_target = tmp.path().join("Another profile");
+        fs::create_dir(&other_target).unwrap();
+        let other = NativeBridge::open_with_paths(AppPaths::with_roots(
+            tmp.path().join("other-db"),
+            tmp.path().join("other-legacy"),
+        ))
+        .unwrap();
+        let color = NativeBridge::presets()[2].clone();
+
+        let writer = primary.lock().unwrap();
+        let err = peer.apply_color(&target, &color, false, true).unwrap_err();
+        assert!(err.contains("in progress"), "{err}");
+        assert!(!target.join("desktop.ini").exists());
+        assert!(!target.join(undo::PORTABLE_ICON_FILENAME).exists());
+        assert_eq!(fs::read_dir(paths.icons_dir()).unwrap().count(), 0);
+        assert!(peer.history().err().unwrap().contains("in progress"));
+        assert!(
+            NativeBridge::open_with_paths(paths.clone())
+                .err()
+                .unwrap()
+                .contains("in progress")
+        );
+        assert!(
+            peer.store()
+                .list_interrupted_operations()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            peer.store()
+                .list_operations_by_stack("undo")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            other
+                .apply_color(&other_target, &color, false, true)
+                .unwrap()
+                .status,
+            "completed"
+        );
+
+        drop(writer);
+        assert_eq!(
+            peer.apply_color(&target, &color, false, true)
+                .unwrap()
+                .status,
+            "completed"
+        );
+        assert!(target.join("desktop.ini").is_file());
+        assert_eq!(primary.history().unwrap().undo_count, 1);
+    }
+
+    #[test]
+    fn test_profile_writer_malformed_path_leaves_sqlite_uninitialized() {
+        let tmp = tempdir().unwrap();
+        let paths = AppPaths::with_roots(tmp.path().join("profile"), tmp.path().join("legacy"));
+        fs::create_dir_all(paths.data_root.join(".folderpainter-writer.lock")).unwrap();
+        let result = NativeBridge::open_with_paths(paths.clone());
+        assert!(result.is_err());
+        assert!(!paths.db_path().exists());
     }
 
     fn selected_roots(root: &Path) -> Vec<PathBuf> {
