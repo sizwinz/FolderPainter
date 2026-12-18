@@ -1,6 +1,4 @@
-use crate::shell::attributes::{
-    get_file_attributes_opt, get_folder_attributes, restore_folder_attributes, retry_sharing,
-};
+use crate::shell::attributes::{get_folder_attributes, restore_folder_attributes, retry_sharing};
 use std::fs;
 use std::io::{Error, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
@@ -9,8 +7,10 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
-    REPLACE_FILE_FLAGS, ReplaceFileW, SetFileAttributesW,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAGS_AND_ATTRIBUTES, MOVE_FILE_FLAGS,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW, SetFileAttributesW,
 };
 #[cfg(windows)]
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
@@ -348,7 +348,7 @@ pub fn restore_folder_snapshot(folder: &Path, snapshot: &FolderSnapshot) -> Resu
     let ini_path = folder.join("desktop.ini");
     if snapshot.desktop_ini_existed {
         if let Some(raw_bytes) = &snapshot.desktop_ini_raw {
-            atomic_write_ini_bytes(folder, &ini_path, raw_bytes, None)?;
+            atomic_write_ini_bytes(folder, &ini_path, raw_bytes)?;
         } else if let Some(icon_res) = &snapshot.icon_resource {
             write_icon_resource_with_index(folder, icon_res, snapshot.icon_index)?;
         } else {
@@ -362,95 +362,208 @@ pub fn restore_folder_snapshot(folder: &Path, snapshot: &FolderSnapshot) -> Resu
     Ok(())
 }
 
-fn prepare_file_for_replace(path: &Path) {
-    if !path.exists() {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        let wide = HSTRING::from(path.as_os_str());
-        let _ = retry_sharing(|| unsafe {
-            SetFileAttributesW(&wide, FILE_ATTRIBUTE_NORMAL)
-                .map_err(|e| Error::new(ErrorKind::PermissionDenied, e.to_string()))
-        });
+#[cfg(windows)]
+fn win32_io_error(error: windows::core::Error) -> Error {
+    // windows-rs 0.60 returns an HRESULT. Recover the Win32 error rather
+    // than losing it in a string, so retry_sharing recognizes 5/32/33.
+    let code = error.code().0 as u32;
+    if (code & 0xffff_0000) == 0x8007_0000 {
+        Error::from_raw_os_error((code & 0xffff) as i32)
+    } else {
+        Error::other(error.to_string())
     }
 }
 
-fn apply_desktop_ini_attributes(path: &Path, preserve_existing_attrs: Option<u32>) {
-    #[cfg(windows)]
-    {
-        let wide = HSTRING::from(path.as_os_str());
-        let base = preserve_existing_attrs.unwrap_or(0) & !FILE_ATTRIBUTE_NORMAL.0;
-        let attrs =
-            FILE_FLAGS_AND_ATTRIBUTES(base | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0);
-        let _ = retry_sharing(|| unsafe {
-            SetFileAttributesW(&wide, attrs)
-                .map_err(|e| Error::new(ErrorKind::PermissionDenied, e.to_string()))
-        });
+#[cfg(windows)]
+fn read_ini_attributes(path: &Path) -> Result<Option<u32>> {
+    use std::os::windows::fs::MetadataExt;
+
+    match retry_sharing(|| fs::metadata(path)) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata.file_attributes())),
+        Ok(_) => Err(Error::new(
+            ErrorKind::InvalidInput,
+            "desktop.ini is not a file",
+        )),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, preserve_existing_attrs);
+}
+
+#[cfg(windows)]
+fn set_ini_attributes(path: &Path, attrs: u32) -> Result<()> {
+    // Structural attributes (e.g. compression) are not SetFileAttributesW
+    // flags. ReplaceFileW, not this helper, carries those forward.
+    const SETTABLE: u32 = FILE_ATTRIBUTE_ARCHIVE.0
+        | FILE_ATTRIBUTE_HIDDEN.0
+        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0
+        | FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_READONLY.0
+        | FILE_ATTRIBUTE_SYSTEM.0
+        | FILE_ATTRIBUTE_TEMPORARY.0;
+    let attrs = match attrs & SETTABLE {
+        0 => FILE_ATTRIBUTE_NORMAL,
+        bits => FILE_FLAGS_AND_ATTRIBUTES(bits),
+    };
+    let wide = HSTRING::from(path.as_os_str());
+    // SAFETY: wide is a live, NUL-terminated Win32 path; no outputs are borrowed.
+    retry_sharing(|| unsafe { SetFileAttributesW(&wide, attrs).map_err(win32_io_error) })
+}
+
+#[cfg(windows)]
+fn clear_ini_readonly(path: &Path, attrs: u32) -> Result<bool> {
+    let readonly = attrs & FILE_ATTRIBUTE_READONLY.0 != 0;
+    if readonly {
+        set_ini_attributes(path, attrs & !FILE_ATTRIBUTE_READONLY.0)?;
     }
+    Ok(readonly)
 }
 
 fn remove_desktop_ini_file(ini_path: &Path) -> Result<()> {
-    if !ini_path.exists() {
-        return Ok(());
+    #[cfg(windows)]
+    let original = match read_ini_attributes(ini_path)? {
+        Some(attrs) => attrs,
+        None => return Ok(()),
+    };
+    #[cfg(windows)]
+    let removed_readonly = clear_ini_readonly(ini_path, original)?;
+
+    match retry_sharing(|| fs::remove_file(ini_path)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            #[cfg(windows)]
+            if removed_readonly && let Err(rollback) = set_ini_attributes(ini_path, original) {
+                return Err(Error::new(
+                    error.kind(),
+                    format!(
+                        "Could not remove desktop.ini: {error}. Restoring attributes failed: {rollback}"
+                    ),
+                ));
+            }
+            Err(error)
+        }
     }
-    prepare_file_for_replace(ini_path);
-    retry_sharing(|| fs::remove_file(ini_path))
 }
 
-fn atomic_write_ini_bytes(
-    folder: &Path,
-    ini_path: &Path,
-    bytes: &[u8],
-    preserve_attrs: Option<u32>,
-) -> Result<()> {
-    let existing_attrs = preserve_attrs.or_else(|| get_file_attributes_opt(ini_path));
-    prepare_file_for_replace(ini_path);
+#[cfg(windows)]
+fn move_ini_windows(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> Result<()> {
+    let source = HSTRING::from(from.as_os_str());
+    let target = HSTRING::from(to.as_os_str());
+    // SAFETY: paths are live and NUL-terminated. All moves stay on the same volume.
+    retry_sharing(|| unsafe { MoveFileExW(&source, &target, flags).map_err(win32_io_error) })
+}
 
+#[cfg(windows)]
+fn restore_ini_after_replace_failure(
+    ini: &Path,
+    backup: &Path,
+    original_attrs: u32,
+    replaced: bool,
+    removed_readonly: bool,
+) -> Result<()> {
+    // ReplaceFileW can report failure after the old file moves to the
+    // backup. If the operation itself failed, don't clobber any file that
+    // appeared at the original path; retain the backup for recovery.
+    if backup.try_exists()? {
+        set_ini_attributes(backup, original_attrs)?;
+        let flags = if replaced {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            MOVE_FILE_FLAGS(0)
+        };
+        move_ini_windows(backup, ini, flags)
+    } else if replaced || !ini.try_exists()? {
+        Err(Error::new(
+            ErrorKind::NotFound,
+            "Missing desktop.ini recovery copy",
+        ))
+    } else if removed_readonly {
+        set_ini_attributes(ini, original_attrs)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn replace_ini_windows(folder: &Path, ini: &Path, staged: &Path) -> Result<()> {
+    let original_attrs = read_ini_attributes(ini)?;
+    let final_attrs =
+        original_attrs.unwrap_or_default() | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
+    // Set the required shell flags on the staged file before touching the
+    // existing file. Keep the staging file writable for ReplaceFileW.
+    set_ini_attributes(staged, final_attrs & !FILE_ATTRIBUTE_READONLY.0)?;
+    let Some(original_attrs) = original_attrs else {
+        // A file that appeared after inspection isn't ours to replace.
+        return move_ini_windows(staged, ini, MOVE_FILE_FLAGS(0));
+    };
+
+    let recovery = tempfile::Builder::new()
+        .prefix(".fp_ini_recovery_")
+        .tempdir_in(folder)?;
+    let backup = recovery.path().join("original.ini");
+    let target_w = HSTRING::from(ini.as_os_str());
+    let staged_w = HSTRING::from(staged.as_os_str());
+    let backup_w = HSTRING::from(backup.as_os_str());
+    let removed_readonly = clear_ini_readonly(ini, original_attrs)?;
+    // SAFETY: all three paths are live and NUL-terminated; reserved
+    // arguments are NULL. The backup is on the same volume as the original.
+    let replaced = retry_sharing(|| unsafe {
+        ReplaceFileW(
+            &target_w,
+            &staged_w,
+            &backup_w,
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+        .map_err(win32_io_error)
+    });
+    let replaced_ok = replaced.is_ok();
+    let result = replaced.and_then(|()| set_ini_attributes(ini, final_attrs));
+    if let Err(error) = result {
+        // On some documented ReplaceFileW failures the old file has been
+        // renamed to the backup. Never unlink desktop.ini as a fallback.
+        let restored = restore_ini_after_replace_failure(
+            ini,
+            &backup,
+            original_attrs,
+            replaced_ok,
+            removed_readonly,
+        );
+        if let Err(rollback) = restored {
+            // Do not let temporary-directory cleanup discard a recovery copy.
+            let _kept = recovery.keep();
+            return Err(Error::new(
+                error.kind(),
+                format!(
+                    "Could not update desktop.ini: {error}. Recovery failed: {rollback}. Check the recovery copy at {}.",
+                    backup.display()
+                ),
+            ));
+        }
+        return Err(error);
+    }
+
+    Ok(())
+}
+
+fn atomic_write_ini_bytes(folder: &Path, ini_path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::Builder::new()
         .prefix(".fp_ini_")
         .suffix(".tmp")
         .tempfile_in(folder)?;
     tmp.write_all(bytes)?;
-    tmp.flush()?;
+    tmp.as_file().sync_all()?;
 
-    if ini_path.exists() {
-        let temp_path = tmp.into_temp_path();
-        #[cfg(windows)]
-        {
-            let target_w = HSTRING::from(ini_path.as_os_str());
-            let source_w = HSTRING::from(temp_path.as_os_str());
-            let replace_res = retry_sharing(|| unsafe {
-                ReplaceFileW(
-                    &target_w,
-                    &source_w,
-                    None,
-                    REPLACE_FILE_FLAGS(0),
-                    None,
-                    None,
-                )
-                .map_err(|e| Error::other(e.to_string()))
-            });
-            if replace_res.is_err() {
-                prepare_file_for_replace(ini_path);
-                let _ = retry_sharing(|| fs::remove_file(ini_path));
-                temp_path.persist(ini_path).map_err(|e| e.error)?;
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            temp_path.persist(ini_path).map_err(|e| e.error)?;
-        }
-    } else {
-        tmp.persist(ini_path).map_err(|e| e.error)?;
+    #[cfg(windows)]
+    {
+        // ReplaceFileW opens the staged file exclusively, so close its handle.
+        replace_ini_windows(folder, ini_path, &tmp.into_temp_path())
     }
-
-    apply_desktop_ini_attributes(ini_path, existing_attrs);
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        tmp.persist(ini_path).map(|_| ()).map_err(|e| e.error)
+    }
 }
 
 pub fn write_icon_resource(folder: &Path, icon_path: &str) -> Result<()> {
@@ -464,7 +577,6 @@ pub fn write_icon_resource_with_index(
     index: Option<i32>,
 ) -> Result<()> {
     let ini_path = folder.join("desktop.ini");
-    let existing_attrs = get_file_attributes_opt(&ini_path);
 
     let existing_lines: Vec<String> = if ini_path.exists() {
         let bytes = retry_sharing(|| fs::read(&ini_path))?;
@@ -532,7 +644,7 @@ pub fn write_icon_resource_with_index(
 
     let text = out_lines.join("\r\n");
     let utf16_bytes = encode_utf16le_bom(&text);
-    atomic_write_ini_bytes(folder, &ini_path, &utf16_bytes, existing_attrs)
+    atomic_write_ini_bytes(folder, &ini_path, &utf16_bytes)
 }
 
 pub fn remove_icon_resource_detailed(folder: &Path) -> Result<RemoveOutcome> {
@@ -544,7 +656,6 @@ pub fn remove_icon_resource_detailed(folder: &Path) -> Result<RemoveOutcome> {
         });
     }
 
-    let existing_attrs = get_file_attributes_opt(&ini_path);
     let bytes = retry_sharing(|| fs::read(&ini_path))?;
     let content = decode_ini_bytes(&bytes)?;
 
@@ -617,7 +728,7 @@ pub fn remove_icon_resource_detailed(folder: &Path) -> Result<RemoveOutcome> {
     if modified {
         let text = cleaned_lines.join("\r\n");
         let utf16_bytes = encode_utf16le_bom(&text);
-        atomic_write_ini_bytes(folder, &ini_path, &utf16_bytes, existing_attrs)?;
+        atomic_write_ini_bytes(folder, &ini_path, &utf16_bytes)?;
     }
 
     Ok(RemoveOutcome {
@@ -763,5 +874,122 @@ Mode=\r
                 "folder must keep shell metadata attributes when LocalizedResourceName remains"
             );
         }
+    }
+
+    // A normal reader can allow metadata access while holding the file
+    // open without delete sharing. Work only inside a disposable directory.
+    #[cfg(windows)]
+    fn check_locked_ini(content: &str, update: impl FnOnce(&Path) -> Result<()>) {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_READONLY, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("desktop.ini");
+        let bytes = encode_utf16le_bom(content);
+        fs::write(&path, &bytes).unwrap();
+        let wide = HSTRING::from(path.as_os_str());
+        unsafe {
+            SetFileAttributesW(
+                &wide,
+                FILE_FLAGS_AND_ATTRIBUTES(
+                    FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_READONLY.0,
+                ),
+            )
+            .unwrap();
+        }
+        let before = fs::metadata(&path).unwrap().file_attributes();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(&path)
+            .unwrap();
+        let result = update(tmp.path());
+        drop(reader);
+
+        let after = fs::metadata(&path).unwrap().file_attributes();
+        // Make the disposable file removable before asserting the results.
+        unsafe { SetFileAttributesW(&wide, FILE_ATTRIBUTE_NORMAL) }.unwrap();
+        assert!(
+            result.is_err(),
+            "a blocked mutation must not report success"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "do not drop other shell metadata"
+        );
+        assert_eq!(after, before, "do not leave the original's flags altered");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_ini_write_preserves_original_bytes_and_attributes() {
+        check_locked_ini(
+            "[ViewState]\r\nMode=1\r\n[.ShellClassInfo]\r\nInfoTip=Keep\r\n",
+            |folder| write_icon_resource(folder, r"C:\Icons\test.ico"),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_ini_removal_preserves_original_bytes_and_attributes() {
+        check_locked_ini(
+            "[.ShellClassInfo]\r\nIconResource=test.ico,0\r\n",
+            |folder| remove_icon_resource(folder).map(|_| ()),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacing_readonly_ini_keeps_shell_and_readonly_attributes() {
+        use std::os::windows::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("desktop.ini");
+        fs::write(&path, "[ViewState]\r\nMode=1\r\n").unwrap();
+        let wide = HSTRING::from(path.as_os_str());
+        unsafe { SetFileAttributesW(&wide, FILE_ATTRIBUTE_READONLY) }.unwrap();
+
+        let write = write_icon_resource(tmp.path(), r"C:\Icons\test.ico");
+        let actual = fs::metadata(&path).unwrap().file_attributes();
+        unsafe { SetFileAttributesW(&wide, FILE_ATTRIBUTE_NORMAL) }.unwrap();
+        write.unwrap();
+
+        let wanted = FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
+        assert_eq!(actual & wanted, wanted);
+        assert_eq!(
+            read_icon_resource(tmp.path()).unwrap().as_deref(),
+            Some(r"C:\Icons\test.ico")
+        );
+        assert!(
+            decode_ini_bytes(&fs::read(&path).unwrap())
+                .unwrap()
+                .contains("Mode=1")
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_restores_original_when_replacement_left_only_the_backup() {
+        use std::os::windows::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("desktop.ini");
+        let backup = tmp.path().join("original.ini");
+        let bytes = b"[ViewState]\r\nMode=1\r\n";
+        fs::write(&backup, bytes).unwrap();
+
+        let attrs = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_READONLY.0;
+        restore_ini_after_replace_failure(&original, &backup, attrs, false, true).unwrap();
+        let recovered = fs::metadata(&original).unwrap().file_attributes();
+        let wide = HSTRING::from(original.as_os_str());
+        unsafe { SetFileAttributesW(&wide, FILE_ATTRIBUTE_NORMAL) }.unwrap();
+        assert!(!backup.exists());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        assert_eq!(recovered & attrs, attrs);
     }
 }
