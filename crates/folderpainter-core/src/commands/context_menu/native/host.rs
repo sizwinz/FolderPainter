@@ -3,7 +3,9 @@
 
 use super::{
     ClassicSurface, MenuPreference, NativeExplorerOutcome, NativeExplorerStatus,
-    NativeInstallerHook, Observed, Plan, Request, inspect_classic, plan, preference,
+    NativeInstallerHook, Observed, Plan, Request,
+    classic_assets::{restore_swapped_assets, swap_staged_assets},
+    inspect_classic, plan, preference,
 };
 use crate::{
     commands::context_menu::{
@@ -432,66 +434,4 @@ fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, 
     serde_json::from_slice(&data)
         .map(Some)
         .map_err(|e| format!("The Explorer settings or manifest are invalid: {e}"))
-}
-
-fn swap_staged_assets(ctx: &Path, stage_dir: &Path, backup_dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(backup_dir)
-        .map_err(|e| format!("Cannot create Explorer asset backup directory: {e}"))?;
-    let live_icons = ctx.join("icons");
-    let backup_icons = backup_dir.join("icons");
-    let staged_icons = stage_dir.join("icons");
-    let live_menu = ctx.join("menu.json");
-    let backup_menu = backup_dir.join("menu.json");
-    let staged_menu = stage_dir.join("menu.json");
-
-    if live_icons.exists() {
-        fs::rename(&live_icons, &backup_icons)
-            .map_err(|e| format!("Cannot back up previous Explorer icons: {e}"))?;
-    }
-    if live_menu.exists()
-        && let Err(err) = fs::rename(&live_menu, &backup_menu)
-    {
-        if backup_icons.exists() {
-            let _ = fs::rename(&backup_icons, &live_icons);
-        }
-        return Err(format!(
-            "Cannot back up previous Explorer menu manifest: {err}"
-        ));
-    }
-    if let Err(err) = fs::rename(&staged_icons, &live_icons) {
-        let _ = restore_swapped_assets(ctx, backup_dir);
-        return Err(format!("Cannot activate staged Explorer icons: {err}"));
-    }
-    if let Err(err) = fs::rename(&staged_menu, &live_menu) {
-        let _ = restore_swapped_assets(ctx, backup_dir);
-        return Err(format!(
-            "Cannot activate staged Explorer menu manifest: {err}"
-        ));
-    }
-    Ok(())
-}
-
-fn restore_swapped_assets(ctx: &Path, backup_dir: &Path) -> Result<(), String> {
-    let live_icons = ctx.join("icons");
-    let backup_icons = backup_dir.join("icons");
-    let live_menu = ctx.join("menu.json");
-    let backup_menu = backup_dir.join("menu.json");
-
-    if live_menu.exists() {
-        fs::remove_file(&live_menu)
-            .map_err(|e| format!("Cannot remove failed menu manifest: {e}"))?;
-    }
-    if live_icons.exists() {
-        fs::remove_dir_all(&live_icons)
-            .map_err(|e| format!("Cannot remove failed icons directory: {e}"))?;
-    }
-    if backup_icons.exists() {
-        fs::rename(&backup_icons, &live_icons)
-            .map_err(|e| format!("Cannot restore previous Explorer icons: {e}"))?;
-    }
-    if backup_menu.exists() {
-        fs::rename(&backup_menu, &live_menu)
-            .map_err(|e| format!("Cannot restore previous Explorer menu manifest: {e}"))?;
-    }
-    Ok(())
 }

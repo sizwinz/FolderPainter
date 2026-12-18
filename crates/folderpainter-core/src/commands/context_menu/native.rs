@@ -228,6 +228,8 @@ fn plan(state: &Observed, request: Request) -> Result<Plan, String> {
     Ok(proposed)
 }
 
+#[cfg(any(windows, test))]
+mod classic_assets;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
