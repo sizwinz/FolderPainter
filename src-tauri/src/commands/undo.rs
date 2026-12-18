@@ -221,12 +221,23 @@ pub const PORTABLE_ICON_FILENAME: &str = ".folderpainter.ico";
 #[derive(Debug, Clone)]
 struct DirFullSnapshot {
     desktop_snap: desktop_ini::FolderSnapshot,
-    portable_ico_existed: bool,
+    // None records verified absence; Some(empty) is still observed data.
     portable_ico_raw: Option<Vec<u8>>,
 }
 
-fn snapshot_from_stored_item(item: &StoredOperationItem) -> DirFullSnapshot {
-    DirFullSnapshot {
+fn validate_stored_portable_icon(item: &StoredOperationItem) -> Result<(), String> {
+    if item.original_portable_ico_existed != item.original_portable_ico_raw.is_some() {
+        return Err(format!(
+            "Cannot verify the original portable icon for {}: its saved presence and bytes disagree.",
+            item.folder_path
+        ));
+    }
+    Ok(())
+}
+
+fn snapshot_from_stored_item(item: &StoredOperationItem) -> Result<DirFullSnapshot, String> {
+    validate_stored_portable_icon(item)?;
+    Ok(DirFullSnapshot {
         desktop_snap: desktop_ini::FolderSnapshot {
             desktop_ini_existed: item.original_desktop_ini_existed,
             desktop_ini_raw: item.original_desktop_ini_raw.clone(),
@@ -234,9 +245,17 @@ fn snapshot_from_stored_item(item: &StoredOperationItem) -> DirFullSnapshot {
             icon_index: item.original_icon_index,
             folder_attrs: item.original_folder_attrs,
         },
-        portable_ico_existed: item.original_portable_ico_existed,
         portable_ico_raw: item.original_portable_ico_raw.clone(),
-    }
+    })
+}
+
+fn portable_icon_file_exists(path: &Path) -> Result<bool, String> {
+    path.try_exists().map_err(|e| {
+        format!(
+            "Cannot verify portable icon presence at {}: {e}",
+            path.display()
+        )
+    })
 }
 
 fn capture_dir_full_snapshot(dir: &Path) -> Result<DirFullSnapshot, String> {
@@ -247,22 +266,20 @@ fn capture_dir_full_snapshot(dir: &Path) -> Result<DirFullSnapshot, String> {
         )
     })?;
     let portable_path = dir.join(PORTABLE_ICON_FILENAME);
-    let (portable_ico_existed, portable_ico_raw) =
-        if attributes::is_reparse_point_or_symlink(&portable_path) {
-            return Err(format!(
-                "Refusing to operate on symlinked portable icon file: {}",
-                portable_path.display()
-            ));
-        } else if portable_path.exists() {
-            let bytes = fs::read(&portable_path)
-                .map_err(|e| format!("Failed reading {}: {e}", portable_path.display()))?;
-            (true, Some(bytes))
-        } else {
-            (false, None)
-        };
+    let portable_ico_raw = if attributes::is_reparse_point_or_symlink(&portable_path) {
+        return Err(format!(
+            "Refusing to operate on symlinked portable icon file: {}",
+            portable_path.display()
+        ));
+    } else if portable_icon_file_exists(&portable_path)? {
+        let bytes = fs::read(&portable_path)
+            .map_err(|e| format!("Failed reading {}: {e}", portable_path.display()))?;
+        Some(bytes)
+    } else {
+        None
+    };
     Ok(DirFullSnapshot {
         desktop_snap,
-        portable_ico_existed,
         portable_ico_raw,
     })
 }
@@ -275,7 +292,7 @@ fn write_portable_icon_file(dir: &Path, ico_bytes: &[u8]) -> Result<(), String> 
             dst.display()
         ));
     }
-    if dst.exists() {
+    if portable_icon_file_exists(&dst)? {
         attributes::clear_file_readonly_hidden_system(&dst)
             .map_err(|e| format!("Failed clearing attributes on {}: {e}", dst.display()))?;
     }
@@ -288,14 +305,14 @@ fn write_portable_icon_file(dir: &Path, ico_bytes: &[u8]) -> Result<(), String> 
 
 fn remove_portable_icon_file(dir: &Path) -> Result<(), String> {
     let dst = dir.join(PORTABLE_ICON_FILENAME);
-    if !dst.exists() {
-        return Ok(());
-    }
     if attributes::is_reparse_point_or_symlink(&dst) {
         return Err(format!(
             "Refusing to remove symlinked portable icon file: {}",
             dst.display()
         ));
+    }
+    if !portable_icon_file_exists(&dst)? {
+        return Ok(());
     }
     attributes::clear_file_readonly_hidden_system(&dst)
         .map_err(|e| format!("Failed clearing attributes on {}: {e}", dst.display()))?;
@@ -310,8 +327,7 @@ fn restore_dir_full_snapshot(dir: &Path, full: &DirFullSnapshot) -> Result<(), S
     {
         notify::sync_folder_custom_settings(dir, None);
     }
-    if full.portable_ico_existed {
-        let bytes = full.portable_ico_raw.as_deref().unwrap_or_default();
+    if let Some(bytes) = full.portable_ico_raw.as_deref() {
         write_portable_icon_file(dir, bytes)?;
     } else {
         remove_portable_icon_file(dir)?;
@@ -345,7 +361,7 @@ fn snapshot_to_new_item(
         original_desktop_ini_raw: snap.desktop_snap.desktop_ini_raw.clone(),
         original_folder_attrs: snap.desktop_snap.folder_attrs,
         applied_icon: applied_icon.map(|s| s.to_string()),
-        original_portable_ico_existed: snap.portable_ico_existed,
+        original_portable_ico_existed: snap.portable_ico_raw.is_some(),
         original_portable_ico_raw: snap.portable_ico_raw.clone(),
     }
 }
@@ -1161,8 +1177,10 @@ pub fn execute_undo_op_with_store(
         ));
     }
 
-    // Validate every folder still exists & is safe BEFORE mutating anything
+    // Validate the saved evidence and every destination before any writes.
+    // Force may override an overwrite conflict, not an unknown saved state.
     for item in &items {
+        validate_stored_portable_icon(item)?;
         let dir = Path::new(&item.folder_path);
         folder_icon::validate_target_folder(dir).map_err(|e| {
             format!(
@@ -1198,7 +1216,7 @@ pub fn execute_undo_op_with_store(
     let mut applied_undo: Vec<(PathBuf, DirFullSnapshot)> = Vec::new();
     for (idx, item) in items.iter().rev().enumerate() {
         let dir = Path::new(&item.folder_path);
-        let target_snap = snapshot_from_stored_item(item);
+        let target_snap = snapshot_from_stored_item(item)?;
         if let Err(e) = restore_dir_full_snapshot(dir, &target_snap) {
             for (rb_dir, rb_snap) in applied_undo.iter().rev() {
                 let _ = restore_dir_full_snapshot(rb_dir, rb_snap);
@@ -1480,13 +1498,13 @@ pub fn recover_interrupted_with_store(
                 .iter()
                 .filter(|i| i.state == "applied")
                 .map(|i| {
-                    (
+                    Ok((
                         i.id,
                         PathBuf::from(&i.folder_path),
-                        snapshot_from_stored_item(i),
-                    )
+                        snapshot_from_stored_item(i)?,
+                    ))
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied, None);
             let failed_count = rollback_errors.len() as u32;
             let skipped_count = (items.len() - applied.len()) as u32;
@@ -1774,6 +1792,115 @@ mod tests {
         let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
         let svc = StorageService::open_with_paths(paths);
         (tmp, svc)
+    }
+
+    #[test]
+    fn test_undo_refuses_missing_portable_icon_evidence_before_batch_writes() {
+        let (tmp, svc) = test_service();
+        let store = &svc.store;
+        let folders = [
+            tmp.path().join("Original bytes"),
+            tmp.path().join("Known empty"),
+        ];
+        let originals: [&[u8]; 2] = [b"\x00\x00\x01\x00\x01\x00old-portable", b""];
+        for (folder, raw) in folders.iter().zip(originals) {
+            fs::create_dir(folder).unwrap();
+            write_portable_icon_file(folder, raw).unwrap();
+            desktop_ini::write_icon_resource(folder, PORTABLE_ICON_FILENAME).unwrap();
+        }
+
+        let icon = tmp.path().join("paint.ico");
+        let paint = b"\x00\x00\x01\x00\x01\x00new-portable";
+        fs::write(&icon, paint).unwrap();
+        let applied = execute_tracked_apply_batch_with_store(
+            store,
+            &folders,
+            icon.to_str().unwrap(),
+            false,
+            true,
+            None,
+            None,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(
+            (applied.status.as_str(), applied.succeeded),
+            ("completed", 2)
+        );
+        let id = applied.operation_id;
+        let before_ini: Vec<_> = folders
+            .iter()
+            .map(|folder| fs::read(folder.join("desktop.ini")).unwrap())
+            .collect();
+        let items = store.get_operation_items(&id).unwrap();
+        assert_eq!(items.len(), 2);
+        let damaged = &items[0];
+        assert_eq!(
+            Path::new(&damaged.folder_path).file_name(),
+            folders[0].file_name()
+        );
+        assert!(damaged.original_portable_ico_existed);
+        assert_eq!(
+            damaged.original_portable_ico_raw.as_deref(),
+            Some(originals[0])
+        );
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE operation_items SET original_portable_ico_raw = NULL WHERE id = ?1",
+                [damaged.id],
+            )
+            .unwrap();
+
+        // Undo walks in reverse; the second target must not change while
+        // the first target's saved portable bytes are unverifiable.
+        for force in [false, true] {
+            let outcome = execute_undo_op_with_store(store, Some(&id), force);
+            assert_eq!(
+                fs::read(folders[0].join(PORTABLE_ICON_FILENAME)).unwrap(),
+                paint,
+                "Undo replaced an unverified portable icon"
+            );
+            let error = outcome.unwrap_err();
+            assert!(error.contains("original portable icon"), "{error}");
+        }
+        for (folder, ini) in folders.iter().zip(&before_ini) {
+            assert_eq!(&fs::read(folder.join("desktop.ini")).unwrap(), ini);
+            assert_eq!(
+                fs::read(folder.join(PORTABLE_ICON_FILENAME)).unwrap(),
+                paint
+            );
+        }
+        assert_eq!(
+            store.get_operation(&id).unwrap().unwrap().stack_state,
+            "undo"
+        );
+        assert!(
+            store
+                .get_operation_items(&id)
+                .unwrap()
+                .iter()
+                .all(|item| item.state == "applied")
+        );
+
+        // Known empty bytes are evidence, unlike NULL. The profiles and
+        // normal exact-restore behavior remain compatible.
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE operation_items SET original_portable_ico_raw = ?2 WHERE id = ?1",
+                rusqlite::params![damaged.id, originals[0]],
+            )
+            .unwrap();
+        let undone = execute_undo_op_with_store(store, Some(&id), false).unwrap();
+        assert_eq!(undone.status, "completed");
+        for (folder, raw) in folders.iter().zip(originals) {
+            assert_eq!(fs::read(folder.join(PORTABLE_ICON_FILENAME)).unwrap(), raw);
+        }
     }
 
     #[test]
