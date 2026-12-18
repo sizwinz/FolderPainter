@@ -1794,6 +1794,79 @@ mod tests {
         (tmp, svc)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_tracked_restore_refuses_unresolvable_desktop_ini_before_writes() {
+        let (tmp, svc) = test_service();
+        let folders = [
+            tmp.path().join("Known icon"),
+            tmp.path().join("Unreadable metadata"),
+        ];
+        for dir in &folders {
+            fs::create_dir(dir).unwrap();
+        }
+        let known_ini = folders[0].join("desktop.ini");
+        let unknown_ini = folders[1].join("desktop.ini");
+        let known = desktop_ini::encode_utf16le_bom(
+            "[.ShellClassInfo]\r\nIconResource=old.ico,0\r\n[ViewState]\r\nMode=2\r\n",
+        );
+        fs::write(&known_ini, &known).unwrap();
+        // The test-only link stays inside the disposable target and cannot
+        // be resolved. A lossy exists() probe mistakes this for absence.
+        std::os::unix::fs::symlink("desktop.ini", &unknown_ini).unwrap();
+        assert!(fs::metadata(&unknown_ini).is_err());
+        assert!(!unknown_ini.exists());
+
+        let result = execute_tracked_restore_batch_with_store(
+            &svc.store,
+            &folders,
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        );
+        let error = result.expect_err("tracked Restore accepted an unreadable desktop.ini");
+        assert!(error.contains("desktop.ini"), "{error}");
+        assert_eq!(fs::read(&known_ini).unwrap(), known);
+        assert_eq!(
+            fs::read_link(&unknown_ini).unwrap(),
+            PathBuf::from("desktop.ini")
+        );
+        assert!(
+            svc.store
+                .list_operations_by_stack("undo")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(svc.store.list_interrupted_operations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_tracked_restore_distinguishes_empty_desktop_ini_from_absence() {
+        let (tmp, svc) = test_service();
+        let folders = [tmp.path().join("Missing ini"), tmp.path().join("Empty ini")];
+        for dir in &folders {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(folders[1].join("desktop.ini"), []).unwrap();
+        let result = execute_tracked_restore_batch_with_store(
+            &svc.store,
+            &folders,
+            false,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(result.status, "completed");
+        let items = svc.store.get_operation_items(&result.operation_id).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(!items[0].original_desktop_ini_existed);
+        assert_eq!(items[0].original_desktop_ini_raw.as_deref(), None);
+        assert!(items[1].original_desktop_ini_existed);
+        assert_eq!(items[1].original_desktop_ini_raw.as_deref(), Some(&[][..]));
+    }
+
     #[test]
     fn test_undo_refuses_missing_portable_icon_evidence_before_batch_writes() {
         let (tmp, svc) = test_service();

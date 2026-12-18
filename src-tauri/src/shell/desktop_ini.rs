@@ -9,8 +9,9 @@ use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, Multi
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAGS_AND_ATTRIBUTES, MOVE_FILE_FLAGS,
-    MOVEFILE_REPLACE_EXISTING, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW, SetFileAttributesW,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY,
+    FILE_FLAGS_AND_ATTRIBUTES, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    REPLACE_FILE_FLAGS, ReplaceFileW, SetFileAttributesW,
 };
 #[cfg(windows)]
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
@@ -221,7 +222,11 @@ pub fn read_icon_spec(folder: &Path) -> Result<Option<IconSpec>> {
     }
 
     let bytes = retry_sharing(|| fs::read(&ini_path))?;
-    let content = decode_ini_bytes(&bytes)?;
+    icon_spec_from_ini_bytes(&bytes)
+}
+
+fn icon_spec_from_ini_bytes(bytes: &[u8]) -> Result<Option<IconSpec>> {
+    let content = decode_ini_bytes(bytes)?;
 
     let mut in_shell_class_info = false;
     let mut icon_resource: Option<IconSpec> = None;
@@ -311,12 +316,38 @@ pub fn has_shell_class_info_entries(folder: &Path) -> Result<bool> {
 pub fn capture_folder_snapshot(folder: &Path) -> Result<FolderSnapshot> {
     let folder_attrs = get_folder_attributes(folder)?;
     let ini_path = folder.join("desktop.ini");
-    let (desktop_ini_existed, desktop_ini_raw) = if ini_path.exists() {
-        (true, Some(retry_sharing(|| fs::read(&ini_path))?))
-    } else {
-        (false, None)
+    // This is evidence for tracked writes, not the best-effort icon lookup
+    // used by the UI. Only a verified missing entry has no saved bytes.
+    let desktop_ini_raw = match fs::symlink_metadata(&ini_path) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            let reparse = {
+                use std::os::windows::fs::MetadataExt;
+                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = false;
+
+            if !metadata.is_file() || reparse {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "Refusing to snapshot linked or nonregular desktop.ini: {}",
+                        ini_path.display()
+                    ),
+                ));
+            }
+            // If a file we already observed is unreadable or disappears
+            // here, fail rather than recording an absent original.
+            Some(retry_sharing(|| fs::read(&ini_path))?)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
     };
-    let spec = read_icon_spec(folder)?;
+    let spec = match desktop_ini_raw.as_deref() {
+        Some(bytes) => icon_spec_from_ini_bytes(bytes)?,
+        None => None,
+    };
     let (icon_resource, icon_index) = match spec {
         Some(s) => {
             let display = match s.index {
@@ -329,7 +360,7 @@ pub fn capture_folder_snapshot(folder: &Path) -> Result<FolderSnapshot> {
     };
 
     Ok(FolderSnapshot {
-        desktop_ini_existed,
+        desktop_ini_existed: desktop_ini_raw.is_some(),
         desktop_ini_raw,
         icon_resource,
         icon_index,
