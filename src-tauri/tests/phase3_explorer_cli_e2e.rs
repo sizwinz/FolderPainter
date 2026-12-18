@@ -93,8 +93,22 @@ fn read_hkcu_string(subkey: &str, value_name: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg(windows)]
+#[path = "support/private_test_hive.rs"]
+mod private_test_hive;
+
 #[test]
 fn test_phase3_pinning_customization_manifest_v2_and_isolated_registry_lifecycle() {
+    #[cfg(windows)]
+    private_test_hive::run_for(
+        stringify!(test_phase3_pinning_customization_manifest_v2_and_isolated_registry_lifecycle),
+        || private_test_hive::with_private_hkcu(exercise_classic_lifecycle),
+    );
+    #[cfg(not(windows))]
+    exercise_classic_lifecycle();
+}
+
+fn exercise_classic_lifecycle() {
     let tmp = tempdir().unwrap();
     let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
     let store = StorageStore::open(paths).unwrap();
