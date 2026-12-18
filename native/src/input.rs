@@ -18,6 +18,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const KEY_CONTEXT: &str = "FolderPainterTextInput";
 const HISTORY_LIMIT: usize = 64;
+const PASTE_BYTE_LIMIT: usize = 4 * 1024;
+const HISTORY_BYTE_LIMIT: usize = HISTORY_LIMIT * PASTE_BYTE_LIMIT;
 
 actions!(
     folderpainter_input,
@@ -119,11 +121,74 @@ impl Edit {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str) {
+        self.replace_exact(self.committed_range(range), text);
+        self.snap_caret();
+    }
+
+    /// Platform offsets are UTF-16 and may land within a user-perceived character.
+    /// Ordinary edits preserve whole graphemes. Active IME edits use exact ranges.
+    fn committed_range(&self, range: Range<usize>) -> Range<usize> {
+        let start = grapheme_floor(&self.text, range.start);
+        let end = if range.is_empty() {
+            start
+        } else {
+            grapheme_ceil(&self.text, range.end)
+        };
+        start..end
+    }
+
+    fn replace_exact(&mut self, range: Range<usize>, text: &str) {
         let mut next = self.text[..range.start].to_owned();
         next.push_str(text);
         next.push_str(&self.text[range.end..]);
         self.text = next.into();
         self.move_to(range.start + text.len(), false);
+    }
+
+    fn snap_caret(&mut self) {
+        self.move_to(grapheme_ceil(&self.text, self.caret), false);
+    }
+
+    fn paste(&mut self, range: Range<usize>, text: &str, composing: bool) -> Result<bool, ()> {
+        // Reject rather than silently truncate a user's paste. Limit before
+        // sanitization, so a very large clipboard doesn't require another copy.
+        if text.len() > PASTE_BYTE_LIMIT {
+            return Err(());
+        }
+        let text = single_line(text);
+        if text.is_empty() {
+            return Ok(false);
+        }
+
+        let range = if composing {
+            range
+        } else {
+            self.committed_range(range)
+        };
+        let retained_bytes = self.text.len() - range.len();
+        // Don't truncate existing (for example, imported) values. Replacements
+        // may reduce their size, but paste cannot grow an already oversized field.
+        if retained_bytes + text.len() > PASTE_BYTE_LIMIT.max(self.text.len()) {
+            return Err(());
+        }
+        self.replace_exact(range, &text);
+        self.snap_caret();
+        Ok(true)
+    }
+
+    fn finish_composition(
+        &mut self,
+        target: Range<usize>,
+        text: &str,
+        before: &Self,
+        cancel_on_empty: bool,
+    ) {
+        if cancel_on_empty && text.is_empty() {
+            *self = before.clone();
+        } else {
+            self.replace_exact(target, &single_line(text));
+            self.snap_caret();
+        }
     }
 }
 
@@ -185,6 +250,15 @@ impl TextInput {
             self.before_composition = None;
             self.undo.clear();
             self.redo.clear();
+            let entity = cx.entity_id();
+            let focus = self.focus.clone();
+            // The caller may already be updating this window. Notify after the
+            // effect cycle, when the owning window can be borrowed safely.
+            cx.defer(move |cx| {
+                let _ = cx.with_window(entity, |window, _| {
+                    window.notify_text_input_changed(&focus);
+                });
+            });
             cx.notify();
         }
     }
@@ -220,8 +294,10 @@ impl TextInput {
         let Edit { text, caret, .. } = &self.edit;
         let selection = self.edit.selection();
         let index = match motion {
-            Move::Previous if !extend && !selection.is_empty() => selection.start,
-            Move::Next if !extend && !selection.is_empty() => selection.end,
+            Move::Previous if !extend && !selection.is_empty() => {
+                grapheme_floor(text, selection.start)
+            }
+            Move::Next if !extend && !selection.is_empty() => grapheme_ceil(text, selection.end),
             Move::Previous => previous_grapheme(text, *caret),
             Move::Next => next_grapheme(text, *caret),
             Move::PreviousWord => text
@@ -266,7 +342,7 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.edit.selection();
+        let selection = self.edit.committed_range(self.edit.selection());
         if !selection.is_empty() && self.before_composition.is_none() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.edit.text[selection].to_owned(),
@@ -283,7 +359,25 @@ impl TextInput {
 
     fn paste_key(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|clip| clip.text()) {
-            self.replace_text_in_range(None, &text, window, cx);
+            self.paste_text(&text, window, cx);
+        }
+    }
+
+    fn paste_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        let target = self.edit_range(None);
+        let before = self
+            .before_composition
+            .as_ref()
+            .unwrap_or(&self.edit)
+            .clone();
+        match self.edit.paste(target, text, self.marked.is_some()) {
+            Ok(true) => {
+                self.marked = None;
+                self.before_composition = None;
+                self.finish_edit(before, window, cx);
+            }
+            Ok(false) => {}
+            Err(()) => window.play_system_bell(),
         }
     }
 
@@ -573,18 +667,30 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // GPUI on Windows maps a cancelled WM_IME_COMPOSITION to an
+        // empty un-ranged replacement. Explicit empty edits still delete.
+        let cancel_on_empty = cfg!(windows) && range.is_none();
         let target = self.edit_range(range);
-        let before = self
-            .before_composition
-            .take()
-            .unwrap_or_else(|| self.edit.clone());
         self.marked = None;
-        self.edit.replace(target, &single_line(text));
-        let at = self.edit.caret;
-        if grapheme_floor(&self.edit.text, at) != at {
-            self.edit.move_to(next_grapheme(&self.edit.text, at), false);
+        if let Some(before) = self.before_composition.take() {
+            self.edit
+                .finish_composition(target, text, &before, cancel_on_empty);
+            if self.edit.text == before.text {
+                // The visible preedit was removed even if committed text agrees.
+                window.notify_text_input_changed(&self.focus);
+            }
+            self.finish_edit(before, window, cx);
+        } else if !cancel_on_empty || !text.is_empty() {
+            let before = self.edit.clone();
+            self.edit.replace(target, &single_line(text));
+            self.finish_edit(before, window, cx);
         }
-        self.finish_edit(before, window, cx);
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.paste_text(&text, window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -595,12 +701,18 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let normalize_target = range.is_none() && self.marked.is_none();
         let target = self.edit_range(range);
+        let target = if normalize_target {
+            self.edit.committed_range(target)
+        } else {
+            target
+        };
         let start = target.start;
         self.before_composition
             .get_or_insert_with(|| self.edit.clone());
         let text = single_line(text);
-        self.edit.replace(target, &text);
+        self.edit.replace_exact(target, &text);
         self.marked = Some(start..start + text.len());
         if let Some(selection) = selected_within_text {
             // The IME gives UTF-16 relative to the inserted text, not the start of the field.
@@ -866,8 +978,17 @@ impl Element for InputLine {
 }
 
 fn save_snapshot(history: &mut VecDeque<Edit>, state: Edit) {
-    if history.len() == HISTORY_LIMIT {
-        history.pop_front();
+    let incoming = state.text.len();
+    if incoming > HISTORY_BYTE_LIMIT {
+        history.clear();
+        return;
+    }
+    let mut used: usize = history.iter().map(|entry| entry.text.len()).sum();
+    while history.len() >= HISTORY_LIMIT || used > HISTORY_BYTE_LIMIT - incoming {
+        let Some(oldest) = history.pop_front() else {
+            break;
+        };
+        used -= oldest.text.len();
     }
     history.push_back(state);
 }
@@ -909,6 +1030,14 @@ fn grapheme_floor(text: &str, offset: usize) -> usize {
         text.len()
     } else {
         previous_grapheme(text, offset + 1)
+    }
+}
+
+fn grapheme_ceil(text: &str, offset: usize) -> usize {
+    if grapheme_floor(text, offset) == offset {
+        offset
+    } else {
+        next_grapheme(text, offset)
     }
 }
 
@@ -993,6 +1122,93 @@ mod tests {
         assert_eq!(&*state.text, "漢é🙂X");
         assert_eq!(state.caret, "漢é🙂".len());
         assert_eq!(state.caret, state.anchor);
+    }
+
+    #[test]
+    fn committed_replacement_does_not_split_a_grapheme_at_a_platform_selection() {
+        let mut state = Edit::new("e\u{301}👩🏽‍💻x");
+        let partial_e = utf16_to_bytes(&state.text, 0..1);
+        state.replace(partial_e, "");
+        assert_eq!(&*state.text, "👩🏽‍💻x");
+
+        let partial_emoji = utf16_to_bytes(&state.text, 2..4);
+        state.replace(partial_emoji, "漢");
+        assert_eq!(&*state.text, "漢x");
+        assert_eq!(state.caret, "漢".len());
+
+        let mut state = Edit::new("e\u{301}");
+        let interior_cursor = utf16_to_bytes(&state.text, 1..1);
+        state.replace(interior_cursor, "x");
+        assert_eq!(&*state.text, "xe\u{301}");
+    }
+
+    #[test]
+    fn oversize_paste_leaves_text_selection_and_preedit_untouched() {
+        let mut state = Edit::new("a".repeat(PASTE_BYTE_LIMIT - 1).as_str());
+        state.anchor = 4;
+        state.caret = 2;
+        let original = state.clone();
+        let selection = state.selection();
+        assert_eq!(
+            state.paste(selection.clone(), &"👩🏽‍💻".repeat(400), false),
+            Err(())
+        );
+        assert_eq!(state, original);
+        assert_eq!(state.paste(selection.clone(), "abcd", false), Err(()));
+        assert_eq!(state, original);
+
+        assert_eq!(state.paste(selection, "漢", false), Ok(true));
+        assert_eq!(state.text.len(), PASTE_BYTE_LIMIT);
+        assert!(state.text.contains('漢'));
+
+        let mut draft = Edit::new("新");
+        let original_draft = draft.clone();
+        assert_eq!(
+            draft.paste(0..3, &"🙂".repeat(PASTE_BYTE_LIMIT), true),
+            Err(())
+        );
+        assert_eq!(draft, original_draft);
+    }
+
+    #[test]
+    fn pasting_only_filtered_controls_does_not_delete_selection() {
+        let mut state = Edit::new("keep");
+        state.anchor = 0;
+        let original = state.clone();
+        assert_eq!(
+            state.paste(state.selection(), "\0\u{0085}", false),
+            Ok(false)
+        );
+        assert_eq!(state, original);
+    }
+
+    #[test]
+    fn cancelled_ime_replacement_restores_text_and_reversed_selection() {
+        let mut before = Edit::new("old tail");
+        before.anchor = 3;
+        before.caret = 0;
+        let mut draft = before.clone();
+        draft.replace(0..3, "日");
+        draft.finish_composition(0..3, "", &before, true);
+        assert_eq!(draft, before);
+
+        // An explicit empty replacement is still an edit, not an IME cancel.
+        let mut draft = before.clone();
+        draft.replace(0..3, "日");
+        draft.finish_composition(0..3, "", &before, false);
+        assert_eq!(&*draft.text, " tail");
+    }
+
+    #[test]
+    fn undo_history_caps_bytes_independent_of_snapshot_count() {
+        let mut stack = VecDeque::new();
+        let text = "x".repeat(HISTORY_BYTE_LIMIT / 2 + 1);
+        save_snapshot(&mut stack, Edit::new(&text));
+        save_snapshot(&mut stack, Edit::new(&format!("y{text}")));
+        assert_eq!(stack.len(), 1);
+        assert!(stack[0].text.starts_with('y'));
+        save_snapshot(&mut stack, Edit::new(&"z".repeat(HISTORY_BYTE_LIMIT + 1)));
+        assert!(stack.is_empty());
     }
 
     #[test]

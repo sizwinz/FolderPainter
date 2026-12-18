@@ -29,6 +29,11 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - Run `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features bundled-catalog,personal-community-testing --locked --lib cancel_before_worker_start`. Both regressions must pass: an early Cancel changes neither the library nor installed packs; the next job can still complete.
 - Verify the app's Cancel button and notice on Windows, with a disposable profile. The core tests do not exercise the GPUI dispatcher or dialog.
 
+### Step A: text input
+
+- Run the native `input::tests` cases for whole-grapheme committed edits, sanitized and oversized paste, composition commit/cancel, and bounded undo memory.
+- On Windows, use Microsoft Pinyin and Japanese IME. Replace a selected word with preedit, cancel via Escape, and confirm the original selection and text survive. Then commit new text, undo, and check candidate placement in a scrolled field at 100%, 150%, and 200%. The model tests do not prove platform IME layout or accessibility.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).
