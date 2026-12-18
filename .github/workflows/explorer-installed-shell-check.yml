@@ -38,3 +38,18 @@ jobs:
           cargo test --manifest-path native/Cargo.toml --locked --no-default-features
           --features installed-shell --test launch_contract
           -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
+
+      # Re-use the isolated debug target, not the release/preview executable.
+      # Stage a private copy in RUNNER_TEMP; never register, distribute or sign it.
+      - name: Build native GUI and headless CLI for portable layout rehearsal
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: |
+          cargo build --locked -p folderpainter-native --no-default-features --features installed-shell --bin FolderPainter-GPUI
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p folderpainter --no-default-features --features bundled-catalog --bin folderpainter-cli
+      - name: Verify portable binary names, profile isolation and relocation
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: |
+          python -B native/tests/test_portable_layout.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B native/tests/portable_layout.py "$env:CARGO_TARGET_DIR\debug" --disposable-windows-vm
