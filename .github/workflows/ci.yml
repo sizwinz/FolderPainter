@@ -31,7 +31,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            src-tauri -> target
+            . -> target
             src-tauri/shell-ext -> target
 
       - name: Install frontend dependencies
@@ -61,8 +61,11 @@ jobs:
       - name: Run Clippy on shell extension
         run: cargo clippy --manifest-path src-tauri/shell-ext/Cargo.toml --all-targets -- -D warnings
 
+      - name: Run Rust unit tests (shared core)
+        run: cargo test -p folderpainter-core --locked --features bundled-catalog --lib
+
       - name: Run Rust unit tests (main backend)
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Run Rust unit tests (shell extension)
         run: cargo test --manifest-path src-tauri/shell-ext/Cargo.toml

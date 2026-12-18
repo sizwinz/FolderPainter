@@ -31,7 +31,12 @@ if (-not $SkipBuild) {
     }
 }
 
-$releaseDir = Join-Path $srcTauriDir "target\release"
+$targetDir = if ($env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $repoRoot "target"
+}
+$releaseDir = Join-Path $targetDir "release"
 $guiExe = Join-Path $releaseDir "folderpainter.exe"
 $cliExe = Join-Path $releaseDir "folderpainter-cli.exe"
 if (-not (Test-Path $guiExe)) {

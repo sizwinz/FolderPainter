@@ -442,4 +442,14 @@ test("portable packaging script, npm script, and WebView2 window config are conf
     /theme-init\.js/,
     "Portable build script must verify embedded frontend assets exist inside FolderPainter.exe"
   );
+  assert.doesNotMatch(
+    scriptText,
+    /Join-Path\s+\$srcTauriDir\s+"target\\release"/,
+    "Workspace Cargo builds output to repoRoot/target/release (or CARGO_TARGET_DIR), not src-tauri/target/release"
+  );
+  assert.match(
+    scriptText,
+    /CARGO_TARGET_DIR/,
+    "Portable build script should honor CARGO_TARGET_DIR when overridden"
+  );
 });
