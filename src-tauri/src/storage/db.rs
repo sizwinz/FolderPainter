@@ -832,7 +832,65 @@ impl StorageStore {
         preview_data_url: Option<&str>,
         items: &[NewOperationItem],
     ) -> Result<OperationHandle, String> {
+        self.begin_operation_inner(
+            action_type,
+            root_folder_path,
+            root_folder_name,
+            target_icon,
+            recursive,
+            preview_data_url,
+            items,
+            None::<fn(&str, &[i64]) -> crate::storage::recovery::OperationRecoveryEvidence>,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_operation_with_evidence<F>(
+        &self,
+        action_type: &str,
+        root_folder_path: &str,
+        root_folder_name: &str,
+        target_icon: Option<&str>,
+        recursive: bool,
+        preview_data_url: Option<&str>,
+        items: &[NewOperationItem],
+        build_evidence: F,
+    ) -> Result<OperationHandle, String>
+    where
+        F: FnOnce(&str, &[i64]) -> crate::storage::recovery::OperationRecoveryEvidence,
+    {
+        self.begin_operation_inner(
+            action_type,
+            root_folder_path,
+            root_folder_name,
+            target_icon,
+            recursive,
+            preview_data_url,
+            items,
+            Some(build_evidence),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_operation_inner<F>(
+        &self,
+        action_type: &str,
+        root_folder_path: &str,
+        root_folder_name: &str,
+        target_icon: Option<&str>,
+        recursive: bool,
+        preview_data_url: Option<&str>,
+        items: &[NewOperationItem],
+        build_evidence: Option<F>,
+    ) -> Result<OperationHandle, String>
+    where
+        F: FnOnce(&str, &[i64]) -> crate::storage::recovery::OperationRecoveryEvidence,
+    {
         let mut conn = self.connect()?;
+        if build_evidence.is_some() {
+            conn.pragma_update(None, "synchronous", "FULL")
+                .map_err(|e| format!("Failed to configure durable journal commit: {e}"))?;
+        }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to start begin_operation transaction: {e}"))?;
@@ -909,12 +967,125 @@ impl StorageStore {
             }
         }
 
+        if let Some(build) = build_evidence {
+            let evidence = build(&op_id, &item_ids);
+            Self::write_recovery_evidence_in(&tx, &evidence)?;
+        }
+
         tx.commit()
             .map_err(|e| format!("Failed to commit begin_operation: {e}"))?;
         Ok(OperationHandle {
             operation_id: op_id,
             item_ids,
         })
+    }
+
+    pub(crate) fn write_recovery_evidence_in(
+        tx: &rusqlite::Transaction<'_>,
+        evidence: &crate::storage::recovery::OperationRecoveryEvidence,
+    ) -> Result<(), String> {
+        let key = crate::storage::recovery::evidence_meta_key(&evidence.operation_id);
+        let value = serde_json::to_string(evidence)
+            .map_err(|e| format!("Failed to encode recovery evidence: {e}"))?;
+        tx.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| format!("Failed to persist recovery evidence: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_recovery_evidence_in(
+        tx: &rusqlite::Transaction<'_>,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        let key = crate::storage::recovery::evidence_meta_key(operation_id);
+        let prefix = crate::storage::recovery::after_evidence_prefix(operation_id);
+        tx.execute(
+            "DELETE FROM app_meta WHERE key = ?1 OR substr(key, 1, length(?2)) = ?2",
+            params![key, prefix],
+        )
+        .map_err(|e| format!("Failed to clear recovery evidence for {operation_id}: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn get_recovery_evidence(
+        &self,
+        operation_id: &str,
+    ) -> Result<Option<crate::storage::recovery::OperationRecoveryEvidence>, String> {
+        let key = crate::storage::recovery::evidence_meta_key(operation_id);
+        let Some(raw) = self.get_meta(&key)? else {
+            return Ok(None);
+        };
+        let evidence: crate::storage::recovery::OperationRecoveryEvidence =
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("Recovery evidence for {operation_id} is corrupted: {e}"))?;
+        if evidence.version != crate::storage::recovery::RECOVERY_EVIDENCE_VERSION
+            || evidence.operation_id != operation_id
+        {
+            return Err(format!(
+                "Recovery evidence for {operation_id} has an unexpected version or operation ID."
+            ));
+        }
+        Ok(Some(evidence))
+    }
+
+    pub(crate) fn get_item_after_evidence(
+        &self,
+        operation_id: &str,
+        item_id: i64,
+    ) -> Result<Option<crate::storage::recovery::DirStateEvidence>, String> {
+        let key = crate::storage::recovery::after_evidence_meta_key(operation_id, item_id);
+        let Some(raw) = self.get_meta(&key)? else {
+            return Ok(None);
+        };
+        let parsed: crate::storage::recovery::DirStateEvidence = serde_json::from_str(&raw)
+            .map_err(|e| {
+                format!("Post-write recovery evidence for item {item_id} is corrupted: {e}")
+            })?;
+        Ok(Some(parsed))
+    }
+
+    pub(crate) fn mark_item_applied_with_evidence(
+        &self,
+        operation_id: &str,
+        item_id: i64,
+        applied_raw: Option<&[u8]>,
+        observed: &crate::storage::recovery::DirStateEvidence,
+    ) -> Result<(), String> {
+        let mut conn = self.connect()?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(|e| format!("Failed to configure durable item update: {e}"))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Failed to start applied item evidence transaction: {e}"))?;
+        let affected = tx
+            .execute(
+                "UPDATE operation_items
+                 SET state = 'applied',
+                     applied_desktop_ini_raw = ?2,
+                     error_message = NULL
+                 WHERE id = ?1 AND operation_id = ?3",
+                params![item_id, applied_raw, operation_id],
+            )
+            .map_err(|e| format!("Failed to mark item {item_id} applied: {e}"))?;
+        if affected != 1 {
+            return Err(format!(
+                "Operation item {item_id} was not found for operation {operation_id}"
+            ));
+        }
+        let key = crate::storage::recovery::after_evidence_meta_key(operation_id, item_id);
+        let value = serde_json::to_string(observed)
+            .map_err(|e| format!("Failed to encode post-write recovery evidence: {e}"))?;
+        tx.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| format!("Failed to persist post-write recovery evidence: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit applied item evidence: {e}"))
     }
 
     pub fn update_items_batch(&self, updates: &[ItemStateUpdate<'_>]) -> Result<(), String> {
@@ -1063,6 +1234,8 @@ impl StorageStore {
             )
             .map_err(|e| format!("Failed to enforce undo retention cap: {e}"))?;
         }
+
+        Self::delete_recovery_evidence_in(&tx, operation_id)?;
 
         tx.commit()
             .map_err(|e| format!("Failed to commit finalize_operation: {e}"))?;
@@ -1278,10 +1451,21 @@ impl StorageStore {
 
     /// An interruption must remain visible without guessing what reached disk.
     /// Older schema-v5 profiles need no changes; the existing Redo key is retained.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn begin_history_transition(
         &self,
         operation_id: &str,
         direction: HistoryTransition,
+    ) -> Result<(), String> {
+        self.begin_history_transition_with_evidence(operation_id, direction, None)
+    }
+
+    pub(crate) fn begin_history_transition_with_evidence(
+        &self,
+        operation_id: &str,
+        direction: HistoryTransition,
+        evidence: Option<&crate::storage::recovery::OperationRecoveryEvidence>,
     ) -> Result<(), String> {
         let label = direction.label();
         let (from_stack, _) = direction.stacks();
@@ -1305,6 +1489,9 @@ impl StorageStore {
             return Err(format!(
                 "The {label} history changed or has unresolved work. Check History."
             ));
+        }
+        if let Some(evidence) = evidence {
+            Self::write_recovery_evidence_in(&tx, evidence)?;
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit {label} recovery state: {e}"))
@@ -1363,6 +1550,7 @@ impl StorageStore {
             return Err(format!("The {label} item list changed before commit."));
         }
         Self::transition_stack_header(&tx, operation_id, from_stack, to_stack)?;
+        Self::delete_recovery_evidence_in(&tx, operation_id)?;
         tx.commit()
             .map_err(|e| format!("Failed to commit {label} items and stack: {e}"))
     }
@@ -1453,6 +1641,7 @@ impl StorageStore {
         if affected == 0 {
             return Err(format!("Operation '{operation_id}' was not found"));
         }
+        Self::delete_recovery_evidence_in(&tx, operation_id)?;
         tx.commit()
             .map_err(|e| format!("Failed to commit archive operation: {e}"))?;
         Ok(())

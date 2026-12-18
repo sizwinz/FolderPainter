@@ -100,6 +100,7 @@ mod tests {
             created_at: 0,
             total_items: 1,
             applied_items: 0,
+            recovery_blocker: None,
         }
     }
 

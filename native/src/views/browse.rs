@@ -341,18 +341,28 @@ impl Studio {
                             .child(self.hint(format!(
                                 "{} of {} recorded. Check the folders first.",
                                 e.applied_items, e.total_items
-                            ))),
+                            )))
+                            .when_some(e.recovery_blocker.as_deref(), |el, reason| {
+                                el.child(
+                                    self.hint(format!("Read-only: {reason}"))
+                                        .text_color(rgb(t.warning))
+                                        .whitespace_normal(),
+                                )
+                            }),
                     )
-                    .when(rows.paused.is_none(), |row| {
-                        row.child(self.button(
-                            cx,
-                            ("recover", i),
-                            "Review changes…",
-                            Cmd::Recover(e.id.clone()),
-                            Style::Normal,
-                            cfg!(windows),
-                        ))
-                    }),
+                    .when(
+                        rows.paused.is_none() && e.recovery_blocker.is_none(),
+                        |row| {
+                            row.child(self.button(
+                                cx,
+                                ("recover", i),
+                                "Review changes…",
+                                Cmd::Recover(e.id.clone()),
+                                Style::Normal,
+                                cfg!(windows),
+                            ))
+                        },
+                    ),
             );
         }
         if let Some(last) = rows.redo_row() {

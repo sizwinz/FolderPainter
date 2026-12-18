@@ -29,6 +29,7 @@ pub struct IconSpec {
 pub struct FolderSnapshot {
     pub desktop_ini_existed: bool,
     pub desktop_ini_raw: Option<Vec<u8>>,
+    pub desktop_ini_attrs: Option<u32>,
     pub icon_resource: Option<String>,
     pub icon_index: Option<i32>,
     pub folder_attrs: u32,
@@ -318,15 +319,16 @@ pub fn capture_folder_snapshot(folder: &Path) -> Result<FolderSnapshot> {
     let ini_path = folder.join("desktop.ini");
     // This is evidence for tracked writes, not the best-effort icon lookup
     // used by the UI. Only a verified missing entry has no saved bytes.
-    let desktop_ini_raw = match fs::symlink_metadata(&ini_path) {
+    let (desktop_ini_raw, desktop_ini_attrs) = match fs::symlink_metadata(&ini_path) {
         Ok(metadata) => {
             #[cfg(windows)]
-            let reparse = {
+            let (reparse, attrs) = {
                 use std::os::windows::fs::MetadataExt;
-                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+                let attrs = metadata.file_attributes();
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0, Some(attrs))
             };
             #[cfg(not(windows))]
-            let reparse = false;
+            let (reparse, attrs) = (false, None);
 
             if !metadata.is_file() || reparse {
                 return Err(Error::new(
@@ -339,9 +341,9 @@ pub fn capture_folder_snapshot(folder: &Path) -> Result<FolderSnapshot> {
             }
             // If a file we already observed is unreadable or disappears
             // here, fail rather than recording an absent original.
-            Some(retry_sharing(|| fs::read(&ini_path))?)
+            (Some(retry_sharing(|| fs::read(&ini_path))?), attrs)
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) if err.kind() == ErrorKind::NotFound => (None, None),
         Err(err) => return Err(err),
     };
     let spec = match desktop_ini_raw.as_deref() {
@@ -362,6 +364,7 @@ pub fn capture_folder_snapshot(folder: &Path) -> Result<FolderSnapshot> {
     Ok(FolderSnapshot {
         desktop_ini_existed: desktop_ini_raw.is_some(),
         desktop_ini_raw,
+        desktop_ini_attrs,
         icon_resource,
         icon_index,
         folder_attrs,
@@ -380,6 +383,10 @@ pub fn restore_folder_snapshot(folder: &Path, snapshot: &FolderSnapshot) -> Resu
     if snapshot.desktop_ini_existed {
         if let Some(raw_bytes) = &snapshot.desktop_ini_raw {
             atomic_write_ini_bytes(folder, &ini_path, raw_bytes)?;
+            #[cfg(windows)]
+            if let Some(attrs) = snapshot.desktop_ini_attrs {
+                set_ini_attributes(&ini_path, attrs)?;
+            }
         } else if let Some(icon_res) = &snapshot.icon_resource {
             write_icon_resource_with_index(folder, icon_res, snapshot.icon_index)?;
         } else {
@@ -421,7 +428,7 @@ fn read_ini_attributes(path: &Path) -> Result<Option<u32>> {
 }
 
 #[cfg(windows)]
-fn set_ini_attributes(path: &Path, attrs: u32) -> Result<()> {
+pub(crate) fn set_ini_attributes(path: &Path, attrs: u32) -> Result<()> {
     // Structural attributes (e.g. compression) are not SetFileAttributesW
     // flags. ReplaceFileW, not this helper, carries those forward.
     const SETTABLE: u32 = FILE_ATTRIBUTE_ARCHIVE.0

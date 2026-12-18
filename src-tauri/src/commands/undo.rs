@@ -1,11 +1,15 @@
 use crate::commands::folder_icon;
-use crate::shell::folder_identity::FolderIdentity;
+use crate::shell::folder_identity::{DurableFolderIdentity, FolderIdentity};
 use crate::shell::{attributes, desktop_ini, notify};
 use crate::storage::db::{
     ConflictDetail, HistoryTransition, ItemStateUpdate, NewOperationItem, StorageStore,
     StoredOperation, StoredOperationItem,
 };
+use crate::storage::library::sha256_hex;
 use crate::storage::paths::AppPaths;
+use crate::storage::recovery::{
+    DirStateEvidence, ItemRecoveryEvidence, OperationRecoveryEvidence, RECOVERY_EVIDENCE_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,6 +44,8 @@ pub struct InterruptedOperationInfo {
     pub created_at: i64,
     pub total_items: usize,
     pub applied_items: usize,
+    #[serde(default)]
+    pub recovery_blocker: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +197,14 @@ pub fn build_undo_state_info(service: &StorageService) -> Result<UndoStateInfo, 
             .get_operation_items(&op.id)
             .unwrap_or_default();
         let applied_items = items.iter().filter(|i| i.state == "applied").count();
+        let recovery_blocker = if op.status != "in_progress" {
+            Some(
+                "Interrupted Undo or Redo cannot be safely replayed after restart. Inspect the recorded folders before continuing."
+                    .to_string(),
+            )
+        } else {
+            verify_interrupted_operation_evidence(&service.store, &op, &items, false).err()
+        };
         interrupted.push(InterruptedOperationInfo {
             id: op.id,
             action_type: op.action_type,
@@ -200,6 +214,7 @@ pub fn build_undo_state_info(service: &StorageService) -> Result<UndoStateInfo, 
             created_at: op.created_at,
             total_items: items.len(),
             applied_items,
+            recovery_blocker,
         });
     }
 
@@ -224,6 +239,7 @@ struct DirFullSnapshot {
     desktop_snap: desktop_ini::FolderSnapshot,
     // None records verified absence; Some(empty) is still observed data.
     portable_ico_raw: Option<Vec<u8>>,
+    portable_ico_attrs: Option<u32>,
 }
 
 fn validate_stored_portable_icon(item: &StoredOperationItem) -> Result<(), String> {
@@ -237,17 +253,217 @@ fn validate_stored_portable_icon(item: &StoredOperationItem) -> Result<(), Strin
 }
 
 fn snapshot_from_stored_item(item: &StoredOperationItem) -> Result<DirFullSnapshot, String> {
+    snapshot_from_stored_item_with_evidence(item, None)
+}
+
+fn snapshot_from_stored_item_with_evidence(
+    item: &StoredOperationItem,
+    before_evidence: Option<&DirStateEvidence>,
+) -> Result<DirFullSnapshot, String> {
     validate_stored_portable_icon(item)?;
     Ok(DirFullSnapshot {
         desktop_snap: desktop_ini::FolderSnapshot {
             desktop_ini_existed: item.original_desktop_ini_existed,
             desktop_ini_raw: item.original_desktop_ini_raw.clone(),
+            desktop_ini_attrs: before_evidence.and_then(|ev| ev.desktop_ini_attrs),
             icon_resource: item.original_icon_resource.clone(),
             icon_index: item.original_icon_index,
             folder_attrs: item.original_folder_attrs,
         },
         portable_ico_raw: item.original_portable_ico_raw.clone(),
+        portable_ico_attrs: before_evidence.and_then(|ev| ev.portable_ico_attrs),
     })
+}
+
+fn dir_state_from_snapshot(snap: &DirFullSnapshot) -> DirStateEvidence {
+    DirStateEvidence {
+        desktop_ini_existed: snap.desktop_snap.desktop_ini_existed,
+        desktop_ini_sha256: snap.desktop_snap.desktop_ini_raw.as_deref().map(sha256_hex),
+        desktop_ini_attrs: snap.desktop_snap.desktop_ini_attrs,
+        folder_attrs: snap.desktop_snap.folder_attrs,
+        portable_ico_existed: snap.portable_ico_raw.is_some(),
+        portable_ico_sha256: snap.portable_ico_raw.as_deref().map(sha256_hex),
+        portable_ico_attrs: snap.portable_ico_attrs,
+    }
+}
+
+fn capture_dir_state_evidence(dir: &Path) -> Result<(FolderIdentity, DirStateEvidence), String> {
+    let identity = FolderIdentity::capture(dir)
+        .map_err(|err| format!("Cannot identify the folder at {}: {err}", dir.display()))?;
+    let snap = capture_dir_full_snapshot(dir)?;
+    identity.verify(dir)?;
+    Ok((identity, dir_state_from_snapshot(&snap)))
+}
+
+fn verify_dir_state_matches(
+    dir: &Path,
+    expected: &DirStateEvidence,
+    actual: &DirStateEvidence,
+    context: &str,
+) -> Result<(), String> {
+    if expected.desktop_ini_existed != actual.desktop_ini_existed
+        || expected.desktop_ini_sha256 != actual.desktop_ini_sha256
+    {
+        return Err(format!(
+            "{context}: desktop.ini at {} changed after the recorded operation.",
+            dir.display()
+        ));
+    }
+    if expected.desktop_ini_attrs != actual.desktop_ini_attrs {
+        return Err(format!(
+            "{context}: desktop.ini attributes at {} changed after the recorded operation.",
+            dir.display()
+        ));
+    }
+    if expected.folder_attrs != actual.folder_attrs {
+        return Err(format!(
+            "{context}: folder attributes on {} changed after the recorded operation.",
+            dir.display()
+        ));
+    }
+    if expected.portable_ico_existed != actual.portable_ico_existed
+        || expected.portable_ico_sha256 != actual.portable_ico_sha256
+        || expected.portable_ico_attrs != actual.portable_ico_attrs
+    {
+        return Err(format!(
+            "{context}: portable icon file at {} changed after the recorded operation.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn verify_icon_file_evidence(icon_path: &str, expected_sha256: &str) -> Result<(), String> {
+    let path = Path::new(icon_path);
+    if attributes::is_reparse_point_or_symlink(path) {
+        return Err(format!(
+            "Icon file at {icon_path} is a link or reparse point."
+        ));
+    }
+    if !path.is_file() {
+        return Err(format!("Icon file at {icon_path} is missing."));
+    }
+    let actual = crate::storage::design::compute_file_sha256(path)?;
+    if actual != expected_sha256 {
+        return Err(format!(
+            "Icon file at {icon_path} changed since the operation started."
+        ));
+    }
+    Ok(())
+}
+
+fn verify_before_evidence_matches_stored(
+    item: &StoredOperationItem,
+    before: &DirStateEvidence,
+) -> Result<(), String> {
+    let stored_ini_sha = item.original_desktop_ini_raw.as_deref().map(sha256_hex);
+    if before.desktop_ini_existed != item.original_desktop_ini_existed
+        || before.desktop_ini_sha256 != stored_ini_sha
+        || before.folder_attrs != item.original_folder_attrs
+    {
+        return Err(format!(
+            "Original desktop.ini snapshot evidence for {} does not match the journal.",
+            item.folder_path
+        ));
+    }
+    let stored_portable_sha = item.original_portable_ico_raw.as_deref().map(sha256_hex);
+    if before.portable_ico_existed != item.original_portable_ico_existed
+        || before.portable_ico_sha256 != stored_portable_sha
+    {
+        return Err(format!(
+            "Original portable icon snapshot evidence for {} does not match the journal.",
+            item.folder_path
+        ));
+    }
+    Ok(())
+}
+
+fn verify_interrupted_operation_evidence(
+    store: &StorageStore,
+    op: &StoredOperation,
+    items: &[StoredOperationItem],
+    verify_before_snapshot: bool,
+) -> Result<Vec<(i64, ItemRecoveryEvidence, DirStateEvidence)>, String> {
+    if let Some(ambiguous) = items
+        .iter()
+        .find(|item| !matches!(item.state.as_str(), "applied" | "skipped"))
+    {
+        return Err(format!(
+            "Folder {} has unresolved '{}' state after interruption; History stays read-only.",
+            ambiguous.folder_path, ambiguous.state
+        ));
+    }
+    let applied: Vec<&StoredOperationItem> = items
+        .iter()
+        .filter(|item| item.state == "applied")
+        .collect();
+    if applied.is_empty() {
+        return Ok(Vec::new());
+    }
+    let evidence = store.get_recovery_evidence(&op.id)?.ok_or_else(|| {
+        "Missing durable recovery evidence (folder identity, desktop.ini attributes, and post-write hashes). Recovery is blocked to avoid modifying folders by path alone.".to_string()
+    })?;
+    if evidence.kind != op.action_type {
+        return Err(format!(
+            "Recovery evidence action '{}' does not match operation '{}'.",
+            evidence.kind, op.action_type
+        ));
+    }
+    let mut verified = Vec::with_capacity(applied.len());
+    for item in applied {
+        let item_ev = evidence
+            .items
+            .iter()
+            .find(|entry| entry.item_id == item.id && entry.folder_path == item.folder_path)
+            .ok_or_else(|| {
+                format!(
+                    "Missing durable recovery evidence for {}; History stays read-only.",
+                    item.folder_path
+                )
+            })?;
+        let dir = Path::new(&item.folder_path);
+        let (_, live_state) = capture_dir_state_evidence(dir)?;
+        FolderIdentity::verify_durable(&item_ev.folder_identity, dir)?;
+        let observed = store
+            .get_item_after_evidence(&op.id, item.id)?
+            .ok_or_else(|| {
+                format!(
+                    "Missing post-write verification evidence for {}; History stays read-only.",
+                    item.folder_path
+                )
+            })?;
+        let stored_applied_sha = item.applied_desktop_ini_raw.as_deref().map(sha256_hex);
+        if observed.desktop_ini_sha256 != stored_applied_sha {
+            return Err(format!(
+                "Recorded post-write desktop.ini bytes for {} disagree with its verification hash.",
+                item.folder_path
+            ));
+        }
+        verify_dir_state_matches(
+            dir,
+            &observed,
+            &live_state,
+            "Cannot safely recover interrupted change",
+        )?;
+        if op.action_type == "apply"
+            && !live_state.portable_ico_existed
+            && let Some(ref icon_path) = item_ev.icon_path
+        {
+            let expected_sha = item_ev.icon_sha256.as_deref().ok_or_else(|| {
+                format!(
+                    "Missing icon file hash for {}; ownership cannot be proven.",
+                    item.folder_path
+                )
+            })?;
+            verify_icon_file_evidence(icon_path, expected_sha)?;
+        }
+        if verify_before_snapshot {
+            validate_stored_portable_icon(item)?;
+            verify_before_evidence_matches_stored(item, &item_ev.before)?;
+        }
+        verified.push((item.id, item_ev.clone(), observed));
+    }
+    Ok(verified)
 }
 
 fn portable_icon_file_exists(path: &Path) -> Result<bool, String> {
@@ -267,21 +483,39 @@ fn capture_dir_full_snapshot(dir: &Path) -> Result<DirFullSnapshot, String> {
         )
     })?;
     let portable_path = dir.join(PORTABLE_ICON_FILENAME);
-    let portable_ico_raw = if attributes::is_reparse_point_or_symlink(&portable_path) {
-        return Err(format!(
-            "Refusing to operate on symlinked portable icon file: {}",
-            portable_path.display()
-        ));
-    } else if portable_icon_file_exists(&portable_path)? {
-        let bytes = fs::read(&portable_path)
-            .map_err(|e| format!("Failed reading {}: {e}", portable_path.display()))?;
-        Some(bytes)
-    } else {
-        None
+    let (portable_ico_raw, portable_ico_attrs) = match fs::symlink_metadata(&portable_path) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            let (reparse, attrs) = {
+                use std::os::windows::fs::MetadataExt;
+                use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                let attrs = metadata.file_attributes();
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0, Some(attrs))
+            };
+            #[cfg(not(windows))]
+            let (reparse, attrs) = (false, None);
+            if !metadata.is_file() || reparse {
+                return Err(format!(
+                    "Refusing to operate on symlinked or nonregular portable icon file: {}",
+                    portable_path.display()
+                ));
+            }
+            let bytes = fs::read(&portable_path)
+                .map_err(|e| format!("Failed reading {}: {e}", portable_path.display()))?;
+            (Some(bytes), attrs)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(err) => {
+            return Err(format!(
+                "Cannot verify portable icon presence at {}: {err}",
+                portable_path.display()
+            ));
+        }
     };
     Ok(DirFullSnapshot {
         desktop_snap,
         portable_ico_raw,
+        portable_ico_attrs,
     })
 }
 
@@ -330,6 +564,17 @@ fn restore_dir_full_snapshot(dir: &Path, full: &DirFullSnapshot) -> Result<(), S
     }
     if let Some(bytes) = full.portable_ico_raw.as_deref() {
         write_portable_icon_file(dir, bytes)?;
+        #[cfg(windows)]
+        if let Some(attrs) = full.portable_ico_attrs {
+            desktop_ini::set_ini_attributes(&dir.join(PORTABLE_ICON_FILENAME), attrs).map_err(
+                |e| {
+                    format!(
+                        "Failed restoring portable icon attributes in {}: {e}",
+                        dir.display()
+                    )
+                },
+            )?;
+        }
     } else {
         remove_portable_icon_file(dir)?;
     }
@@ -401,7 +646,15 @@ fn mutate_single_dir(
             )
         })?;
     }
-    Ok(fs::read(dir.join("desktop.ini")).ok())
+    let ini_path = dir.join("desktop.ini");
+    match fs::read(&ini_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!(
+            "Failed reading desktop.ini after updating {}: {err}",
+            dir.display()
+        )),
+    }
 }
 
 fn rollback_snapshots(
@@ -640,10 +893,14 @@ where
         first_name
     };
 
+    let icon_sha256 = icon_path
+        .map(|p| crate::storage::design::compute_file_sha256(Path::new(p)))
+        .transpose()?;
+
     if reviewed {
         check_cancel()?;
     }
-    let op_handle = store.begin_operation(
+    let op_handle = store.begin_operation_with_evidence(
         action_type,
         &folder_str,
         &folder_name,
@@ -651,6 +908,33 @@ where
         recursive,
         preview_data_url.as_deref(),
         &new_items,
+        |operation_id, item_ids| {
+            let items = all_dirs
+                .iter()
+                .zip(snapshots.iter())
+                .zip(item_ids.iter().copied())
+                .zip(prev_design_ids.iter())
+                .map(
+                    |(((dir, snap), item_id), prev_design_id)| ItemRecoveryEvidence {
+                        item_id,
+                        folder_path: dir.to_string_lossy().into_owned(),
+                        folder_identity: identities[dir.as_path()].to_durable(),
+                        before: dir_state_from_snapshot(snap),
+                        after_intended: None,
+                        previous_design_id: prev_design_id.clone(),
+                        intended_design_id: None,
+                        icon_path: icon_path.map(str::to_string),
+                        icon_sha256: icon_sha256.clone(),
+                    },
+                )
+                .collect();
+            OperationRecoveryEvidence {
+                version: RECOVERY_EVIDENCE_VERSION,
+                operation_id: operation_id.to_string(),
+                kind: action_type.to_string(),
+                items,
+            }
+        },
     )?;
 
     // Keep the caller's scope check and separately compare the actual
@@ -666,7 +950,6 @@ where
     };
     let total = all_dirs.len();
     let mut applied_records: Vec<(i64, PathBuf, DirFullSnapshot)> = Vec::new();
-    let mut pending_updates: Vec<ItemStateUpdate<'_>> = Vec::new();
     let mut failure_at: Option<(usize, String, bool)> = None;
     let mut was_cancelled = false;
     let mut attempted_count = 0;
@@ -693,11 +976,31 @@ where
         attempted_count = idx + 1;
         match mutate_single_dir(dir, action_type, icon_path, portable_icon_bytes.as_deref()) {
             Ok(applied_raw) => {
-                pending_updates.push((item_id, "applied", applied_raw, None));
-                applied_records.push((item_id, dir.clone(), snap.clone()));
-                if pending_updates.len() >= 50 {
-                    store.update_items_batch(&pending_updates)?;
-                    pending_updates.clear();
+                let after_observed = capture_dir_full_snapshot(dir)
+                    .map(|after_snap| dir_state_from_snapshot(&after_snap));
+                match after_observed {
+                    Ok(observed) => {
+                        store.mark_item_applied_with_evidence(
+                            &op_handle.operation_id,
+                            item_id,
+                            applied_raw.as_deref(),
+                            &observed,
+                        )?;
+                        applied_records.push((item_id, dir.clone(), snap.clone()));
+                    }
+                    Err(err) => {
+                        let rollback_error =
+                            restore_checked(dir, snap, Some(&check_live_target)).err();
+                        let rollback_failed = rollback_error.is_some();
+                        let message = match rollback_error {
+                            Some(rollback) => {
+                                format!("{}: {err}; rollback failed: {rollback}", dir.display())
+                            }
+                            None => format!("{}: {err}", dir.display()),
+                        };
+                        failure_at = Some((idx, message, rollback_failed));
+                        break;
+                    }
                 }
             }
             Err(err) => {
@@ -714,11 +1017,6 @@ where
                 break;
             }
         }
-    }
-
-    if !pending_updates.is_empty() {
-        store.update_items_batch(&pending_updates)?;
-        pending_updates.clear();
     }
 
     if reviewed && failure_at.is_none() && cancel.load(Ordering::Relaxed) {
@@ -1224,13 +1522,37 @@ pub fn execute_undo_op_with_store(
     // Finish every fallible preflight read before durably recording intent.
     // Once a write starts, even its error does not prove the folder stayed intact.
     let mut prepared = Vec::with_capacity(items.len());
+    let mut evidence_items = Vec::with_capacity(items.len());
     for item in items.iter().rev() {
         let dir = Path::new(&item.folder_path);
-        capture_dir_full_snapshot(dir)?;
-        prepared.push((dir, snapshot_from_stored_item(item)?));
+        let (identity, before_evidence) = capture_dir_state_evidence(dir)?;
+        let target = snapshot_from_stored_item(item)?;
+        evidence_items.push(ItemRecoveryEvidence {
+            item_id: item.id,
+            folder_path: item.folder_path.clone(),
+            folder_identity: identity.to_durable(),
+            before: before_evidence,
+            after_intended: Some(dir_state_from_snapshot(&target)),
+            previous_design_id: item.applied_design_id.clone(),
+            intended_design_id: item.previous_design_id.clone(),
+            icon_path: item.applied_icon.clone().or_else(|| op.target_icon.clone()),
+            icon_sha256: None,
+        });
+        prepared.push((dir, identity, target));
     }
-    store.begin_history_transition(&op.id, HistoryTransition::Undo)?;
-    for (dir, target) in prepared {
+    let undo_evidence = OperationRecoveryEvidence {
+        version: RECOVERY_EVIDENCE_VERSION,
+        operation_id: op.id.clone(),
+        kind: "undo".to_string(),
+        items: evidence_items,
+    };
+    store.begin_history_transition_with_evidence(
+        &op.id,
+        HistoryTransition::Undo,
+        Some(&undo_evidence),
+    )?;
+    for (dir, identity, target) in prepared {
+        identity.verify(dir)?;
         restore_dir_full_snapshot(dir, &target).map_err(|e| {
             format!(
                 "Undo stopped at {}. Check History before retrying: {e}",
@@ -1333,6 +1655,7 @@ pub fn execute_redo_with_store(
     use std::collections::hash_map::Entry;
 
     let mut prepared = Vec::with_capacity(items.len());
+    let mut evidence_items = Vec::with_capacity(items.len());
     let mut portable_cache = std::collections::HashMap::<String, Arc<[u8]>>::new();
     for item in &items {
         let dir = Path::new(&item.folder_path);
@@ -1342,7 +1665,7 @@ pub fn execute_redo_with_store(
                 item.folder_path
             )
         })?;
-        capture_dir_full_snapshot(dir)?;
+        let (identity, before_evidence) = capture_dir_state_evidence(dir)?;
         let icon_src = item.applied_icon.as_deref().or(op.target_icon.as_deref());
         let portable_bytes = if item_was_portable_apply(item) && op.action_type == "apply" {
             let src =
@@ -1360,14 +1683,43 @@ pub fn execute_redo_with_store(
         } else {
             None
         };
-        prepared.push((item.id, dir, icon_src, portable_bytes));
+        let icon_sha256 = if op.action_type == "apply" {
+            icon_src
+                .map(|src| crate::storage::design::compute_file_sha256(Path::new(src)))
+                .transpose()?
+        } else {
+            None
+        };
+        evidence_items.push(ItemRecoveryEvidence {
+            item_id: item.id,
+            folder_path: item.folder_path.clone(),
+            folder_identity: identity.to_durable(),
+            before: before_evidence,
+            after_intended: None,
+            previous_design_id: item.previous_design_id.clone(),
+            intended_design_id: item.applied_design_id.clone(),
+            icon_path: icon_src.map(str::to_string),
+            icon_sha256,
+        });
+        prepared.push((item.id, dir, identity, icon_src, portable_bytes));
     }
 
     // Every input read and target validation above is pre-effect. Beyond
     // this point even a failed filesystem call may have modified the folder.
-    store.begin_history_transition(&op.id, HistoryTransition::Redo)?;
+    let redo_evidence = OperationRecoveryEvidence {
+        version: RECOVERY_EVIDENCE_VERSION,
+        operation_id: op.id.clone(),
+        kind: "redo".to_string(),
+        items: evidence_items,
+    };
+    store.begin_history_transition_with_evidence(
+        &op.id,
+        HistoryTransition::Redo,
+        Some(&redo_evidence),
+    )?;
     let mut updated_raws = Vec::with_capacity(prepared.len());
-    for (item_id, dir, icon_src, portable_bytes) in prepared {
+    for (item_id, dir, identity, icon_src, portable_bytes) in prepared {
+        identity.verify(dir)?;
         let applied_raw =
             mutate_single_dir(dir, &op.action_type, icon_src, portable_bytes.as_deref()).map_err(
                 |e| {
@@ -1455,8 +1807,11 @@ pub fn recover_interrupted_with_store(
             })
         }
         "keep" => {
+            let verified = verify_interrupted_operation_evidence(store, &op, &items, false)?;
             let applied_count = items.iter().filter(|i| i.state == "applied").count() as u32;
             let skipped_count = items.len() as u32 - applied_count;
+            let evidence_by_id: std::collections::HashMap<i64, ItemRecoveryEvidence> =
+                verified.into_iter().map(|(id, ev, _)| (id, ev)).collect();
             store.finalize_operation(
                 operation_id,
                 "completed",
@@ -1469,6 +1824,17 @@ pub fn recover_interrupted_with_store(
             )?;
             if op.action_type == "apply" {
                 for item in items.iter().filter(|i| i.state == "applied") {
+                    let Some(item_ev) = evidence_by_id.get(&item.id) else {
+                        continue;
+                    };
+                    if FolderIdentity::verify_durable(
+                        &item_ev.folder_identity,
+                        Path::new(&item.folder_path),
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
                     if let Some(applied_sha) =
                         folder_icon::resolve_dir_ico_sha256(Path::new(&item.folder_path))
                     {
@@ -1479,8 +1845,10 @@ pub fn recover_interrupted_with_store(
                                 applied_design_id,
                                 Some(operation_id),
                             );
-                        } else if let Some(icon_src) =
-                            item.applied_icon.as_deref().or(op.target_icon.as_deref())
+                        } else if let Some(ref expected_sha) = item_ev.icon_sha256
+                            && applied_sha == *expected_sha
+                            && let Some(icon_src) =
+                                item_ev.icon_path.as_deref().or(op.target_icon.as_deref())
                             && let Ok(Some((json_str, source_id))) =
                                 store.find_design_for_icon_path(Path::new(icon_src))
                             && let Ok(snap) = store.record_design_snapshot(
@@ -1516,18 +1884,37 @@ pub fn recover_interrupted_with_store(
             })
         }
         _ => {
+            let verified = verify_interrupted_operation_evidence(store, &op, &items, true)?;
+            let evidence_by_id: std::collections::HashMap<i64, ItemRecoveryEvidence> =
+                verified.into_iter().map(|(id, ev, _)| (id, ev)).collect();
+            let mut expected_identities: std::collections::HashMap<PathBuf, DurableFolderIdentity> =
+                std::collections::HashMap::new();
             let applied: Vec<(i64, PathBuf, DirFullSnapshot)> = items
                 .iter()
                 .filter(|i| i.state == "applied")
                 .map(|i| {
+                    let ev = evidence_by_id.get(&i.id).ok_or_else(|| {
+                        format!("Missing verified recovery evidence for {}.", i.folder_path)
+                    })?;
+                    let path = PathBuf::from(&i.folder_path);
+                    expected_identities.insert(path.clone(), ev.folder_identity.clone());
                     Ok((
                         i.id,
-                        PathBuf::from(&i.folder_path),
-                        snapshot_from_stored_item(i)?,
+                        path,
+                        snapshot_from_stored_item_with_evidence(i, Some(&ev.before))?,
                     ))
                 })
                 .collect::<Result<_, String>>()?;
-            let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied, None);
+            let guard = |dir: &Path| -> Result<(), String> {
+                let expected = expected_identities.get(dir).ok_or_else(|| {
+                    format!(
+                        "No verified folder identity recorded for {}.",
+                        dir.display()
+                    )
+                })?;
+                FolderIdentity::verify_durable(expected, dir).map(|_| ())
+            };
+            let (rolled_back, rollback_errors) = rollback_snapshots(store, &applied, Some(&guard));
             let failed_count = rollback_errors.len() as u32;
             let skipped_count = (items.len() - applied.len()) as u32;
             let status = if failed_count == 0 {
@@ -1550,7 +1937,9 @@ pub fn recover_interrupted_with_store(
                 rolled_back,
                 summary.as_deref(),
             )?;
-            notify::refresh_folder(Path::new(&op.root_folder_path));
+            if rolled_back > 0 {
+                notify::refresh_folder(Path::new(&op.root_folder_path));
+            }
             Ok(BatchOperationResult {
                 operation_id: operation_id.to_string(),
                 status: status.to_string(),
@@ -2681,11 +3070,13 @@ mod tests {
 
         desktop_ini::write_icon_resource(&f1, old_icon.to_str().unwrap()).unwrap();
         attributes::set_folder_system(&f1).unwrap();
+        let (folder_id, before_ev) = capture_dir_state_evidence(&f1).unwrap();
         let snap = capture_dir_full_snapshot(&f1).unwrap();
+        let icon_sha = crate::storage::design::compute_file_sha256(&new_icon).unwrap();
 
         let h = svc
             .store
-            .begin_operation(
+            .begin_operation_with_evidence(
                 "apply",
                 f1.to_str().unwrap(),
                 "CrashFolder",
@@ -2697,15 +3088,39 @@ mod tests {
                     &snap,
                     Some(new_icon.to_str().unwrap()),
                 )],
+                |op_id, item_ids| OperationRecoveryEvidence {
+                    version: RECOVERY_EVIDENCE_VERSION,
+                    operation_id: op_id.to_string(),
+                    kind: "apply".to_string(),
+                    items: vec![ItemRecoveryEvidence {
+                        item_id: item_ids[0],
+                        folder_path: f1.to_str().unwrap().to_string(),
+                        folder_identity: folder_id.to_durable(),
+                        before: before_ev,
+                        after_intended: None,
+                        previous_design_id: None,
+                        intended_design_id: None,
+                        icon_path: Some(new_icon.to_str().unwrap().to_string()),
+                        icon_sha256: Some(icon_sha),
+                    }],
+                },
             )
             .unwrap();
-        desktop_ini::write_icon_resource(&f1, new_icon.to_str().unwrap()).unwrap();
+        let applied_raw =
+            mutate_single_dir(&f1, "apply", Some(new_icon.to_str().unwrap()), None).unwrap();
+        let (_, observed) = capture_dir_state_evidence(&f1).unwrap();
         svc.store
-            .update_items_batch(&[(h.item_ids[0], "applied", None, None)])
+            .mark_item_applied_with_evidence(
+                &h.operation_id,
+                h.item_ids[0],
+                applied_raw.as_deref(),
+                &observed,
+            )
             .unwrap();
 
         let state = build_undo_state_info(&svc).unwrap();
         assert_eq!(state.interrupted_operations.len(), 1);
+        assert_eq!(state.interrupted_operations[0].recovery_blocker, None);
 
         let rb = recover_interrupted_with_store(&svc.store, &h.operation_id, "rollback").unwrap();
         assert_eq!(rb.status, "rolled_back");
