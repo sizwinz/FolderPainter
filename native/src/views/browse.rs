@@ -274,10 +274,25 @@ impl Studio {
                 .child(self.hint("History unavailable."))
                 .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true));
         };
-        let status = if h.interrupted_operations.is_empty() {
+        let redo_quarantined = h
+            .interrupted_operations
+            .iter()
+            .any(|op| model::is_quarantined_redo(h, &op.id));
+        let status = if redo_quarantined {
+            "Folder changes paused"
+        } else if h.interrupted_operations.is_empty() {
             "Folder history"
         } else {
             "Review interrupted changes"
+        };
+        let summary = if redo_quarantined {
+            "Redo didn't finish. No recovery is available in this build.".to_owned()
+        } else {
+            format!(
+                "{} change{} available to undo · Native preview only",
+                h.undo_count,
+                if h.undo_count == 1 { "" } else { "s" }
+            )
         };
         let mut body = column().p(px(20.)).gap(px(16.)).flex_none().child(
             self.group().child(
@@ -290,11 +305,7 @@ impl Studio {
                             .gap(px(3.))
                             .flex_1()
                             .child(heading(status))
-                            .child(self.hint(format!(
-                                "{} change{} available to undo · Native preview only",
-                                h.undo_count,
-                                if h.undo_count == 1 { "" } else { "s" }
-                            ))),
+                            .child(self.hint(summary).whitespace_normal()),
                     )
                     .child(self.button(cx, "reload", "Refresh", Cmd::Reload, Style::Normal, true)),
             ),
@@ -303,6 +314,22 @@ impl Studio {
             body = body.child(self.hint(msg).text_color(rgb(t.warning)));
         }
         for (i, e) in h.interrupted_operations.iter().enumerate() {
+            if model::is_quarantined_redo(h, &e.id) {
+                body = body.child(
+                    self.group().child(
+                        column()
+                            .p(px(14.))
+                            .gap(px(4.))
+                            .child(label("Interrupted Redo"))
+                            .child(self.hint(&e.root_folder_path).whitespace_normal())
+                            .child(
+                                self.hint("FolderPainter can't verify which folders changed. The history record is preserved. You can still browse your icons.")
+                                    .whitespace_normal(),
+                            ),
+                    ),
+                );
+                continue;
+            }
             body = body.child(
                 row()
                     .flex_wrap()
@@ -316,17 +343,23 @@ impl Studio {
                                 e.applied_items, e.total_items
                             ))),
                     )
-                    .child(self.button(
-                        cx,
-                        ("recover", i),
-                        "Review changes…",
-                        Cmd::Recover(e.id.clone()),
-                        Style::Normal,
-                        cfg!(windows),
-                    )),
+                    .when(!redo_quarantined, |row| {
+                        row.child(self.button(
+                            cx,
+                            ("recover", i),
+                            "Review changes…",
+                            Cmd::Recover(e.id.clone()),
+                            Style::Normal,
+                            cfg!(windows),
+                        ))
+                    }),
             );
         }
-        if let Some(last) = &h.last_redo {
+        if let Some(last) = h
+            .last_redo
+            .as_ref()
+            .filter(|last| !model::is_quarantined_redo(h, &last.id))
+        {
             body = body.child(
                 self.group().child(
                     row()
@@ -339,7 +372,11 @@ impl Studio {
                                 .gap(px(3.))
                                 .child(label(&last.folder_name))
                                 .child(self.hint(&last.folder_path).whitespace_normal())
-                                .child(self.hint("Undone · Next to redo")),
+                                .child(self.hint(if redo_quarantined {
+                                    "Undone · Redo paused"
+                                } else {
+                                    "Undone · Next to redo"
+                                })),
                         )
                         .child(self.history_card_preview(
                             &last.id,
@@ -354,14 +391,16 @@ impl Studio {
                             Style::Ghost,
                             true,
                         ))
-                        .child(self.button(
-                            cx,
-                            "redo",
-                            "Redo…",
-                            Cmd::Redo,
-                            Style::Normal,
-                            self.can_change() && h.can_redo,
-                        )),
+                        .when(!redo_quarantined, |el| {
+                            el.child(self.button(
+                                cx,
+                                "redo",
+                                "Redo…",
+                                Cmd::Redo,
+                                Style::Normal,
+                                self.can_change() && h.can_redo,
+                            ))
+                        }),
                 ),
             );
         }
@@ -444,14 +483,16 @@ impl Studio {
                                 true,
                             ))
                         })
-                        .child(self.button(
-                            cx,
-                            ("undo", i),
-                            "Undo…",
-                            Cmd::Undo(e.id.clone()),
-                            Style::Normal,
-                            self.can_change() && !e.is_legacy_unrecoverable,
-                        )),
+                        .when(!redo_quarantined, |el| {
+                            el.child(self.button(
+                                cx,
+                                ("undo", i),
+                                "Undo…",
+                                Cmd::Undo(e.id.clone()),
+                                Style::Normal,
+                                self.can_change() && !e.is_legacy_unrecoverable,
+                            ))
+                        }),
                 ),
             );
         }
