@@ -362,6 +362,20 @@ impl NativeBridge {
         {
             return Err("That operation is no longer awaiting recovery.".into());
         }
+        // A pre-cutover journal records a path, not its durable identity.
+        // A "pending" row may also have reached disk before its batch update.
+        // Leave it visible for reconciliation; never call it a skipped change.
+        if self
+            .store()
+            .get_operation_items(operation_id)?
+            .iter()
+            .any(|item| item.state == "pending")
+        {
+            return Err(
+                "FolderPainter cannot verify the pending folder changes. The recovery record was left open."
+                    .into(),
+            );
+        }
         undo::recover_interrupted_with_store(self.store(), operation_id, strategy)
     }
 
@@ -1731,6 +1745,11 @@ mod tests {
                 .recover_interrupted(&journal.operation_id, "typo")
                 .is_err()
         );
+        // A durable skip is known not to have started. A pending item is not.
+        bridge
+            .store()
+            .update_items_batch(&[(journal.item_ids[0], "skipped", None, None)])
+            .unwrap();
         let kept = bridge
             .recover_interrupted(&journal.operation_id, "keep")
             .unwrap();
@@ -1741,6 +1760,140 @@ mod tests {
                 .is_err()
         );
         assert!(bridge.history().unwrap().interrupted_operations.is_empty());
+    }
+
+    fn legacy_pending_item(
+        folder: &Path,
+        original_ini: &[u8],
+    ) -> crate::storage::db::NewOperationItem {
+        crate::storage::db::NewOperationItem {
+            folder_path: path_text(folder).unwrap().to_owned(),
+            original_desktop_ini_existed: true,
+            original_desktop_ini_raw: Some(original_ini.to_vec()),
+            ..Default::default()
+        }
+    }
+
+    fn assert_keep_is_quarantined(bridge: &NativeBridge, operation_id: &str) {
+        let result = bridge.recover_interrupted(operation_id, "keep");
+        assert!(
+            result.is_err(),
+            "unproven changes must not be finalized or counted as skipped: {result:?}"
+        );
+        let stored = bridge.store().get_operation(operation_id).unwrap().unwrap();
+        assert_eq!(stored.status, "in_progress");
+        assert_eq!(stored.stack_state, "journal");
+        assert_eq!(
+            (
+                stored.succeeded_count,
+                stored.failed_count,
+                stored.skipped_count
+            ),
+            (0, 0, 0)
+        );
+        let history = bridge.history().unwrap();
+        assert!(!history.can_undo);
+        assert!(
+            history
+                .interrupted_operations
+                .iter()
+                .any(|op| op.id == operation_id)
+        );
+    }
+
+    #[test]
+    fn interrupted_keep_retains_pending_ini_change_even_with_an_applied_sibling() {
+        let (temp, bridge, folder) = isolated();
+        let completed = temp.path().join("Already completed");
+        fs::create_dir(&completed).unwrap();
+        let path = folder.join("desktop.ini");
+        let original = b"[.ShellClassInfo]\r\nIconResource=old.ico,0\r\n[ViewState]\r\nMode=1\r\n";
+        let changed = b"[ViewState]\r\nMode=1\r\n";
+        fs::write(&path, original).unwrap();
+        let journal = bridge
+            .store()
+            .begin_operation(
+                "restore",
+                path_text(&folder).unwrap(),
+                "Crash fixture",
+                None,
+                false,
+                None,
+                &[
+                    crate::storage::db::NewOperationItem {
+                        folder_path: path_text(&completed).unwrap().to_owned(),
+                        ..Default::default()
+                    },
+                    legacy_pending_item(&folder, original),
+                ],
+            )
+            .unwrap();
+        bridge
+            .store()
+            .update_items_batch(&[(journal.item_ids[0], "applied", None, None)])
+            .unwrap();
+
+        // A regular metadata write completed before its journal update.
+        // There is no subprocess, Explorer call, or actual profile involved.
+        fs::write(&path, changed).unwrap();
+        assert_keep_is_quarantined(&bridge, &journal.operation_id);
+        let items = bridge
+            .store()
+            .get_operation_items(&journal.operation_id)
+            .unwrap();
+        assert_eq!(
+            (items[0].state.as_str(), items[1].state.as_str()),
+            ("applied", "pending")
+        );
+        assert_eq!(
+            items[1].original_desktop_ini_raw.as_deref(),
+            Some(original.as_slice())
+        );
+        assert_eq!(fs::read(&path).unwrap(), changed);
+    }
+
+    #[test]
+    fn interrupted_keep_retains_unproven_directory_even_when_bytes_match() {
+        for replace in [false, true] {
+            let (temp, bridge, folder) = isolated();
+            let path = folder.join("desktop.ini");
+            let original = b"[ViewState]\r\nMode=1\r\n";
+            fs::write(&path, original).unwrap();
+            let journal = bridge
+                .store()
+                .begin_operation(
+                    "restore",
+                    path_text(&folder).unwrap(),
+                    "Crash fixture",
+                    None,
+                    false,
+                    None,
+                    &[legacy_pending_item(&folder, original)],
+                )
+                .unwrap();
+
+            let parked = temp.path().join("Original directory");
+            fs::rename(&folder, &parked).unwrap();
+            if replace {
+                fs::create_dir(&folder).unwrap();
+                fs::write(&path, original).unwrap();
+            }
+
+            // A missing path and a replacement with identical bytes both
+            // lack durable evidence that the journal names the same directory.
+            assert_keep_is_quarantined(&bridge, &journal.operation_id);
+            let items = bridge
+                .store()
+                .get_operation_items(&journal.operation_id)
+                .unwrap();
+            assert_eq!(items[0].state, "pending");
+            assert_eq!(fs::read(parked.join("desktop.ini")).unwrap(), original);
+            if replace {
+                assert_eq!(fs::read(&path).unwrap(), original);
+            } else {
+                assert!(!folder.exists());
+            }
+        }
     }
 
     #[test]

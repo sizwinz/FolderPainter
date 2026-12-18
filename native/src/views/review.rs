@@ -64,7 +64,7 @@ impl ReviewCopy {
             } => Self {
                 destination: path.clone(),
                 facts: vec![("Recorded", format!("{applied} of {total} folder changes"))],
-                caution: "Keep recorded changes and skip unfinished items. Unrecorded changes may remain. Check the folders in Explorer.",
+                caution: "Keeps recorded changes only when no folder changes are pending. If pending changes cannot be verified, History leaves the recovery record open.",
                 glyph: Glyph::History,
             },
         }
