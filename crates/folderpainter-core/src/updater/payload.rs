@@ -13,6 +13,8 @@ const MAX_PAYLOAD: u64 = 96 * 1024 * 1024;
 
 pub struct VerifiedUpdate {
     version: Version,
+    kind: BundleKind,
+    filename: String,
     bytes: Vec<u8>,
 }
 
@@ -28,6 +30,12 @@ impl std::fmt::Debug for VerifiedUpdate {
 impl VerifiedUpdate {
     pub fn version(&self) -> &Version {
         &self.version
+    }
+    pub fn kind(&self) -> BundleKind {
+        self.kind
+    }
+    pub fn signed_filename(&self) -> &str {
+        &self.filename
     }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -79,11 +87,14 @@ pub(super) fn verify_payload_body(
     if ver != update.version {
         return Err("Signed artifact version does not match the announced update.".into());
     }
-    if !expected_filename(one_field(&comment, "file:")?, &ver, kind) {
+    let filename = one_field(&comment, "file:")?;
+    if !expected_filename(filename, &ver, kind) {
         return Err("Signed artifact filename does not match the expected Windows bundle.".into());
     }
     Ok(VerifiedUpdate {
         version: ver,
+        kind,
+        filename: filename.to_owned(),
         bytes,
     })
 }

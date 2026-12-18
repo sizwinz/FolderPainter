@@ -28,6 +28,7 @@ embed-resource = "3.0"
 gpui_platform = { version = "=0.3.0", features = ["x11"] }
 
 [features]
+msi-rehearsal = ["folderpainter-core/msi-rehearsal"]
 # Never select a production profile based on CLI flags or the filename alone.
 installed-shell = []
 personal-community-testing = ["folderpainter-core/personal-community-testing"]

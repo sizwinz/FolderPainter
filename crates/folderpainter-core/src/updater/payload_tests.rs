@@ -149,3 +149,11 @@ fn current_or_build_metadata_only_version_is_not_an_update_without_portable_arti
         .is_err()
     );
 }
+
+#[test]
+fn verified_package_keeps_signed_filename_and_family_for_handoff() {
+    let (key, update) = fixture("file:FolderPainter_0.5.0_x64_en-US.msi\tversion:0.5.0");
+    let pkg = verify_payload_body(PAYLOAD, &update, BundleKind::Msi, &key, 100).unwrap();
+    assert_eq!(pkg.kind(), BundleKind::Msi);
+    assert_eq!(pkg.signed_filename(), "FolderPainter_0.5.0_x64_en-US.msi");
+}

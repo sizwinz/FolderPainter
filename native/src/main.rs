@@ -3,6 +3,14 @@
 #[cfg(all(feature = "installed-shell", feature = "personal-community-testing"))]
 compile_error!("Personal community testing cannot be combined with installed-shell.");
 
+#[cfg(all(
+    feature = "msi-rehearsal",
+    any(feature = "installed-shell", feature = "personal-community-testing")
+))]
+compile_error!(
+    "MSI rehearsal must be built separately from installed shells and personal previews."
+);
+
 mod community_gallery;
 mod emoji_picker;
 mod gallery_browse;
@@ -1519,6 +1527,35 @@ impl Studio {
 }
 
 fn main() {
+    // This private, opt-in command neither opens a profile nor starts GPUI.
+    // Ordinary preview/release builds have no installation entry point.
+    #[cfg(all(feature = "msi-rehearsal", windows, target_arch = "x86_64"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rehearse-signed-msi"))
+    {
+        folderpainter_core::cli::attach_parent_console_if_needed();
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let result = match args.as_slice() {
+            [confirm, manifest, msi] if confirm == "--disposable-vm-confirmed" => {
+                folderpainter_core::updater::msi_rehearsal::install_staged_msi(
+                    std::path::Path::new(manifest),
+                    std::path::Path::new(msi),
+                )
+            }
+            _ => Err(
+                "Usage: --rehearse-signed-msi --disposable-vm-confirmed MANIFEST SIGNED_MSI".into(),
+            ),
+        };
+        match result {
+            Ok(message) => {
+                println!("{message}");
+                return;
+            }
+            Err(error) => {
+                eprintln!("MSI rehearsal: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     let (profile, session) = match launch_ui::prepare() {
         Ok(Some((profile, session))) => (Some(profile), Some(session)),
         Ok(None) => (None, None),

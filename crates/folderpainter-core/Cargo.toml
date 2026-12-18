@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [features]
+msi-rehearsal = ["windows/Win32_System_ApplicationInstallationAndServicing"]
 default = []
 bundled-catalog = ["dep:resvg"]
 personal-community-testing = ["dep:ring"]

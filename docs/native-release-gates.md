@@ -172,3 +172,9 @@ and observed result separately for each of these on clean disposable VMs:
 - [ ] Exercise the Explorer and recovery checks above on disposable folders.
 - [ ] Independently rehearse installed and portable upgrade, rollback and future update handling.
       Do not substitute a green CI job for any unchecked row.
+
+**Private MSI rehearsal implementation:** an explicitly feature-gated native
+command can drive one verified, same-language MSI major upgrade in a
+disposable VM. [Instructions and limits](native-update-preflight.md#private-msi-install-handoff-not-enabled-in-normal-builds).
+No signed Windows VM installation, profile migration, rollback, public update,
+NSIS/portable handoff or in-app update is certified by this implementation.

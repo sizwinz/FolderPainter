@@ -460,3 +460,9 @@ pub use payload::{VerifiedUpdate, download_verified_update, verify_local_update}
 
 #[cfg(test)]
 mod payload_tests;
+
+#[cfg(all(
+    feature = "msi-rehearsal",
+    any(test, all(windows, target_arch = "x86_64"))
+))]
+pub mod msi_rehearsal;

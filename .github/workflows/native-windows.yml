@@ -96,6 +96,15 @@ jobs:
           --features bundled-catalog
           ${{ env.NATIVE_PREVIEW_FEATURES }} --lib
 
+      # Compile the private rehearsal entry point independently. Do not pass
+      # msi-rehearsal to release builds, and never run an installer from CI.
+      - name: Check the private MSI rehearsal entry point
+        run: cargo check --locked -p folderpainter-native --features msi-rehearsal --bin FolderPainter-GPUI
+
+      - name: Test signed MSI rehearsal policy without installing packages
+        run: >-
+          cargo test --locked -p folderpainter-core --features bundled-catalog,msi-rehearsal --lib updater::
+
       - name: Test library migration, Explorer isolation, local pack lifecycle and production fixtures
         run: >-
           cargo test --manifest-path src-tauri/Cargo.toml --locked
