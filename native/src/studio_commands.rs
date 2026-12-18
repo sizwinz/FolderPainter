@@ -587,10 +587,15 @@ impl Studio {
                     self.busy = Some("Stopping safely…");
                 }
             }
-            Cmd::Theme(_) | Cmd::FocusContrast | Cmd::SkipDuplicates | Cmd::ImportRecursive => {
+            Cmd::Theme(_)
+            | Cmd::Language(_)
+            | Cmd::FocusContrast
+            | Cmd::SkipDuplicates
+            | Cmd::ImportRecursive => {
                 let mut settings = self.settings.clone();
                 match cmd {
                     Cmd::Theme(name) => settings.theme = name.into(),
+                    Cmd::Language(lang) => settings.language = lang.code().into(),
                     Cmd::FocusContrast => {
                         settings.high_contrast_focus = !settings.high_contrast_focus
                     }

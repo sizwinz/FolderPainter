@@ -604,9 +604,15 @@ impl Studio {
         panel
     }
 
+    fn language(&self) -> i18n::AppLanguage {
+        i18n::normalize_language(Some(&self.settings.language))
+    }
+
     pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let settings = &self.settings;
+        let lang = self.language();
+        let tr = |key: &'static str| i18n::translate(lang, key);
         let mut appearance = self.segmented();
         let selected_theme = preferences::theme_choice(&settings.theme);
         for (id, name) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
@@ -615,7 +621,7 @@ impl Studio {
                 self.button(
                     cx,
                     id,
-                    name,
+                    tr(name),
                     Cmd::Theme(id),
                     if active { Style::Active } else { Style::Ghost },
                     true,
@@ -623,8 +629,24 @@ impl Studio {
                 .aria_selected(active),
             );
         }
+        let mut languages = row().gap(px(4.)).flex_wrap();
+        for (idx, option) in i18n::SUPPORTED_LANGUAGES.iter().enumerate() {
+            let active = lang == option.lang;
+            languages = languages.child(
+                self.button(
+                    cx,
+                    ("lang", idx),
+                    option.native_name,
+                    Cmd::Language(option.lang),
+                    if active { Style::Active } else { Style::Ghost },
+                    true,
+                )
+                .aria_selected(active),
+            );
+        }
         let switch = |name: &'static str, cmd: Cmd, value: bool| {
-            self.action(cx, name, name, cmd, true)
+            let display = tr(name);
+            self.action(cx, name, display, cmd, true)
                 .flex()
                 .justify_between()
                 .items_center()
@@ -632,7 +654,7 @@ impl Studio {
                 .h(px(45.))
                 .role(Role::Switch)
                 .aria_toggled(value.into())
-                .child(label(name))
+                .child(label(display))
                 .child(
                     row()
                         .w(px(38.))
@@ -648,8 +670,9 @@ impl Studio {
                         }))),
                 )
         };
-        column().flex_none().p(px(24.)).gap(px(17.)).child(heading("Settings"))
-            .child(row().justify_between().flex_wrap().child(label("Appearance")).child(appearance))
+        column().flex_none().p(px(24.)).gap(px(17.)).child(heading(tr("Settings")))
+            .child(row().justify_between().flex_wrap().child(label(tr("Appearance"))).child(appearance))
+            .child(column().gap(px(8.)).child(label(tr("Language"))).child(languages))
             .child(switch("High-contrast focus",Cmd::FocusContrast,settings.high_contrast_focus))
             .child(self.divider())
             .child(label("Import to My Icons").font_weight(FontWeight::SEMIBOLD))
@@ -657,7 +680,7 @@ impl Studio {
             .child(switch("Include subfolders when importing",Cmd::ImportRecursive,settings.default_import_recursive))
             .child(self.hint("Painting starts with selected folders only. Subfolders are opt-in."))
             .child(self.divider())
-            .child(label("Keyboard shortcuts"))
+            .child(label(tr("Keyboard shortcuts")))
             .child(self.hint("Ctrl+O   Choose folder     ·     Ctrl+Enter   Review paint     ·     Ctrl+H   History"))
             .child(self.hint("Ctrl+1–4   Switch tools     ·     Ctrl+Z / Ctrl+Y   Undo / redo     ·     Ctrl+,   Settings"))
             .child(self.divider())

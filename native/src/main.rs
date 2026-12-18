@@ -9,6 +9,7 @@ mod gallery_browse;
 mod glyph;
 mod history_preview;
 mod history_rows;
+mod i18n;
 mod input;
 mod label;
 mod launch;

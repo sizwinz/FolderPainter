@@ -124,6 +124,7 @@ pub(super) enum Cmd {
     Recover(String),
     Cancel,
     Theme(&'static str),
+    Language(crate::i18n::AppLanguage),
     FocusContrast,
     SkipDuplicates,
     ImportRecursive,
