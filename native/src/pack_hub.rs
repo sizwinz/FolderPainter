@@ -7,6 +7,13 @@ use local_packs::{
 };
 use std::sync::Arc;
 
+const CHOOSING_EXPORT_PATH: &str = "Choose a new .folderpack file…";
+
+fn export_directory(home: PathBuf) -> PathBuf {
+    let downloads = home.join("Downloads");
+    if downloads.is_dir() { downloads } else { home }
+}
+
 #[derive(Clone)]
 pub(super) enum ExportScope {
     Icon { id: String, name: String },
@@ -310,6 +317,9 @@ impl Studio {
     }
 
     pub(super) fn save_reviewed_pack(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let Screen::Export(draft) = &self.pack_hub.screen else {
             return;
         };
@@ -323,18 +333,39 @@ impl Studio {
             return;
         };
         let review = draft.review.clone();
-        let home = std::env::home_dir()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let downloads = home.join("Downloads");
-        let directory = if downloads.is_dir() { downloads } else { home };
         let predicted = format!("{}.folderpack", options.pack_id);
-        self.busy = Some("Choose a new .folderpack file…");
-        let dialog = cx.prompt_for_new_path(&directory, Some(&predicted));
+        self.busy = Some(CHOOSING_EXPORT_PATH);
+        let directory = cx.background_spawn(async move {
+            let home = std::env::home_dir()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            export_directory(home)
+        });
         cx.spawn(async move |this, cx| {
+            let directory = directory.await;
+            let Ok(Some(dialog)) = this.update(cx, |this, cx| {
+                if this.busy != Some(CHOOSING_EXPORT_PATH) {
+                    return None;
+                }
+                if !this.is_current_export(&review) {
+                    this.busy = None;
+                    cx.notify();
+                    return None;
+                }
+                Some(cx.prompt_for_new_path(&directory, Some(&predicted)))
+            }) else {
+                return;
+            };
             let result = dialog.await;
             let _ = this.update(cx, move |this, cx| {
+                if this.busy != Some(CHOOSING_EXPORT_PATH) {
+                    return;
+                }
                 this.busy = None;
+                if !this.is_current_export(&review) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Ok(Some(mut destination))) => {
                         if destination.extension().is_none() {
@@ -378,6 +409,13 @@ impl Studio {
         cx.notify();
     }
 
+    fn is_current_export(&self, review: &Arc<LocalPackExportReview>) -> bool {
+        let Screen::Export(draft) = &self.pack_hub.screen else {
+            return false;
+        };
+        Arc::ptr_eq(&draft.review, review)
+    }
+
     pub(super) fn remove_reviewed_pack(&mut self, cx: &mut Context<Self>) {
         let Screen::Remove(pack) = &self.pack_hub.screen else {
             return;
@@ -396,5 +434,23 @@ impl Studio {
                 this.show_section(symbols::Section::Packs, cx);
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod export_directory_tests {
+    use super::export_directory;
+    use std::fs;
+
+    #[test]
+    fn export_starts_in_downloads_only_if_it_is_a_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let downloads = home.path().join("Downloads");
+        assert_eq!(export_directory(home.path().to_path_buf()), home.path());
+        fs::write(&downloads, b"not a directory").unwrap();
+        assert_eq!(export_directory(home.path().to_path_buf()), home.path());
+        fs::remove_file(&downloads).unwrap();
+        fs::create_dir(&downloads).unwrap();
+        assert_eq!(export_directory(home.path().to_path_buf()), downloads);
     }
 }

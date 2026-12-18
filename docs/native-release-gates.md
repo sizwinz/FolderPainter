@@ -19,6 +19,11 @@ Develop the new Rust/GPUI app independently of the existing Tauri release. Keep 
 - Verify keyboard navigation, screen-reader behavior and high-DPI rendering on Windows. Track startup and gallery performance on modest hardware.
 - Do not change the stable installer, package update path or releases until the native launch and Explorer tests pass on Windows.
 
+### Step A: pack export and slow paths
+
+- On a disposable Windows test account, open a reviewed pack export with Downloads present, absent, and redirected to a slow location. The app must remain responsive while resolving the initial directory. Choose a new path to export exactly the reviewed pack; cancel or close the app without creating an archive.
+- The directory selection unit test does not cover the Windows save dialog or establish foreground latency. Record the Windows desktop result separately before signing off on this gate.
+
 ## What the native Windows job actually verifies
 
 The shared tests run with the native feature set (`--no-default-features --features bundled-catalog`).
