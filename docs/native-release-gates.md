@@ -183,14 +183,15 @@ first paint, input, migration or installed Explorer behavior.
 Record the commit, EXE SHA-256 (not archive hash), Windows build, display scale
 and observed result separately for each of these on clean disposable VMs:
 
-- [ ] Launch normally offline, verify first paint and usable keyboard/pointer input, then restart.
-- [ ] Test display scaling, selection handles and layered editing; save and reopen a test design.
-- [ ] In My Icons, confirm only designs the user saved, created, or imported are listed. Find starter artwork and installed pack artwork under Icons & Packs instead.
-- [ ] Open Icons & Packs → Community with a fresh test profile. At desktop size and at 150% display scale, confirm the grid fills the space available and visible reviewed thumbnails appear without clicking. Scroll and switch filters during loading; verify the visible tiles and selected preview do not jump back to a stale result.
-- [ ] With a disposable folder selected, apply a Community icon without saving it first. Check History's icon change, then Undo. On a tile, confirm Save to My Icons and View original are keyboard-reachable and do not apply an icon. Go offline and verify the cached artwork still works.
-- [ ] In the unsigned rewrite-branch ZIP, check all three sources are in one Community view. Verify Folder11 and Minecraft11 require their separate opt-ins and can fetch a user-selected icon. Neither source belongs in the installed build.
-- [ ] Exercise the Explorer and recovery checks above on disposable folders.
-- [ ] Independently rehearse installed and portable upgrade, rollback and future update handling.
+- [x] `P1`-`P3` user-reported PASS on isolated unsigned preview (`33ef98c61251f936799d0b26b5d3aee9b51f574e`, `Native GPUI Windows` run `50468431773`, `FolderPainter-GPUI.exe` SHA-256 verified against CI `PE sha256`: `6fa4fedaf63033d35075e9c4a8dc00347a6465280c43b9f29229ff63cea693ba`, Windows 11 Home Single Language Build `26300` 64-bit). Note: DPI scale breakdown (`100%`/`150%`/`200%`), Microsoft Pinyin/Japanese IME at `200%`, and `About -> Check for updates` (online + Offline Lock) were not itemized separately in the report.
+- [ ] Launch normally offline, verify first paint and usable keyboard/pointer input, then restart. (Covered under `P1` above on Win11 Build `26300`; Win10 VM still unchecked.)
+- [ ] Test display scaling, selection handles and layered editing; save and reopen a test design. (Covered under `P1` above; explicit `100%`/`150%`/`200%` + IME breakdown and Win10 VM still unchecked.)
+- [ ] In My Icons, confirm only designs the user saved, created, or imported are listed. Find starter artwork and installed pack artwork under Icons & Packs instead. (Covered under `P2` above on Win11 Build `26300`; Win10 VM still unchecked.)
+- [ ] Open Icons & Packs → Community with a fresh test profile. At desktop size and at 150% display scale, confirm the grid fills the space available and visible reviewed thumbnails appear without clicking. Scroll and switch filters during loading; verify the visible tiles and selected preview do not jump back to a stale result. (Covered under `P2` above on Win11 Build `26300`; explicit `150%` scale note still pending.)
+- [ ] With a disposable folder selected, apply a Community icon without saving it first. Check History's icon change, then Undo. On a tile, confirm Save to My Icons and View original are keyboard-reachable and do not apply an icon. Go offline and verify the cached artwork still works. (Covered under `P2`/`P3` above on Win11 Build `26300`; Win10 VM still unchecked.)
+- [ ] In the unsigned rewrite-branch ZIP, check all three sources are in one Community view. Verify Folder11 and Minecraft11 require their separate opt-ins and can fetch a user-selected icon. Neither source belongs in the installed build. (Covered under `P2` above on Win11 Build `26300`; personal sources must remain excluded from installed builds.)
+- [ ] Exercise the Explorer and recovery checks above on disposable folders. (`R2`/`R3` still open on disposable Win10/11 VMs.)
+- [ ] Independently rehearse installed and portable upgrade, rollback and future update handling. (`R1`/`R4`/`R5` still open on disposable Win10/11 VMs.)
       Do not substitute a green CI job for any unchecked row.
 
 **Private MSI rehearsal implementation:** an explicitly feature-gated native
