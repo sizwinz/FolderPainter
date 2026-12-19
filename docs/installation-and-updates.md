@@ -1,55 +1,38 @@
-# FolderPainter Installation, Upgrade, and Updater Guide
+# Install or update FolderPainter
 
-This guide covers supported Windows versions, installer behavior (NSIS and MSI), WebView2 prerequisites, Windows SmartScreen guidance, and automatic update verification.
+FolderPainter v0.5 and later use the native desktop app. You do not need to install WebView2. The Windows downloads are for 64-bit Windows 10 (version 2004 or newer) and Windows 11.
 
-## 1. Supported Windows Versions
+## Install or use the portable version
 
-- **Windows 10 (64-bit, Build 19041 / Version 2004 or newer):** Classic cascading Explorer context menu (`HKCU`), desktop application, CLI (`folderpainter-cli.exe`), portable `.folderpainter.ico` folders, and `.folderpack` workflows.
-- **Windows 11 (64-bit):** All Windows 10 capabilities plus native top-level `IExplorerCommand` Explorer integration (registered via Sparse MSIX package `FolderPainterContextMenu` when Windows Developer Mode or a trusted code-signing certificate is active).
-- **Windows 7 / 8 / 8.1:** Not supported (Tauri 2 WebView2 and Windows 10+ APIs require Windows 10 Build 19041 or later).
+Download from [GitHub Releases](https://github.com/sizwinz/FolderPainter/releases/latest).
 
-## 2. WebView2 Runtime Prerequisite
+- **Most people:** Run the file ending in `-setup.exe`.
+- **MSI:** Use the `.msi` if you specifically need Windows Installer. Choose English (`en-US`) or Simplified Chinese (`zh-CN`) if both are offered.
+- **Portable:** Extract the `-portable.zip` to a writable folder and open `FolderPainter.exe`. Move the extracted folder as a unit to keep your settings and icons. The portable library lives in the adjacent `data` folder, and the app does not automatically register the Classic Explorer menu in portable mode.
 
-FolderPainter uses Microsoft Edge WebView2 on Windows instead of bundling a full Chromium binary.
+## Back up before upgrading
 
-- `src-tauri/tauri.conf.json` configures `"webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }`.
-- On Windows 11, Evergreen WebView2 is preinstalled by the OS.
-- On older Windows 10 machines lacking WebView2, the NSIS / MSI installer invokes Microsoft's official WebView2 Evergreen Bootstrapper silently if online, or you can install Microsoft's standalone **Evergreen WebView2 Runtime** manually when provisioning offline systems.
+1. Close FolderPainter.
+2. For an installed copy, open `%LocalAppData%\com.folderpainter.app` in File Explorer and copy that folder to a safe location. For a portable copy, back up its `data` folder.
+3. Run the new installer. If upgrading from v0.4.x and setup offers **Uninstall before installing**, leave **Delete application data** unchecked.
+4. Open FolderPainter and check **My Icons**, **History**, and your right-click menu.
 
-## 3. NSIS Setup (`.exe`) vs Windows Installer (`.msi`)
+## Check for updates
 
-FolderPainter configures both Windows packaging targets in `src-tauri/tauri.conf.json`:
+In v0.5.0, **Settings → About → Check for updates** checks for a newer version. If one is available, download and run the installer from the official release page. The native check does not install it for you.
 
-| Feature | NSIS Installer (`*-setup.exe`) | WiX MSI (`*.msi`) |
-|---|---|---|
-| Scope | Per-user (`installMode: "currentUser"`, no admin UAC required for default install) | Standard MSI package with pinned upgrade identity (`upgradeCode: dfb90a72-8879-5cf7-9972-9b28e88c46ca`) |
-| Installer Languages | English and Simplified Chinese (`displayLanguageSelector: false`, auto-detected by OS locale) | English (`en-US`) and Simplified Chinese (`zh-CN`) |
-| Downgrade Guard | Enabled (`allowDowngrades: false`) | Enabled (`allowDowngrades: false`) to protect SQLite schema migrations (`user_version = 4`) |
-| Install Context Menu Hook | Runs `folderpainter.exe --context-register-classic` in `NSIS_HOOK_POSTINSTALL` (`src-tauri/windows/hooks.nsh`), preserving user opt-outs | Context menu activates cleanly on first application launch via `apply_startup_context_menu_sync` (respecting user opt-outs) |
-| Uninstall Cleanup Hook | Runs `folderpainter.exe --uninstall-cleanup` during uninstall (`$UpdateMode <> 1`), removing `HKCU` menu entries, staged `context_menu/` files, and Sparse MSIX registration while preserving `%LOCALAPPDATA%\com.folderpainter.app\folderpainter.db` and `library_assets\` | Removes application binaries while preserving user SQLite history and custom icon assets; run `folderpainter.exe --uninstall-cleanup` prior to manual cleanup if removing Explorer menu keys completely |
+## Verify a download
 
-### Upgrade & Relocated Executable Handling
+Use the official release page, not an unrelated download mirror. If the release lists `SHA256SUMS.txt`, compare the hash for your exact download:
 
-- Upgrading over an existing NSIS or MSI installation keeps `%LOCALAPPDATA%\com.folderpainter.app\` untouched (`folderpainter.db`, `library_assets\`, `context_menu_settings.json`).
-- SQLite runs transactional forward schema migrations (`v1 -> v2 -> v3 -> v4`) automatically when opening existing databases.
-- If the installation directory changes, `apply_startup_context_menu_sync` detects the updated executable path and refreshes Classic `HKCU` commands, `menu.json`, and Sparse MSIX registration without overriding intentional user settings.
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\FolderPainter_0.5.0_x64-setup.exe'
+```
 
-## 4. Windows SmartScreen & Code Signing
+A hash match checks that the downloaded file matches the published checksum. It does not establish Windows publisher trust. Windows SmartScreen and the app's updater signature are separate checks. Do not disable Windows security to run an installer; if the hash differs or the source is unclear, don't run it.
 
-FolderPainter uses **two separate signing mechanisms** with distinct security roles:
+## The Windows 11 top-level menu
 
-1. **Windows Executable / Installer Authenticode Signing (OS Trust & SmartScreen):**
-   - Unsigned open-source binaries downloaded from the internet may trigger a Windows Defender SmartScreen notice (`Windows protected your PC`) until an Authenticode OV/EV certificate or SmartScreen reputation accrues.
-   - **Never disable Windows Defender SmartScreen or Windows security features system-wide.**
-   - To verify an unsigned release manually: confirm the installer's SHA-256 checksum matches the official release checksum, click **More info -> Run anyway** only after verification, or compile locally from source via `npm run tauri build`.
-   - For maintainers building Sparse MSIX packages with enterprise/developer signing, pass `FOLDERPAINTER_MSIX_PFX` and `FOLDERPAINTER_MSIX_PFX_PASSWORD` to `src-tauri/scripts/build-context-menu.ps1` (private keys must never be committed to git).
+The standard right-click entry is under **Show more options**. The separate top-level menu requires a registered shell package. Use the standard entry unless you are testing or deploying that package.
 
-2. **In-App Updater Verification (Ed25519 / Minisign):**
-   - `tauri-plugin-updater` verifies update manifests (`https://github.com/sizwinz/FolderPainter/releases/latest/download/latest.json`) and binary payloads using the embedded Minisign public key in `src-tauri/tauri.conf.json`.
-   - Minisign verification protects update integrity independently of Windows Authenticode certificates. Private signing keys remain strictly outside the repository (`TAURI_SIGNING_PRIVATE_KEY` in release secrets only).
-
-## 5. Update Preferences & Failed-Update Recovery
-
-- Configure automatic startup update checks in **Settings -> Update Preferences** (`Automatically check for updates on launch`).
-- Disable startup checks completely for air-gapped or strictly offline deployments. Manual checks remain available in the header (`Updates`) and Settings (`Check for Updates Now`).
-- If an update download or signature verification fails, the status banner keeps the actionable error visible with **Retry** and **Dismiss** controls without modifying your existing installation or library database.
+See [troubleshooting](troubleshooting.md) for Explorer and update problems.

@@ -40,7 +40,7 @@ Optional diagnostic evidence in the VM: record **only** the presence/absence of 
 - Exported current state on Linux can compile the same v2 Classic command plan from a synthetic store, compare exact argv and labels, and fail readback on a missing/mismatched key or value. No registry involved.
 - On a Windows CI runner, the source's existing registry tests use only disposable `FolderPainterTest_*` keys, never the real class roots. A dedicated opt-in self-invoked binary verifies launch handoff without starting the application. Their passing would still not exercise Explorer.
 - For a focused source check: `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib context_menu::native::tests`. On Windows this filter avoids the broader registry test suite. Check the native manifest in both default and installed-shell modes.
-- Use the separate [disposable-folder file/History rehearsal](native-folder-evidence.md) once integrated as supporting evidence; it does not verify installation, visible Explorer integration or signing. Keep each status separate when reporting.
+- Use the separate disposable-folder file/History rehearsal if available as supporting evidence; it does not verify installation, visible Explorer integration or signing. Keep each status separate when reporting.
 
 ## Hard release stops
 
