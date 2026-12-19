@@ -1080,6 +1080,11 @@ impl Studio {
                     Cmd::FocusContrast,
                     settings.high_contrast_focus,
                 ))
+                .child(switch(
+                    "Check for updates on startup",
+                    Cmd::AutoCheckUpdates,
+                    settings.auto_check_updates,
+                ))
                 .child(self.divider())
                 .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
                 .child(switch(

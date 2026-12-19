@@ -141,6 +141,7 @@ pub(super) enum Cmd {
     SettingsTab(SettingsTab),
     Language(crate::i18n::AppLanguage),
     FocusContrast,
+    AutoCheckUpdates,
     SkipDuplicates,
     ImportRecursive,
     Reload,

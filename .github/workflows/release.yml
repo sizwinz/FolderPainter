@@ -231,7 +231,7 @@ jobs:
           foreach ($name in $files) {
             $path = Join-Path $out $name
             if (-not (Test-Path $path)) { throw "Missing artifact to sign: $path" }
-            node ./node_modules/@tauri-apps/cli/tauri.js signer sign $path
+            node ./node_modules/@tauri-apps/cli/tauri.js signer sign --app-version $version $path
             if ($LASTEXITCODE) { throw "Failed to sign $name" }
           }
 

@@ -41,15 +41,84 @@ fn notices() -> String {
     body
 }
 
-/// Read-only update check helper: never downloads or executes an installer
-/// while installed-profile admission and signed VM rehearsal remain pending.
-fn check_latest_manifest_outcome(offline_locked: bool) -> Result<Option<String>, String> {
-    use folderpainter_core::updater::{
-        DEFAULT_UPDATE_ENDPOINT, evaluate_manifest_update, fetch_update_manifest,
-    };
+use folderpainter_core::updater::{
+    AvailableUpdate, BundleKind, DEFAULT_UPDATE_ENDPOINT, VerifiedUpdate, download_verified_update,
+    evaluate_manifest_update, fetch_update_manifest,
+};
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::Command;
+
+pub(super) fn should_auto_check_updates(settings: &LibrarySettings, already_checked: bool) -> bool {
+    !already_checked && settings.auto_check_updates && !settings.disable_all_online_providers
+}
+
+fn check_latest_update(
+    offline_locked: bool,
+    portable: bool,
+) -> Result<Option<AvailableUpdate>, String> {
     let manifest_json = fetch_update_manifest(DEFAULT_UPDATE_ENDPOINT, offline_locked)?;
-    let update = evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", None)?;
-    Ok(update.map(|u| u.version.to_string()))
+    if portable {
+        match evaluate_manifest_update(
+            &manifest_json,
+            VERSION,
+            "windows",
+            "x86_64",
+            Some(BundleKind::Portable),
+        ) {
+            Ok(update) => Ok(update),
+            // Still notify portable users about a newer release without
+            // falling back to an installer URL.
+            Err(_) => evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", None),
+        }
+    } else {
+        evaluate_manifest_update(
+            &manifest_json,
+            VERSION,
+            "windows",
+            "x86_64",
+            Some(BundleKind::Nsis),
+        )
+    }
+}
+
+fn stage_verified_installer(verified: &VerifiedUpdate) -> Result<PathBuf, String> {
+    let name = verified.signed_filename();
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        return Err("Invalid signed installer filename.".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "folderpainter-update-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).map_err(|e| format!("Failed to prepare update folder: {e}"))?;
+    let path = dir.join(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("Failed to create installer file: {e}"))?;
+    if let Err(e) = file
+        .write_all(verified.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&dir);
+        return Err(format!("Failed to write verified installer: {e}"));
+    }
+    Ok(path)
+}
+
+/// Read-only update check helper: checks the latest feed without downloading
+/// or executing an installer.
+#[cfg(test)]
+fn check_latest_manifest_outcome(offline_locked: bool) -> Result<Option<String>, String> {
+    check_latest_update(offline_locked, false).map(|u| u.map(|u| u.version.to_string()))
 }
 
 fn format_update_notice(
@@ -68,6 +137,7 @@ enum AboutAction {
     Copy,
     Licenses,
     CheckUpdates,
+    InstallUpdate,
     Releases,
     Repository,
     Issue,
@@ -108,14 +178,75 @@ impl AboutAction {
                     cx.notify();
                     return;
                 }
+                let portable = studio.portable;
                 studio.busy = Some(i18n::translate(lang, "Checking…"));
                 cx.notify();
-                let job = cx.background_spawn(async move { check_latest_manifest_outcome(false) });
+                let job = cx.background_spawn(async move { check_latest_update(false, portable) });
                 cx.spawn(async move |this, cx| {
                     let result = job.await;
                     let _ = this.update(cx, |this, cx| {
                         this.busy = None;
-                        this.notice = format_update_notice(this.language(), result);
+                        match result {
+                            Ok(Some(update)) => {
+                                let ver = update.version.to_string();
+                                this.available_update = Some(update);
+                                this.notice =
+                                    Notice::Good(format!("FolderPainter v{ver} is available."));
+                            }
+                            Ok(None) => {
+                                this.available_update = None;
+                                this.notice = format_update_notice(this.language(), Ok(None));
+                            }
+                            Err(err) => {
+                                this.notice = format_update_notice(this.language(), Err(err));
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Self::InstallUpdate => {
+                let Some(update) = studio.available_update.clone() else {
+                    return;
+                };
+                if studio.portable {
+                    cx.open_url(RELEASES_PAGE);
+                    return;
+                }
+                let lang = studio.language();
+                if studio.settings.disable_all_online_providers {
+                    studio.notice = Notice::Warn(
+                        i18n::translate(
+                            lang,
+                            "Offline lock is enabled; refusing to download an update.",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                let ver = update.version.to_string();
+                studio.busy = Some("Downloading update…");
+                cx.notify();
+                let job = cx.background_spawn(async move {
+                    let verified = download_verified_update(&update, BundleKind::Nsis, false)?;
+                    let path = stage_verified_installer(&verified)?;
+                    Command::new(&path)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch installer: {e}"))?;
+                    Ok::<_, String>(())
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = job.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = None;
+                        this.notice = match result {
+                            Ok(()) => Notice::Good(format!(
+                                "Launching FolderPainter v{ver} installer. Close FolderPainter if prompted."
+                            )),
+                            Err(err) => Notice::Warn(err),
+                        };
                         cx.notify();
                     });
                 })
@@ -129,43 +260,97 @@ impl AboutAction {
 }
 
 impl Studio {
+    pub(crate) fn auto_check_updates(&mut self, cx: &mut Context<Self>) {
+        if !should_auto_check_updates(&self.settings, self.update_checked_startup) {
+            return;
+        }
+        self.update_checked_startup = true;
+        let portable = self.portable;
+        let job = cx.background_spawn(async move { check_latest_update(false, portable) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(update)) = job.await {
+                let _ = this.update(cx, |this, cx| {
+                    let ver = update.version.to_string();
+                    this.available_update = Some(update);
+                    if matches!(this.notice, Notice::Quiet) {
+                        this.notice = Notice::Good(format!(
+                            "Update available: FolderPainter v{ver} (Settings -> About)."
+                        ));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn about_section(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let build = version_line(option_env!("FOLDERPAINTER_BUILD_SHA"), true);
+        let update_label = self
+            .available_update
+            .as_ref()
+            .map(|u| format!("Update to v{}", u.version));
         let control = |action: AboutAction| {
-            let (id, name, accessible, external) = match action {
+            let (id, name, accessible, external, primary) = match action {
                 AboutAction::Copy => (
                     "about-copy",
-                    self.tr("Copy build info"),
-                    self.tr("Copy build info"),
+                    self.tr("Copy build info").to_owned(),
+                    self.tr("Copy build info").to_owned(),
+                    false,
                     false,
                 ),
                 AboutAction::Licenses => (
                     "about-licenses",
-                    self.tr("Licenses & credits"),
-                    self.tr("Licenses & credits"),
+                    self.tr("Licenses & credits").to_owned(),
+                    self.tr("Licenses & credits").to_owned(),
+                    false,
                     false,
                 ),
                 AboutAction::CheckUpdates => (
                     "about-check-updates",
-                    self.tr("Check for updates"),
-                    self.tr("Check for updates"),
+                    self.tr("Check for updates").to_owned(),
+                    self.tr("Check for updates").to_owned(),
+                    false,
                     false,
                 ),
+                AboutAction::InstallUpdate => {
+                    let text = update_label
+                        .clone()
+                        .unwrap_or_else(|| "Update now".to_owned());
+                    let accessible = if self.portable {
+                        format!("{text} (opens Releases page)")
+                    } else {
+                        format!("{text} (downloads, verifies signature, and runs installer)")
+                    };
+                    (
+                        "about-install-update",
+                        text,
+                        accessible,
+                        self.portable,
+                        true,
+                    )
+                }
                 AboutAction::Releases => (
                     "about-releases",
-                    self.tr("Open Releases"),
-                    self.tr("Open Releases"),
+                    self.tr("Open Releases").to_owned(),
+                    self.tr("Open Releases").to_owned(),
                     true,
+                    false,
                 ),
-                AboutAction::Repository => {
-                    ("about-github", "GitHub ↗", "FolderPainter on GitHub", true)
-                }
+                AboutAction::Repository => (
+                    "about-github",
+                    "GitHub ↗".to_owned(),
+                    "FolderPainter on GitHub".to_owned(),
+                    true,
+                    false,
+                ),
                 AboutAction::Issue => (
                     "about-issue",
-                    "Report an issue ↗",
-                    "Report an issue on GitHub",
+                    "Report an issue ↗".to_owned(),
+                    "Report an issue on GitHub".to_owned(),
                     true,
+                    false,
                 ),
             };
             div()
@@ -181,18 +366,28 @@ impl Studio {
                 .h(px(34.))
                 .px(px(11.))
                 .border_1()
-                .border_color(rgb(t.edge))
+                .border_color(rgb(if primary { t.primary } else { t.edge }))
                 .rounded(px(9.))
                 .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(if primary {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .whitespace_nowrap()
-                .bg(rgb(t.surface))
-                .text_color(rgb(if external { t.accent } else { t.ink }))
+                .bg(rgb(if primary { t.primary } else { t.surface }))
+                .text_color(rgb(if primary {
+                    t.primary_text
+                } else if external {
+                    t.accent
+                } else {
+                    t.ink
+                }))
                 .when(self.busy.is_none(), |el| {
                     el.focusable()
                         .tab_index(0)
                         .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(t.soft)))
+                        .hover(move |s| s.bg(rgb(if primary { t.accent } else { t.soft })))
                         .active(move |s| s.bg(rgb(t.tint)))
                         .focus_visible(move |s| s.shadow(vec![review::modal_focus_ring(t)]))
                         // GPUI dispatches a click for focused Enter/Space and
@@ -241,6 +436,9 @@ impl Studio {
             .child(
                 row()
                     .flex_wrap()
+                    .when(self.available_update.is_some(), |el| {
+                        el.child(control(AboutAction::InstallUpdate))
+                    })
                     .child(control(AboutAction::CheckUpdates))
                     .child(control(AboutAction::Releases))
                     .child(control(AboutAction::Licenses))
@@ -310,5 +508,16 @@ mod tests {
             format_update_notice(i18n::AppLanguage::En, Err("network error".into())),
             Notice::Warn(msg) if msg == "network error"
         ));
+    }
+
+    #[test]
+    fn auto_check_gate_respects_preference_offline_lock_and_once_per_session() {
+        let mut settings = LibrarySettings::default();
+        assert!(!should_auto_check_updates(&settings, false));
+        settings.disable_all_online_providers = false;
+        assert!(should_auto_check_updates(&settings, false));
+        assert!(!should_auto_check_updates(&settings, true));
+        settings.auto_check_updates = false;
+        assert!(!should_auto_check_updates(&settings, false));
     }
 }

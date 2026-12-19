@@ -599,6 +599,7 @@ impl Studio {
             Cmd::Theme(_)
             | Cmd::Language(_)
             | Cmd::FocusContrast
+            | Cmd::AutoCheckUpdates
             | Cmd::SkipDuplicates
             | Cmd::ImportRecursive => {
                 if matches!(cmd, Cmd::Language(_)) {
@@ -610,6 +611,9 @@ impl Studio {
                     Cmd::Language(lang) => settings.language = lang.code().into(),
                     Cmd::FocusContrast => {
                         settings.high_contrast_focus = !settings.high_contrast_focus
+                    }
+                    Cmd::AutoCheckUpdates => {
+                        settings.auto_check_updates = !settings.auto_check_updates
                     }
                     Cmd::SkipDuplicates => {
                         settings.default_skip_duplicates = !settings.default_skip_duplicates

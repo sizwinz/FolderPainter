@@ -147,6 +147,8 @@ struct Studio {
     notice: Notice,
     busy: Option<&'static str>,
     can_cancel: bool,
+    available_update: Option<folderpainter_core::updater::AvailableUpdate>,
+    update_checked_startup: bool,
     settings_tab: SettingsTab,
     lang_menu_open: bool,
     theme: Theme,
@@ -340,6 +342,8 @@ impl Studio {
             notice: Notice::Quiet,
             busy: None,
             can_cancel: false,
+            available_update: None,
+            update_checked_startup: false,
             settings_tab: SettingsTab::General,
             lang_menu_open: false,
             theme: Theme::new(false, false),
@@ -395,6 +399,7 @@ impl Studio {
                         {
                             this.go(page, cx);
                         }
+                        this.auto_check_updates(cx);
                     }
                     Err(e) => {
                         this.notice = Notice::Warn(format!("Couldn't open your library: {e}"))

@@ -1,6 +1,6 @@
 [package]
 name = "folderpainter"
-version = "0.5.1"
+version = "0.5.2"
 description = "Custom Folder Icons for Windows"
 authors = ["FolderPainter Team"]
 edition = "2024"
