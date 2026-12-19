@@ -36,8 +36,7 @@ Prefer not to install anything? Download the `-portable.zip`, extract it, and op
 
 Your saved icons, designer, and built-in artwork work offline. The Community Gallery needs internet to fetch new icons. [Privacy and network details](docs/privacy-and-network.md).
 
-<details>
-<summary>More screenshots</summary>
+---
 
 | Create an icon | Browse saved icons |
 | --- | --- |
@@ -45,7 +44,7 @@ Your saved icons, designer, and built-in artwork work offline. The Community Gal
 | **Community Gallery** | **Offline Symbols** |
 | ![Community Gallery browsing Sameera’s folder icons](docs/screenshots/gallery.png) | ![Offline Symbols browser](docs/screenshots/offline-icons.png) |
 
-</details>
+---
 
 ## Help and credits
 
