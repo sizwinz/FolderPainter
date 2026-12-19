@@ -110,6 +110,27 @@ impl Studio {
         }
         cx.notify();
     }
+    pub(super) fn select_library_ids(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let mut truncated = false;
+        for id in ids {
+            if self.library_admin.selected.contains(&id) {
+                continue;
+            }
+            if self.library_admin.selected.len() >= 250 {
+                truncated = true;
+                break;
+            }
+            self.library_admin.selected.insert(id);
+        }
+        if truncated {
+            self.notice = Notice::Hint("Organize up to 250 icons at a time.".into());
+        }
+        cx.notify();
+    }
+    pub(super) fn clear_library_selection(&mut self, cx: &mut Context<Self>) {
+        self.library_admin.selected.clear();
+        cx.notify();
+    }
     fn name_library_item(&mut self, item: NameItem, w: &mut Window, cx: &mut Context<Self>) {
         let (title, cur, detail) = match &item {
             NameItem::NewCollection => ("New collection", "", Some("")),

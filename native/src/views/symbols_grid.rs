@@ -60,11 +60,6 @@ impl Studio {
                         self.page == Page::Packs && section == Section::Symbols,
                     ),
                     (
-                        "Packs",
-                        Cmd::Section(Section::Packs),
-                        self.page == Page::Packs && section == Section::Packs,
-                    ),
-                    (
                         "Credits",
                         Cmd::Section(Section::Notices),
                         self.page == Page::Packs && section == Section::Notices,
@@ -114,19 +109,145 @@ impl Studio {
                 .child(match section {
                     Section::Packs => self.packs_view(cx),
                     Section::Symbols => self.symbol_browser(cx),
-                    Section::Notices => self.catalog_notices(),
+                    Section::Notices => self.catalog_notices(cx),
                 }),
         };
         column().flex_none().child(header).child(content)
     }
-    fn catalog_notices(&self) -> Div {
-        let mut list=column().gap(px(13.)).flex_none()
-            .child(self.hint("The included symbols work offline. Each saved symbol includes its original source and license."));
+    fn catalog_notices(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let mut list = column().gap(px(13.)).flex_none().child(self.hint(
+            "The included symbols work offline. Each saved symbol includes its original source and license.",
+        ));
         for (title, notice) in catalog::license_notices() {
             list = list
                 .child(self.divider())
                 .child(label(title).font_weight(FontWeight::SEMIBOLD))
-                .child(self.hint(notice));
+                .child(self.hint(notice).whitespace_normal());
+        }
+        let external_link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(text)
+                .aria_description("Opens in your browser")
+                .focusable()
+                .tab_index(0)
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_size(px(12.5))
+                .text_color(rgb(t.accent))
+                .hover(move |s| s.bg(rgb(t.tint)).border_color(rgb(t.edge)))
+                .focus_visible(move |s| s.border_color(rgb(t.focus)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)))
+                .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                    if !event.is_held
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.open_url(url);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(text)
+                .child(glyph(Glyph::External, t.accent, 12.))
+        };
+        struct CreditLink {
+            id: &'static str,
+            text: &'static str,
+            url: &'static str,
+        }
+        struct CommunityCredit {
+            title: &'static str,
+            status: &'static str,
+            links: &'static [CreditLink],
+            detail: &'static str,
+        }
+        let community_sources = [
+            CommunityCredit {
+                title: "Sameera’s Folder Icons (sameerasw/folder-icons)",
+                status: "CC0-1.0 · Approved via email (2026-12-16) · Fetched on demand from GitHub",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-sameera-repo",
+                        text: "github.com/sameerasw/folder-icons",
+                        url: "https://github.com/sameerasw/folder-icons",
+                    },
+                    CreditLink {
+                        id: "credit-link-sameera-site",
+                        text: "sameerasw.com/icons/categories",
+                        url: "https://www.sameerasw.com/icons/categories",
+                    },
+                ],
+                detail: "Credits: Sameera and community contributors (including Pyncro, FadeMind, PonkoKobo, akshayatam, Arnab11, chandrakant07-agr, and ionuttbara). Third-party brand logos remain subject to their owners’ trademarks.",
+            },
+            CommunityCredit {
+                title: "Folder11 (icon11-community/Folder11 & Folder-Ico)",
+                status: "No formal license · Personal-use upstream README · Redistribution permission pending",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-folder11-src",
+                        text: "github.com/icon11-community/Folder11",
+                        url: "https://github.com/icon11-community/Folder11",
+                    },
+                    CreditLink {
+                        id: "credit-link-folder11-ico",
+                        text: "github.com/icon11-community/Folder-Ico",
+                        url: "https://github.com/icon11-community/Folder-Ico",
+                    },
+                ],
+                detail: "Credits: JangOetama, nouvist, iop666, and 60+ contributors listed in Folder11.json. Not bundled in FolderPainter and not exportable inside .folderpack archives. Underlying logos belong to their respective owners.",
+            },
+            CommunityCredit {
+                title: "Minecraft11 (dalps/minecraft11)",
+                status: "CC0-1.0 · Unofficial fan pack · Mojang textures disclaimer",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-minecraft11-repo",
+                        text: "github.com/dalps/minecraft11",
+                        url: "https://github.com/dalps/minecraft11",
+                    },
+                    CreditLink {
+                        id: "credit-link-minecraft11-site",
+                        text: "dalp.io",
+                        url: "https://dalp.io",
+                    },
+                ],
+                detail: "Credits: Federico Dal Pio Luogo (dalps). Underlying Minecraft textures belong to Mojang Studios. Not bundled in FolderPainter and not exportable inside .folderpack archives.",
+            },
+        ];
+        list = list
+            .child(self.divider())
+            .child(heading("Community Gallery"))
+            .child(
+                self.hint(
+                    "Community icons are not bundled with FolderPainter. When you opt into a source in Icons & Packs → Community, icons are fetched directly from their public GitHub repositories.",
+                )
+                .whitespace_normal(),
+            );
+        for source in community_sources {
+            let mut link_row = row().flex_wrap().gap(px(6.)).child(self.hint("Source:"));
+            for link in source.links {
+                link_row = link_row.child(external_link(link.id, link.text, link.url));
+            }
+            list = list
+                .child(self.divider())
+                .child(label(source.title).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    self.hint(source.status)
+                        .text_color(rgb(t.accent))
+                        .whitespace_normal(),
+                )
+                .child(link_row)
+                .child(self.hint(source.detail).whitespace_normal());
         }
         list
     }

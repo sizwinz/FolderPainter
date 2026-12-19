@@ -10,17 +10,19 @@ use crate::storage::{db::StorageStore, paths::AppPaths};
 pub enum ClassicSurface {
     Absent,
     Current,
+    Outdated,
     NeedsRepair,
 }
 
 #[cfg(any(windows, test))]
 impl ClassicSurface {
     /// A guard against an already uncertain registration, not an ownership
-    /// proof. Current only means the expected values and assets were observed.
+    /// proof. Current and Outdated both verified the FolderPainter v2 manifest
+    /// and registry readback (Outdated only lacks newer values like Position=Top).
     fn existing_before_change(self) -> Result<bool, String> {
         match self {
             Self::Absent => Ok(false),
-            Self::Current => Ok(true),
+            Self::Current | Self::Outdated => Ok(true),
             Self::NeedsRepair => Err(
                 "FolderPainter couldn't verify the existing Classic menu. Its registration, icons and preferences were left unchanged.".into(),
             ),
@@ -29,10 +31,10 @@ impl ClassicSurface {
 }
 
 #[cfg(any(windows, test))]
-fn inspect_classic<M>(
+fn inspect_classic_state<M>(
     any_keys: Result<bool, String>,
     read_prior: impl FnOnce() -> Result<Option<M>, String>,
-    check_prior: impl FnOnce(M) -> Result<bool, String>,
+    classify_prior: impl FnOnce(M) -> Result<ClassicSurface, String>,
 ) -> Result<ClassicSurface, String> {
     if !any_keys? {
         return Ok(ClassicSurface::Absent);
@@ -42,10 +44,22 @@ fn inspect_classic<M>(
     let Some(prior) = read_prior()? else {
         return Ok(ClassicSurface::NeedsRepair);
     };
-    Ok(if check_prior(prior)? {
-        ClassicSurface::Current
-    } else {
-        ClassicSurface::NeedsRepair
+    classify_prior(prior)
+}
+
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+fn inspect_classic<M>(
+    any_keys: Result<bool, String>,
+    read_prior: impl FnOnce() -> Result<Option<M>, String>,
+    check_prior: impl FnOnce(M) -> Result<bool, String>,
+) -> Result<ClassicSurface, String> {
+    inspect_classic_state(any_keys, read_prior, |prior| {
+        Ok(if check_prior(prior)? {
+            ClassicSurface::Current
+        } else {
+            ClassicSurface::NeedsRepair
+        })
     })
 }
 

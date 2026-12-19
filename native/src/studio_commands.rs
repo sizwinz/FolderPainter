@@ -280,6 +280,8 @@ impl Studio {
                 self.library_admin.selected.clear();
                 self.library_admin.review = None;
             }
+            Cmd::SelectLibraryIds(ids) => self.select_library_ids(ids, cx),
+            Cmd::ClearLibrarySelection => self.clear_library_selection(cx),
             Cmd::BeginLibraryEdit(begin) => self.begin_library_edit(begin, window, cx),
             Cmd::LibraryDestination(id) => {
                 if let Some(library_admin::Form::Collection { destination, .. }) =
@@ -587,11 +589,16 @@ impl Studio {
                     self.busy = Some("Stopping safely…");
                 }
             }
+            Cmd::ToggleLanguageMenu => self.lang_menu_open = !self.lang_menu_open,
+            Cmd::CloseLanguageMenu => self.lang_menu_open = false,
             Cmd::Theme(_)
             | Cmd::Language(_)
             | Cmd::FocusContrast
             | Cmd::SkipDuplicates
             | Cmd::ImportRecursive => {
+                if matches!(cmd, Cmd::Language(_)) {
+                    self.lang_menu_open = false;
+                }
                 let mut settings = self.settings.clone();
                 match cmd {
                     Cmd::Theme(name) => settings.theme = name.into(),
@@ -629,6 +636,9 @@ impl Studio {
                     _ => Modal::Notice(self.notice.text().to_owned()),
                 };
                 self.open_modal(modal, window, cx)
+            }
+            Cmd::CancelReview if self.page == Page::Settings && self.lang_menu_open => {
+                self.lang_menu_open = false;
             }
             Cmd::CancelReview if self.placement_edit.is_some() => {
                 self.placement_edit = None;

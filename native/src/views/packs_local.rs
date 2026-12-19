@@ -55,14 +55,28 @@ impl Studio {
                     .justify_between()
                     .flex_wrap()
                     .child(heading(self.tr("Packs")))
-                    .child(self.button(
-                        cx,
-                        "open-pack",
-                        self.tr("Open .folderpack…"),
-                        Cmd::Pick(Pick::LocalPack),
-                        Style::Normal,
-                        true,
-                    )),
+                    .child(
+                        row()
+                            .flex_none()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(self.button(
+                                cx,
+                                "open-pack",
+                                self.tr("Open .folderpack…"),
+                                Cmd::Pick(Pick::LocalPack),
+                                Style::Normal,
+                                true,
+                            ))
+                            .child(self.button(
+                                cx,
+                                "back-to-my-icons",
+                                self.tr("My Icons"),
+                                Cmd::Go(Page::Library),
+                                Style::Normal,
+                                true,
+                            )),
+                    ),
             )
             .child(label(self.tr("Installed")).font_weight(FontWeight::SEMIBOLD));
         if self.pack_hub.installed.is_empty() && self.packs.offline.is_empty() {
@@ -167,58 +181,9 @@ impl Studio {
                 row().child(items.flex_1()),
             ));
         }
-        body = body.child(label(self.tr("Available")).font_weight(FontWeight::SEMIBOLD));
-        let mut available = 0;
-        for (i, p) in self.packs.items.iter().enumerate() {
-            if self
-                .pack_hub
-                .installed
-                .iter()
-                .any(|installed| installed.pack_id == p.id)
-            {
-                continue;
-            }
-            available += 1;
-            let (status, action, command) = if p.update_available {
-                (
-                    self.tr("Update available"),
-                    self.tr("Update"),
-                    Cmd::Install(p.id.clone()),
-                )
-            } else if p.installed_version.is_some() {
-                (
-                    self.tr("Installed"),
-                    self.tr("Browse artwork"),
-                    Cmd::Go(Page::Gallery),
-                )
-            } else {
-                (
-                    self.tr("Not installed"),
-                    self.tr("Install"),
-                    Cmd::Install(p.id.clone()),
-                )
-            };
-            body = body.child(
-                self.pack_card(
-                    p.name.clone(),
-                    status,
-                    format!(
-                        "{} · {} · {}",
-                        icons(p.icon_count),
-                        p.author_name,
-                        p.license_id
-                    ),
-                    row().child(self.button(cx, ("pack", i), action, command, Style::Normal, true)),
-                )
-                .child(self.hint(&p.description))
-                .when_some(from_url(&p.preview_data_url), |card, pic| {
-                    card.child(img(pic).w(px(107.)).h(px(76.)).flex_none())
-                }),
-            );
-        }
-        if available == 0 {
-            body = body.child(self.hint("No additional built-in packs available."));
-        }
+        body = body.child(
+            self.hint("Built-in starter packs are already available under Starter & Pack Artwork."),
+        );
         body
     }
 

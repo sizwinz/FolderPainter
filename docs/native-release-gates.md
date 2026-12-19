@@ -199,3 +199,10 @@ command can drive one verified, same-language MSI major upgrade in a
 disposable VM. [Instructions and limits](native-update-preflight.md#private-msi-install-handoff-not-enabled-in-normal-builds).
 No signed Windows VM installation, profile migration, rollback, public update,
 NSIS/portable handoff or in-app update is certified by this implementation.
+
+## v0.5.0 release decision (2026-12-19)
+
+- **Explicit user approval:** Sahaj approved releasing `v0.5.0` (Rust/GPUI) to `main` on `2026-12-19`, including `installed-shell,personal-community-testing` (`Sameera`, `Folder11`, and `Minecraft11` fetched on demand with zero bundled binaries, per-source opt-in, credits with clickable source links, and non-exportable `.folderpack` guards).
+- **Local desktop verification completed by user:** `P1`-`P3` preview on Windows 11 Home Single Language Build `26300` (64-bit), `100%`/`150%`/`200%` DPI, online update check, and iterative local `v0.5.0` testing of `My Icons` grid/favorites/Organize selection, floating **Language** dropdown, **Credits** links, and Classic Explorer `Outdated` -> `Repair / Refresh` (`Position=Top`).
+- **Gates waived / unrun (disclosed honestly):** Disposable Windows 10/11 VM gates `R1`-`R5` (cold VM rollback, live Modern sparse MSIX installer upgrade, real process-kill/power-loss during Apply/Undo/Redo, Win10 VM, and IME at `200%`) were not executed; the user explicitly waived them to publish `v0.5.0`.
+- **Upgrade caveat:** Users upgrading via NSIS must leave `"Delete application data"` unchecked during `"Uninstall before installing"` and should back up `%LocalAppData%\com.folderpainter.app` first.

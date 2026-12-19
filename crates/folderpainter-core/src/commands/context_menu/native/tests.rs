@@ -156,6 +156,11 @@ fn current_manifest_plans_real_folder_and_background_verbs_without_registration(
                 && entry.name.as_deref() == Some("MUIVerb")
                 && entry.value == ClassicValue::Text("My folder designs".into())
         }));
+        assert!(plan.values.iter().any(|entry| {
+            &entry.key == key
+                && entry.name.as_deref() == Some("Position")
+                && entry.value == ClassicValue::Text("Top".into())
+        }));
     }
     assert!(plan.matches(|_| Ok(true)).unwrap());
     assert!(
@@ -233,6 +238,24 @@ fn an_empty_v2_manifest_cannot_be_reported_as_a_working_menu() {
         items: Vec::new(),
     };
     assert!(classic_plan(CLASSES_BASE, &manifest).is_err());
+}
+
+#[test]
+fn outdated_classic_allows_user_refresh_while_needs_repair_stays_blocked() {
+    let mut prior = observed(MenuPreference::Classic);
+    prior.classic = ClassicSurface::Outdated;
+    assert_eq!(
+        plan(&prior, Request::User(NativeExplorerAction::RefreshMenu)),
+        Ok(Plan::WriteClassic { remember: false })
+    );
+    assert_eq!(
+        plan(&prior, Request::User(NativeExplorerAction::DisableClassic)),
+        Ok(Plan::RemoveClassic { remember: true })
+    );
+    assert_eq!(
+        plan(&prior, Request::User(NativeExplorerAction::EnableClassic)),
+        Ok(Plan::WriteClassic { remember: true })
+    );
 }
 
 #[test]

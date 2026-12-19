@@ -5,14 +5,17 @@ use super::{
     ClassicSurface, MenuPreference, NativeExplorerOutcome, NativeExplorerStatus,
     NativeInstallerHook, Observed, Plan, Request,
     classic_assets::{restore_swapped_assets, swap_staged_assets},
-    inspect_classic, plan, preference,
+    inspect_classic_state, plan, preference,
 };
 use crate::{
     commands::context_menu::{
         CLASSES_BASE, ContextMenuManifest, ContextMenuSettings, SHELL_EXT_DLL_NAME,
         build_manifest_with_config, is_dev_executable, is_win11_modern_registered, is_windows_11,
         manifest::build_manifest_staged_with_config,
-        registry::{ClassicRegistrySnapshot, classic_plan, has_owned_classic_keys},
+        registry::{
+            ClassicRegistrySnapshot, classic_plan, classic_plan_without_position,
+            has_owned_classic_keys,
+        },
         remove_classic_registry_under, save_settings_to_path,
     },
     shell::{attributes::is_reparse_point_or_symlink, notify},
@@ -117,7 +120,7 @@ impl Install {
     }
 
     fn classic(&self) -> Result<ClassicSurface, String> {
-        inspect_classic(
+        inspect_classic_state(
             has_owned_classic_keys(),
             || self.menu(),
             |menu| {
@@ -134,13 +137,23 @@ impl Install {
                             && local_path(file).is_ok()
                             && file.is_file()
                     });
-                Ok(menu.version == 2
-                    && same_path(Path::new(&menu.exe_path), &self.exe)
-                    && assets_complete
-                    && match classic_plan(CLASSES_BASE, &menu) {
-                        Ok(expected) => expected.readback()?,
-                        Err(_) => false,
-                    })
+                if menu.version != 2
+                    || !same_path(Path::new(&menu.exe_path), &self.exe)
+                    || !assets_complete
+                {
+                    return Ok(ClassicSurface::NeedsRepair);
+                }
+                if let Ok(expected) = classic_plan(CLASSES_BASE, &menu)
+                    && expected.readback()?
+                {
+                    return Ok(ClassicSurface::Current);
+                }
+                if let Ok(legacy) = classic_plan_without_position(CLASSES_BASE, &menu)
+                    && legacy.readback()?
+                {
+                    return Ok(ClassicSurface::Outdated);
+                }
+                Ok(ClassicSurface::NeedsRepair)
             },
         )
     }

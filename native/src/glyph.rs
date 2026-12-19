@@ -26,7 +26,10 @@ pub enum Glyph {
     Sticker,
     Label,
     Star,
+    StarFilled,
     Chevron,
+    ChevronDown,
+    ChevronUp,
     External,
 }
 
@@ -73,21 +76,33 @@ impl Glyph {
                 r#"<path d="M12.8 20.4h-1.6a8.4 8.4 0 0 1 0-16.8h1.6a7.6 7.6 0 0 1 7.6 7.6v1.6l-7.6 7.6Zm0 0v-4.9a2.7 2.7 0 0 1 2.7-2.7h4.9M8.1 12.9c.7 1 1.6 1.5 2.7 1.6m-2.7-5h.1m4.6 0h.1"/>"#
             }
             Self::Label => r#"<path d="M5.5 6.3V4.9h13v1.4M12 5v14.1m-3.4 0h6.8"/>"#,
-            Self::Star => {
+            Self::Star | Self::StarFilled => {
                 r#"<path d="m12 3.9 2.5 5 5.6.8-4.1 3.9 1 5.7-5-2.7-5 2.7 1-5.7-4.1-3.9 5.6-.8L12 3.9Z"/>"#
             }
             Self::External => {
                 r#"<path d="M13.3 4.5h6.2v6.2m-.3-5.9-8.4 8.4M9.5 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3.5"/>"#
             }
             Self::Chevron => r#"<path d="m9 6.4 5.7 5.6L9 17.6"/>"#,
+            Self::ChevronDown => r#"<path d="m6.4 9.5 5.6 5.6 5.6-5.6"/>"#,
+            Self::ChevronUp => r#"<path d="m6.4 14.5 5.6-5.6 5.6 5.6"/>"#,
         }
     }
 
     fn svg(self, color: u32) -> Vec<u8> {
         // GPUI’s 2× SVG rasterization keeps the same 24-unit stroke proportions at all toolbar sizes.
+        let masked = color & 0x00ff_ffff;
+        let fill = if self == Self::StarFilled {
+            format!("#{masked:06x}")
+        } else {
+            "none".into()
+        };
+        let stroke_width = if self == Self::StarFilled {
+            "1.5"
+        } else {
+            "1.8"
+        };
         format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g stroke="#{color:06x}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">{geometry}</g></svg>"##,
-            color = color & 0x00ff_ffff,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g stroke="#{masked:06x}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round" fill="{fill}">{geometry}</g></svg>"##,
             geometry = self.geometry(),
         )
         .into_bytes()
@@ -150,7 +165,10 @@ mod tests {
             Glyph::Sticker,
             Glyph::Label,
             Glyph::Star,
+            Glyph::StarFilled,
             Glyph::Chevron,
+            Glyph::ChevronDown,
+            Glyph::ChevronUp,
         ] {
             let image = renderer.render_single_frame(&id.svg(0x75bdab), 1.).unwrap();
             assert_eq!(image.size(0), Size::new(DevicePixels(48), DevicePixels(48)));

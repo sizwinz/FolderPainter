@@ -61,6 +61,8 @@ pub(super) enum Cmd {
     Filter(Filter),
     LibraryPage(usize),
     ToggleLibraryOrganize,
+    SelectLibraryIds(Vec<String>),
+    ClearLibrarySelection,
     BeginLibraryEdit(library_admin::Begin),
     LibraryDestination(String),
     ConfirmLibraryReview,
@@ -124,6 +126,8 @@ pub(super) enum Cmd {
     Recover(String),
     Cancel,
     Theme(&'static str),
+    ToggleLanguageMenu,
+    CloseLanguageMenu,
     Language(crate::i18n::AppLanguage),
     FocusContrast,
     SkipDuplicates,
@@ -153,7 +157,7 @@ pub(super) struct Packs {
 pub(super) fn from_url(s: &str) -> Option<Picture> {
     NativeBridge::decode_preview(s).ok().map(picture)
 }
-pub(super) const PAGE_SIZE: usize = 16;
+pub(super) const PAGE_SIZE: usize = 24;
 
 #[derive(Clone, Copy)]
 pub(super) struct SliderDrag {

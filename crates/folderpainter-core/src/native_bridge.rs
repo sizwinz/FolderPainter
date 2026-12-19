@@ -146,6 +146,11 @@ impl NativeBridge {
         })
     }
 
+    #[cfg(feature = "personal-community-testing")]
+    pub fn enable_personal_community(&mut self) {
+        self.personal_community_lab = true;
+    }
+
     fn store(&self) -> &StorageStore {
         &self.service.store
     }

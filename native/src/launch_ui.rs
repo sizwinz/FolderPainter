@@ -46,7 +46,11 @@ impl Profile {
     pub(super) fn open(self) -> Result<NativeBridge, String> {
         #[cfg(feature = "installed-shell")]
         {
-            NativeBridge::open_with_paths(self.paths)
+            #[cfg_attr(not(feature = "personal-community-testing"), allow(unused_mut))]
+            let mut bridge = NativeBridge::open_with_paths(self.paths)?;
+            #[cfg(feature = "personal-community-testing")]
+            bridge.enable_personal_community();
+            Ok(bridge)
         }
         #[cfg(not(feature = "installed-shell"))]
         {
@@ -55,11 +59,32 @@ impl Profile {
     }
 }
 
-// Deliberate production admission barrier. Not a build flag, filename, CLI
-// switch, portable.ini or environment variable can substitute for verification.
-// A fixture-only lab admission is NOT evidence of a safe installed upgrade.
-fn authorize_installed_profile(_paths: &AppPaths) -> Result<(), String> {
-    Err("Installed startup is disabled until the upgrade and recovery checks are approved.".into())
+// Local v0.5.0 candidate cutover: admit only the real profile resolved by
+// AppPaths::default_local() (never synthetic/test paths). Preview builds without
+// `installed-shell` remain isolated.
+fn authorize_installed_profile(paths: &AppPaths) -> Result<(), String> {
+    #[cfg(feature = "installed-shell")]
+    {
+        if !cfg!(windows) {
+            return Err("The installed shell is Windows-only.".into());
+        }
+        let default = AppPaths::default_local()?;
+        if paths.data_root != default.data_root
+            || paths.legacy_root != default.legacy_root
+            || paths.portable_ini_path != default.portable_ini_path
+        {
+            return Err("Installed admission refused a non-default profile path.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "installed-shell"))]
+    {
+        let _ = paths;
+        Err(
+            "Installed startup is disabled until the upgrade and recovery checks are approved."
+                .into(),
+        )
+    }
 }
 
 pub(super) struct Session {

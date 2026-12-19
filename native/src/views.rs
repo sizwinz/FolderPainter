@@ -245,6 +245,7 @@ impl Studio {
             .gap(px(6.))
             .when(style != Style::Ghost, |el| el.bg(rgb(bg)))
             .when(style == Style::Normal, |el| el.border_color(rgb(t.edge)))
+            .when(style == Style::Active, |el| el.border_color(rgb(t.hover)))
             .text_color(rgb(fg))
             .whitespace_nowrap()
             .text_size(px(13.))
@@ -708,6 +709,23 @@ impl Render for Studio {
             }))
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)
+            .when(
+                self.lang_menu_open && self.page == Page::Settings && self.modal.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .id("language-menu-dismiss")
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.command(Cmd::CloseLanguageMenu, w, cx);
+                                }),
+                            ),
+                    )
+                },
+            )
             .when_some(self.modal.as_ref(), |el, modal| match modal {
                 Modal::Legacy(review) => el.child(legacy_review::dialog(cx, self, review, compact)),
                 Modal::Import(request) => el.child(review::dialog(

@@ -602,6 +602,23 @@ pub(super) fn classic_plan(
     base_classes_key: &str,
     manifest: &ContextMenuManifest,
 ) -> Result<ClassicPlan, String> {
+    classic_plan_inner(base_classes_key, manifest, true)
+}
+
+#[cfg(windows)]
+pub(super) fn classic_plan_without_position(
+    base_classes_key: &str,
+    manifest: &ContextMenuManifest,
+) -> Result<ClassicPlan, String> {
+    classic_plan_inner(base_classes_key, manifest, false)
+}
+
+#[cfg(any(windows, test))]
+fn classic_plan_inner(
+    base_classes_key: &str,
+    manifest: &ContextMenuManifest,
+    include_position: bool,
+) -> Result<ClassicPlan, String> {
     if manifest.exe_path.is_empty()
         || manifest.exe_path.contains('"')
         || manifest.exe_path.ends_with(['/', '\\'])
@@ -835,6 +852,9 @@ pub(super) fn classic_plan(
         plan.text(&key, Some("Icon"), &manifest.app_icon_path)?;
         plan.text(&key, Some("ExtendedSubCommandsKey"), &subcommands_rel)?;
         plan.text(&key, Some("MultiSelectModel"), "Player")?;
+        if include_position {
+            plan.text(&key, Some("Position"), "Top")?;
+        }
     }
     Ok(plan)
 }

@@ -1,8 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(all(feature = "installed-shell", feature = "personal-community-testing"))]
-compile_error!("Personal community testing cannot be combined with installed-shell.");
-
 #[cfg(all(
     feature = "msi-rehearsal",
     any(feature = "installed-shell", feature = "personal-community-testing")
@@ -148,6 +145,7 @@ struct Studio {
     notice: Notice,
     busy: Option<&'static str>,
     can_cancel: bool,
+    lang_menu_open: bool,
     theme: Theme,
     slider: Option<SliderDrag>,
 }
@@ -338,6 +336,7 @@ impl Studio {
             notice: Notice::Quiet,
             busy: None,
             can_cancel: false,
+            lang_menu_open: false,
             theme: Theme::new(false, false),
             slider: None,
         };
@@ -1476,6 +1475,7 @@ impl Studio {
         }
         self.explorer_status = None;
         self.explorer_review = None;
+        self.lang_menu_open = false;
         if p != Page::History {
             self.history_cards.task = None;
         }
