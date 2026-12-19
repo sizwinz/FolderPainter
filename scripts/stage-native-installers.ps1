@@ -65,7 +65,8 @@ Copy-Item public/catalog/licenses/Tabler-LICENSE,public/catalog/licenses/Lucide-
 # Bundle-only: the pinned Tauri CLI handles NSIS/WiX metadata and hooks, not
 # the frontend. Do not rebuild the legacy GUI or patch the staged native PE.
 $overlay = Join-Path $work 'bundle-config.json'
-'{"bundle":{"createUpdaterArtifacts":false,"windows":{"webviewInstallMode":{"type":"skip"}}}}' |
+'# Tauri uses JSON Merge Patch: null drops the legacy bootstrapper-only option.
+'{"bundle":{"createUpdaterArtifacts":false,"windows":{"webviewInstallMode":{"type":"skip","silent":null}}}}' |
     Set-Content -LiteralPath $overlay -Encoding utf8NoBOM
 node ./node_modules/@tauri-apps/cli/tauri.js bundle --ci --no-sign --no-binary-patching --features tauri-shell --bundles nsis,msi --config $overlay
 if ($LASTEXITCODE) { throw 'Packaging failed' }
