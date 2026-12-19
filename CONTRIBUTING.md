@@ -1,124 +1,47 @@
 # Contributing to FolderPainter
 
-Thank you for your interest in contributing to FolderPainter. We welcome bug reports, feature requests, documentation improvements, and code contributions from the open-source community.
+Bug reports, translations, docs, and code are welcome. Start with the [issue tracker](https://github.com/sizwinz/FolderPainter/issues). For a bug, include the FolderPainter version, Windows version, installer or portable build, and steps to reproduce. Remove private folder paths from screenshots or logs.
 
-Please take a few moments to review these guidelines before submitting an issue or pull request.
+## Build and test locally
 
----
+FolderPainter is organized as a Cargo workspace:
 
-## Code of Conduct
+- `crates/folderpainter-core`: Shared storage, SQLite library, folder icon engine, `.folderpack` handling, Explorer registry/MSIX logic, Community Gallery client, and minisign updater verifier.
+- `native`: Native Rust / GPUI desktop app (`FolderPainter-GPUI`).
+- `src-tauri/shell-ext`: Windows 11 `IExplorerCommand` COM shell extension DLL.
+- `src-tauri` & `src`: Legacy CLI binary (`folderpainter-cli`), NSIS/WiX packaging configuration, canonical locale dictionaries (`src/lib/zh.ts`, `src/lib/locales/*.ts`), and legacy Tauri reference frontend.
 
-We are committed to providing a welcoming, productive, and harassment-free environment for all contributors regardless of experience level, background, or identity. Please maintain professional, respectful, and constructive communication in all issues, pull requests, and discussions.
+### Prerequisites (Windows)
 
----
+- Rust MSVC toolchain `1.100.1-x86_64-pc-windows-msvc` (required for `gpui-macros 0.3.0`)
+- Visual Studio C++ Build Tools with the Windows SDK
+- Node.js 22 (for contract/locale checks and Tauri NSIS/WiX bundler CLI)
+- Python 3.11+ (for packaging and Windows smoke verification scripts)
 
-## Getting Started
+### Common Commands
 
-### Prerequisites
-
-To build and run FolderPainter locally, ensure your workstation meets the following requirements:
-
-- **Operating System:** Windows 10 (Version 19041 or higher) or Windows 11 (x64 or ARM64)
-- **Node.js:** v18.0.0 or higher (LTS recommended)
-- **Rust:** v1.75.0 or higher (`rustup default stable`)
-- **Visual Studio C++ Build Tools:** Desktop development with C++ workload (required for MSVC linking)
-
-### Local Development Setup
-
-1. Fork the repository on GitHub:
-   `https://github.com/sizwinz/FolderPainter`
-
-2. Clone your fork locally:
-   ```powershell
-   git clone https://github.com/<your-username>/FolderPainter.git
-   cd FolderPainter
-   ```
-
-3. Install frontend dependencies:
-   ```powershell
-   npm install
-   ```
-
-4. Launch the application in development mode:
-   ```powershell
-   npm run tauri dev
-   ```
-
----
-
-## Architectural Guidelines
-
-FolderPainter maintains strict separation of concerns across two primary layers:
-
-### 1. Frontend (React 19 + TypeScript + Tailwind CSS v4)
-- **Type Safety:** Avoid `any`. Define robust interfaces in `src/lib/types.ts`.
-- **State Management:** Keep state centralized in custom hooks (`src/hooks/useFolderIcon.ts`, `src/hooks/useTheme.ts`).
-- **UI & UX Standards:** Maintain desktop and mobile viewport responsiveness. Adhere to modern minimalism with light/dark theme adaptability and subtle, translucent floating scrollbars.
-
-### 2. Backend (Rust + Win32 Shell API Bridge)
-- **Win32 Shell Invariants:** Any modification to folder appearances must preserve `desktop.ini` metadata, set `FILE_ATTRIBUTE_SYSTEM` on target folders, and dispatch `SHChangeNotify` (`SHCNE_UPDATEITEM`, `SHCNE_UPDATEDIR`, `SHCNE_ASSOCCHANGED`).
-- **Permanent Fixes:** Root-cause issues thoroughly. Never implement patch fixes, error suppressions, or band-aid solutions.
-- **Error Handling:** Return structured `Result<T, String>` from Tauri commands with informative, actionable error descriptions.
-
----
-
-## Verification and Testing
-
-Every contribution must pass all automated checks matching `.github/workflows/ci.yml` before being merged:
-
-### Backend Checks & Test Suites (Rust)
 ```powershell
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo fmt --manifest-path src-tauri/shell-ext/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo clippy --manifest-path src-tauri/shell-ext/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo test --manifest-path src-tauri/shell-ext/Cargo.toml
-```
-All unit and isolated E2E suites covering INI merging, procedural ICO generation, SQLite migrations, directory tree recursion, pack validation, CLI quoting, and undo/redo history must pass. Never modify real user directories or global registry hives inside automated tests.
+# Run the native GPUI app (with Explorer controls and all 3 Community sources)
+cargo +1.100.1-x86_64-pc-windows-msvc run --locked -p folderpainter-native --features installed-shell,personal-community-testing
 
-### Frontend Checks & Regression Tests (TypeScript, Vite & Node)
-```powershell
-npx tsc --noEmit
-npm run build
-npm run test:frontend
-```
-The TypeScript compiler (`tsc`), Vite production bundler, and Node frontend regression suite (`tests/frontend-regression.test.mjs`) must complete cleanly with zero errors.
+# Formatting and lints
+cargo +1.100.1-x86_64-pc-windows-msvc fmt --manifest-path Cargo.toml -- --check
+cargo +1.100.1-x86_64-pc-windows-msvc clippy --locked -p folderpainter-native --features installed-shell,personal-community-testing --all-targets -- -D warnings
 
-### Third-Party Asset & Style Rules
-- Only commit artwork, icons, fonts, or translations with verified MIT, ISC, Apache-2.0, or compatible open-source provenance documented in `docs/third-party-assets.md`.
-- Keep user-facing text in `src/lib/zh.ts` updated alongside English additions cleanly without introducing Unicode em dashes (`U+2014`).
+# Core, native, and shell extension tests
+cargo +1.100.1-x86_64-pc-windows-msvc test --locked -p folderpainter-native --features installed-shell,personal-community-testing
+cargo +1.100.1-x86_64-pc-windows-msvc test -p folderpainter-core --locked --features bundled-catalog,personal-community-testing --lib
+cargo +1.100.1-x86_64-pc-windows-msvc test --manifest-path src-tauri/shell-ext/Cargo.toml --locked
 
----
-
-## Git Commit Conventions
-
-We follow the Conventional Commits specification. Write clear, concise, and descriptive commit messages:
-
-- `feat:` Introduces a new user-facing feature or capability.
-- `fix:` Patches a bug or resolves an unexpected behavior.
-- `docs:` Documentation changes, README updates, or asset references.
-- `refactor:` Code improvements that do not alter external behavior.
-- `test:` Adding or updating automated tests.
-- `chore:` Tooling, dependency, or configuration updates.
-
-Example:
-```
-feat: add recursive subfolder icon application toggle
-fix: force Windows Explorer icon cache invalidation on undo
-docs: update architecture overview in README
+# Contract, locale parity, and packaging checks
+node --test tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs tests/release-version.test.mjs
+python -B scripts/test_verify_native_installer.py -v
+python -B native/tests/test_windows_smoke.py -v
 ```
 
----
+The current app lives in `native/` and shares behavior with the CLI through `crates/folderpainter-core/`. Keep legacy compatibility code in place unless its replacement is verified. The React/Tauri frontend is retained as a legacy reference; it is not where new GPUI UI work goes.
 
-## Pull Request Checklist
-
-Before opening a pull request, verify that:
-
-- [ ] The branch is created from `main` with a descriptive name (e.g. `feat/custom-icon-filters`).
-- [ ] Backend tests pass (`cargo test`).
-- [ ] Frontend builds cleanly with zero TypeScript errors (`npm run build`).
-- [ ] No temporary files, build artifacts (`dist/`, `target/`), or secrets are committed.
-- [ ] The pull request description clearly outlines the problem solved, architectural changes made, and manual testing steps performed.
-
-Thank you for helping make FolderPainter better for everyone.
+- Use disposable folders and isolated profiles for tests. Do not write to a real library or the user's Explorer registration in automated checks.
+- Preserve compatibility with existing SQLite profiles, `desktop.ini`, and Explorer integration. Use the [maintainer runbooks](docs/maintainers/README.md) for release and migration checks.
+- Keep user-facing strings in sync with the locale dictionaries. Include [source and license details](docs/third-party-assets.md) for artwork, fonts, or other third-party material.
+- In your pull request, explain what changed and list the checks you actually ran. Keep build output, private data, and signing credentials out of commits.

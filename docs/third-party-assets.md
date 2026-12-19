@@ -1,6 +1,25 @@
-# Third-Party Asset & API Licensing Audit
+# Third-party artwork and credits
 
-This document records the provenance, licensing status, and Phase 1 remediation of external assets and service endpoints inspected in FolderPainter.
+## Community Gallery
+
+FolderPainter thanks the original creators. The gallery fetches these icons directly from their public GitHub sources after opt-in; the artwork is not bundled with the app. FolderPainter's MIT license does not apply to third-party artwork.
+
+| Collection | Source and terms |
+| --- | --- |
+| Sameera’s Folder Icons | [Sameera Weerasinghe](https://sameerasw.com) · [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons) · CC0-1.0 |
+| Folder11 | [Folder11 contributors](https://github.com/icon11-community/Folder11) · [artwork source](https://github.com/icon11-community/Folder-Ico) · upstream personal-use terms; redistribution permission pending |
+| Minecraft11 | [dalps/minecraft11](https://github.com/dalps/minecraft11) · upstream CC0-1.0; that does not grant rights to underlying Mojang artwork or trademarks. Unofficial fan artwork. |
+
+Folder11 and Minecraft11 artwork is not exportable in FolderPainter packs. See [artist and source audit](third-party-artists.md) for additional attribution.
+
+## Bundled symbols
+
+FolderPainter includes Tabler (MIT), Lucide (ISC), and Feather-derived symbols (MIT). Read the [Tabler notice](../public/catalog/licenses/Tabler-LICENSE) and the [Lucide/Feather notices](../public/catalog/licenses/Lucide-LICENSE).
+
+<details>
+<summary>Historical asset and licensing audit</summary>
+
+The version-specific entries below document older code paths and are not a description of the current app. See [privacy and internet access](privacy-and-network.md) for current network behavior.
 
 ## Bundled Artwork
 
@@ -58,3 +77,5 @@ Existing `.ico` files stored inside `%LOCALAPPDATA%\FolderPainter\` (`icons/`, `
 - **Optional Open-Source Online Catalog (`src-tauri/src/commands/iconify.rs`):**
   - Strictly opt-in (`disable_all_online_providers` defaults to `true`, keeping the app 100% offline unless the user enables `Online Sets`).
   - Queries only `https://api.iconify.design` over HTTPS with private-IP blocking and restricted set prefixes (`mdi` Apache-2.0, `fluent` MIT, `ph` MIT, `ri` Apache-2.0, `bi` MIT, `tabler` MIT, `lucide` ISC), parsing responses through `parse_safe_svg_shapes` into validated geometric primitives with no raw SVG/HTML injection into the DOM and no relaxation of Tauri's strict CSP.
+
+</details>
