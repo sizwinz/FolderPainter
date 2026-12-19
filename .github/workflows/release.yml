@@ -1,0 +1,212 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version override (blank uses .github/release-config.yml)"
+        required: false
+        type: string
+      draft:
+        description: "Publish as draft (blank uses .github/release-config.yml)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark as prerelease (blank uses .github/release-config.yml)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load centralized release config
+        id: cfg
+        shell: pwsh
+        run: |
+          $config = @{}
+          $section = ""
+          foreach ($raw in Get-Content ".github/release-config.yml") {
+            $line = $raw.Trim()
+            if (-not $line -or $line.StartsWith("#")) { continue }
+            if ($raw -match '^([a-zA-Z0-9_]+):\s*$') {
+              $section = $Matches[1]
+              continue
+            }
+            if ($raw -match '^\s{2}-\s*"?([^"]+)"?\s*$') {
+              $key = if ($section) { "$section._list" } else { "_list" }
+              if (-not $config.ContainsKey($key)) { $config[$key] = @() }
+              $config[$key] += $Matches[1]
+              continue
+            }
+            if ($raw -match '^(\s*)([a-zA-Z0-9_]+):\s*"?([^"#]*)"?\s*$') {
+              $indent = $Matches[1].Length
+              $k = $Matches[2]
+              $v = $Matches[3].Trim()
+              $fullKey = if ($indent -gt 0 -and $section) { "$section.$k" } else { $k }
+              $config[$fullKey] = $v
+            }
+          }
+
+          $version = if ("${{ inputs.version }}" -ne "") {
+            "${{ inputs.version }}"
+          } elseif ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
+            $Matches[1]
+          } else {
+            $config["version"]
+          }
+
+          $draft = if ("${{ inputs.draft }}" -ne "") { "${{ inputs.draft }}" } else { $config["release.draft"] }
+          $prerelease = if ("${{ inputs.prerelease }}" -ne "") { "${{ inputs.prerelease }}" } else { $config["release.prerelease"] }
+          $tagPrefix = $config["tag_prefix"]
+          $tag = "$tagPrefix$version"
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "artifact_prefix=$($config['artifact_prefix'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "make_latest=$($config['release.make_latest'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "generate_notes=$($config['release.generate_notes'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "rust_toolchain=$($config['build.rust_toolchain'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "gui_package=$($config['build.gui_package'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "gui_bin=$($config['build.gui_bin'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "gui_features=$($config['build.gui_features'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "cli_package=$($config['build.cli_package'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "cli_bin=$($config['build.cli_bin'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "cli_features=$($config['build.cli_features'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundles=$($config['build.bundles'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "include_portable=$($config['build.include_portable'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Output "Resolved release: $tag (draft=$draft, prerelease=$prerelease)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.cfg.outputs.rust_toolchain }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate release manifests and contract tests
+        env:
+          RELEASE_VERSION: ${{ steps.cfg.outputs.version }}
+        run: node --test tests/release-version.test.mjs tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs
+
+      - name: Build native GUI and CLI binaries
+        shell: pwsh
+        run: |
+          $env:FOLDERPAINTER_BUILD_SHA = "${{ github.sha }}"
+          cargo build --locked --release -p ${{ steps.cfg.outputs.gui_package }} --no-default-features --features ${{ steps.cfg.outputs.gui_features }} --bin ${{ steps.cfg.outputs.gui_bin }}
+          if ($LASTEXITCODE) { throw "GUI build failed" }
+          cargo build --locked --release -p ${{ steps.cfg.outputs.cli_package }} --no-default-features --features ${{ steps.cfg.outputs.cli_features }} --bin ${{ steps.cfg.outputs.cli_bin }}
+          if ($LASTEXITCODE) { throw "CLI build failed" }
+
+      - name: Verify binary version and Windows PE icon
+        shell: pwsh
+        run: |
+          $release = Join-Path (Resolve-Path "target/release").Path ""
+          $gui = Join-Path $release "${{ steps.cfg.outputs.gui_bin }}.exe"
+          $cli = Join-Path $release "${{ steps.cfg.outputs.cli_bin }}.exe"
+          $expected = "${{ steps.cfg.outputs.version }}"
+
+          $probe = Join-Path $env:RUNNER_TEMP "check-versions.py"
+          @'
+          import json, subprocess, sys
+          version, *binaries = sys.argv[1:]
+          expected = {"name": "FolderPainter", "version": version}
+          for exe in binaries:
+              result = subprocess.run([exe, "--version", "--json"], capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
+              if json.loads(result.stdout) != expected:
+                  raise SystemExit(f"Binary identity/version mismatch: {exe} -> {result.stdout}")
+          '@ | Set-Content -LiteralPath $probe -Encoding utf8NoBOM
+
+          python -B $probe $expected $gui $cli
+          if ($LASTEXITCODE) { throw "Version probe failed" }
+          python -B native/tests/check_windows_icon.py $gui src-tauri/icons/icon.ico
+          if ($LASTEXITCODE) { throw "PE icon check failed" }
+          Copy-Item -LiteralPath $gui -Destination (Join-Path $release "folderpainter.exe") -Force
+
+      - name: Build context menu bundle and stage resources
+        shell: pwsh
+        run: |
+          & ./src-tauri/scripts/build-context-menu.ps1
+          $licenses = New-Item -Type Directory -Path "src-tauri/resources/licenses" -Force
+          Copy-Item LICENSE (Join-Path $licenses "FolderPainter-LICENSE") -Force
+          Copy-Item public/catalog/licenses/Tabler-LICENSE,public/catalog/licenses/Lucide-LICENSE $licenses -Force
+
+      - name: Package NSIS and WiX MSI installers
+        shell: pwsh
+        run: |
+          $overlay = Join-Path $env:RUNNER_TEMP "bundle-config.json"
+          '{"bundle":{"createUpdaterArtifacts":false,"windows":{"webviewInstallMode":{"type":"skip","silent":null}}}}' |
+            Set-Content -LiteralPath $overlay -Encoding utf8NoBOM
+          node ./node_modules/@tauri-apps/cli/tauri.js bundle --ci --no-sign --no-binary-patching --features tauri-shell --bundles ${{ steps.cfg.outputs.bundles }} --config $overlay
+          if ($LASTEXITCODE) { throw "Installer bundling failed" }
+
+      - name: Collect release artifacts and SHA256SUMS
+        shell: pwsh
+        run: |
+          $version = "${{ steps.cfg.outputs.version }}"
+          $prefix = "${{ steps.cfg.outputs.artifact_prefix }}"
+          $out = New-Item -Type Directory -Path "release-out" -Force
+          $release = (Resolve-Path "target/release").Path
+
+          Copy-Item -Path (Join-Path $release "bundle/nsis/${prefix}_${version}_x64-setup.exe") -Destination $out -Force
+          Copy-Item -Path (Join-Path $release "bundle/msi/${prefix}_${version}_x64_*.msi") -Destination $out -Force
+
+          if ("${{ steps.cfg.outputs.include_portable }}" -eq "true") {
+            $portableStage = Join-Path $env:RUNNER_TEMP "fp-portable-$version"
+            if (Test-Path $portableStage) { Remove-Item $portableStage -Recurse -Force }
+            New-Item -Type Directory -Path (Join-Path $portableStage "licenses") -Force | Out-Null
+            Copy-Item (Join-Path $release "folderpainter.exe") (Join-Path $portableStage "FolderPainter.exe") -Force
+            Copy-Item (Join-Path $release "folderpainter-cli.exe") (Join-Path $portableStage "folderpainter-cli.exe") -Force
+            "" | Set-Content -LiteralPath (Join-Path $portableStage "portable.ini") -Encoding utf8NoBOM
+            Copy-Item "src-tauri/resources/licenses/*" (Join-Path $portableStage "licenses") -Force
+            $zipPath = Join-Path $out "${prefix}_${version}_x64-portable.zip"
+            Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $zipPath -Force
+          }
+
+          $sums = Get-ChildItem -Path $out -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $sums | Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8NoBOM
+          Get-ChildItem -Path $out -File | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.cfg.outputs.tag }}
+          name: ${{ steps.cfg.outputs.artifact_prefix }} ${{ steps.cfg.outputs.tag }}
+          draft: ${{ steps.cfg.outputs.draft == 'true' }}
+          prerelease: ${{ steps.cfg.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.cfg.outputs.make_latest }}
+          generate_release_notes: ${{ steps.cfg.outputs.generate_notes == 'true' }}
+          files: release-out/*

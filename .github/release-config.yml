@@ -1,0 +1,32 @@
+# Centralized release configuration for FolderPainter.
+# Update values here instead of editing workflow steps directly.
+
+version: "0.5.1"
+tag_prefix: "v"
+artifact_prefix: "FolderPainter"
+
+release:
+  draft: false
+  prerelease: false
+  make_latest: true
+  generate_notes: true
+
+build:
+  rust_toolchain: "1.100.1"
+  target: "x86_64-pc-windows-msvc"
+  gui_package: "folderpainter-native"
+  gui_bin: "FolderPainter-GPUI"
+  gui_features: "installed-shell"
+  cli_package: "folderpainter"
+  cli_bin: "folderpainter-cli"
+  cli_features: "bundled-catalog"
+  bundles: "nsis,msi"
+  msi_locales:
+    - "en-US"
+    - "zh-CN"
+  include_portable: true
+
+signing:
+  enabled_if_secret_present: true
+  private_key_secret_name: "TAURI_SIGNING_PRIVATE_KEY"
+  password_secret_name: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
