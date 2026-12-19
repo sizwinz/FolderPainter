@@ -1,0 +1,748 @@
+use super::*;
+
+impl Studio {
+    pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let item = |page: Page, icon: Glyph| {
+            let on = self.page == page;
+            let title = self.tr(page.name());
+            self.action(cx, page.name(), title, Cmd::Go(page), self.bridge.is_some())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .w(px(62.))
+                .h(px(53.))
+                .when(on, |e| e.bg(rgb(t.soft)))
+                .aria_selected(on)
+                .tooltip(super::symbols_grid::caption(title.into(), t))
+                .child(glyph(icon, if on { t.ink } else { t.dim }, 20.))
+                .child(
+                    self.hint(title)
+                        .max_w(px(58.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .line_height(px(14.)),
+                )
+        };
+        column()
+            .items_center()
+            .w(px(72.))
+            .h_full()
+            .flex_none()
+            .py(px(10.))
+            .gap(px(8.))
+            .child(img(self.logo.clone()).size(px(33.)).flex_none())
+            .child(div().w(px(35.)).h(px(1.)).my(px(6.)).bg(rgb(t.edge)))
+            .child(
+                self.action(
+                    cx,
+                    "home",
+                    self.tr("Back to Colors"),
+                    Cmd::Go(Page::Colors),
+                    true,
+                )
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(44.))
+                .rounded(px(12.))
+                .bg(rgb(t.surface))
+                .border_color(rgb(if matches!(self.page, Page::Colors | Page::Create) {
+                    t.hover
+                } else {
+                    t.edge
+                }))
+                .child(img(self.before_image().clone()).size(px(31.))),
+            )
+            .child(
+                self.icon_button(
+                    cx,
+                    "add-target",
+                    if self.target.is_some() {
+                        self.tr("Add folders")
+                    } else {
+                        self.tr("Choose Folder")
+                    },
+                    Glyph::Add,
+                    Cmd::Pick(if self.target.is_some() {
+                        Pick::AddDestinations
+                    } else {
+                        Pick::Destination
+                    }),
+                    self.bridge.is_some(),
+                )
+                .size(px(42.))
+                .border_color(rgb(t.edge)),
+            )
+            .child(div().flex_1())
+            .child(item(Page::History, Glyph::History))
+            .child(item(Page::Settings, Glyph::Settings))
+    }
+
+    fn target_name(&self) -> String {
+        self.target
+            .as_ref()
+            .map_or_else(|| self.tr("Sample folder").to_owned(), Target::name)
+    }
+
+    fn tabs(&self, cx: &Context<Self>, compact: bool) -> Div {
+        let t = self.theme;
+        let pages = [
+            (Page::Colors, Glyph::Paint),
+            (Page::Create, Glyph::Create),
+            (Page::Library, Glyph::Library),
+            (Page::Packs, Glyph::Packs),
+        ];
+        self.segmented()
+            .when(compact, |el| el.flex_wrap())
+            .when(!compact, |el| el.flex_none())
+            .children(pages.map(|(page, icon)| {
+                let selected = page == self.page
+                    || (page == Page::Packs
+                        && matches!(self.page, Page::Community | Page::Gallery));
+                self.action(
+                    cx,
+                    page.name(),
+                    self.tr(page.name()),
+                    Cmd::Go(if page == Page::Packs {
+                        Page::Community
+                    } else {
+                        page
+                    }),
+                    self.bridge.is_some() || matches!(page, Page::Colors | Page::Create),
+                )
+                .role(Role::Tab)
+                .aria_selected(selected)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .flex_none()
+                .px(px(if compact { 8. } else { 10. }))
+                .h(px(33.))
+                .rounded(px(8.))
+                .when(selected, |el| {
+                    el.bg(rgb(if t.dark { 0x353b3a } else { 0xffffff }))
+                })
+                .when(!compact, |el| {
+                    el.child(glyph(icon, if selected { t.ink } else { t.dim }, 16.))
+                })
+                .text_color(rgb(if selected { t.ink } else { t.dim }))
+                .text_size(px(13.))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::MEDIUM)
+                .child(self.tr(page.name()))
+            }))
+    }
+
+    fn primary_action(&self, cx: &Context<Self>) -> Stateful<Div> {
+        if self.page == Page::Library && self.library_admin.review.is_some() {
+            return self.button(
+                cx,
+                "back-library-review",
+                self.tr("Back to My Icons"),
+                Cmd::CancelLibraryReview,
+                Style::Normal,
+                true,
+            );
+        }
+        if self.page == Page::Packs && !self.pack_hub.overview() {
+            return self.button(
+                cx,
+                "cancel-pack-toolbar",
+                self.tr("Back to Packs"),
+                Cmd::BackPacks,
+                Style::Normal,
+                true,
+            );
+        }
+        if self.selection_page.is_some() {
+            return self.button(
+                cx,
+                "selection-done",
+                self.tr("Back to preview"),
+                Cmd::CloseManager,
+                Style::Primary,
+                true,
+            );
+        }
+        if matches!(self.page, Page::Settings | Page::History) {
+            return self.button(
+                cx,
+                "open-studio",
+                self.tr("Back to Colors"),
+                Cmd::Go(Page::Colors),
+                Style::Normal,
+                true,
+            );
+        }
+        if let Some(target) = &self.target {
+            let name = if target.folders > 1 {
+                i18n::format_translation(
+                    self.language(),
+                    "Folders to review: {count}",
+                    &[("count", &target.folders.to_string())],
+                )
+            } else {
+                self.tr("Review & paint").into()
+            };
+            self.button(
+                cx,
+                "paint",
+                name,
+                Cmd::Paint,
+                Style::Primary,
+                self.can_change() && self.preview_ready() && !self.showing_before,
+            )
+            .aria_keyshortcuts("Control+Enter")
+        } else {
+            self.button(
+                cx,
+                "choose",
+                self.tr("Choose Folder"),
+                Cmd::Pick(Pick::Destination),
+                Style::Primary,
+                self.bridge.is_some(),
+            )
+            .aria_keyshortcuts("Control+O")
+        }
+    }
+
+    pub(super) fn toolbar(&self, cx: &Context<Self>, width: f32, compact: bool) -> Div {
+        let t = self.theme;
+        if compact {
+            return row()
+                .flex_none()
+                .justify_between()
+                .px(px(9.))
+                .py(px(8.))
+                .child(self.tabs(cx, true))
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(
+                            self.icon_button(
+                                cx,
+                                "history",
+                                self.tr("History"),
+                                Glyph::History,
+                                Cmd::Go(Page::History),
+                                self.bridge.is_some(),
+                            )
+                            .when(self.page == Page::History, |e| e.bg(rgb(t.soft))),
+                        )
+                        .child(
+                            self.icon_button(
+                                cx,
+                                "settings",
+                                self.tr("Settings"),
+                                Glyph::Settings,
+                                Cmd::Go(Page::Settings),
+                                self.bridge.is_some(),
+                            )
+                            .when(self.page == Page::Settings, |e| e.bg(rgb(t.soft))),
+                        ),
+                );
+        }
+        let target_status = self
+            .target
+            .as_ref()
+            .map_or_else(|| self.tr("Preview only").to_owned(), |t| t.scope());
+        let destination = self
+            .action(
+                cx,
+                "target",
+                self.tr("Change Folder"),
+                Cmd::Pick(Pick::Destination),
+                self.bridge.is_some(),
+            )
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(5.))
+            .min_w_0()
+            .h(px(45.))
+            .child(
+                column()
+                    .gap(px(0.))
+                    .min_w_0()
+                    .child(
+                        label(self.target_name())
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .child(dot(if self.target.is_some() {
+                                t.accent
+                            } else {
+                                t.dim
+                            }))
+                            .child(self.hint(target_status).text_size(px(12.)).truncate()),
+                    ),
+            )
+            .child(glyph(Glyph::Chevron, t.dim, 15.));
+        row()
+            .flex_none()
+            .px(px(16.))
+            .py(px(13.))
+            .justify_between()
+            .child(row().flex_1().child(destination))
+            .child(self.tabs(cx, width < 1030.))
+            .child(row().flex_1().justify_end().child(self.primary_action(cx)))
+    }
+
+    fn comparison(&self, cx: &Context<Self>) -> Div {
+        self.segmented()
+            .flex_none()
+            .children(
+                [(true, "Before"), (false, "Preview")].map(|(before, label)| {
+                    let selected = before == self.showing_before;
+                    self.button(
+                        cx,
+                        label,
+                        self.tr(label),
+                        Cmd::Compare(before),
+                        if selected {
+                            Style::Active
+                        } else {
+                            Style::Ghost
+                        },
+                        true,
+                    )
+                    .aria_selected(selected)
+                    .h(px(28.))
+                    .px(px(13.))
+                }),
+            )
+    }
+
+    fn hero_image(&self, side: f32, cx: &Context<Self>, controls: bool) -> Div {
+        let image = if !self.browse_selection_ready() {
+            None
+        } else if self.showing_before {
+            Some(self.before_image().clone())
+        } else {
+            self.preview.clone()
+        };
+        div()
+            .relative()
+            .size(px(side))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(controls && self.page == Page::Create, |e| {
+                e.bg(rgb(if self.theme.dark { 0x0d1116 } else { 0xf6f8fc }))
+                    .rounded(px(13.))
+            })
+            .when_some(image.clone(), |el, p| el.child(img(p).size_full()))
+            .when(
+                controls
+                    && self.guidable_canvas()
+                    && (self.active_guide(cx).is_some() || !self.stickers().is_empty()),
+                |el| el.child(self.placement_overlay(cx, side)),
+            )
+            .when(image.is_none(), |el| {
+                el.child(self.hint(self.tr(if !self.browse_selection_ready() {
+                    "Choose a folder icon"
+                } else if self.preview_job.is_some() {
+                    "Updating…"
+                } else {
+                    "Preview unavailable"
+                })))
+            })
+    }
+
+    fn sample_tools(&self, cx: &Context<Self>) -> Div {
+        let active = self.sample.current().is_some();
+        let applied = self.preview_ready()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|p| self.sample.matches(p));
+        row()
+            .justify_center()
+            .flex_wrap()
+            .when(active, |e| {
+                e.child(self.button(
+                    cx,
+                    "undo-sample",
+                    self.tr("Undo sample"),
+                    Cmd::UndoSample,
+                    Style::Normal,
+                    true,
+                ))
+            })
+            .when(!applied, |e| {
+                e.child(self.button(
+                    cx,
+                    "try-sample",
+                    self.tr("Try on sample"),
+                    Cmd::TrySample,
+                    Style::Normal,
+                    self.preview_ready() && !self.showing_before,
+                ))
+            })
+    }
+
+    pub(super) fn scope_switch(&self, cx: &Context<Self>, target: &Target) -> Div {
+        let single = !target.recursive;
+        self.segmented().children(
+            [
+                (
+                    true,
+                    if target.multiple() {
+                        "Selected only"
+                    } else {
+                        "Just this folder"
+                    },
+                ),
+                (false, "Include subfolders"),
+            ]
+            .map(|(one, name)| {
+                self.button(
+                    cx,
+                    name,
+                    self.tr(name),
+                    Cmd::SetRecursive(!one),
+                    if one == single {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .aria_selected(one == single)
+                .flex_1()
+                .h(px(29.))
+                .px(px(4.))
+            }),
+        )
+    }
+
+    fn scope_controls(&self, cx: &Context<Self>, target: &Target) -> Div {
+        let t = self.theme;
+        let undo = self
+            .history
+            .as_ref()
+            .and_then(|h| h.last_undo.as_ref())
+            .filter(|e| !e.is_legacy_unrecoverable);
+        column()
+            .gap(px(8.))
+            .flex_none()
+            .child(
+                row()
+                    .justify_between()
+                    .gap(px(5.))
+                    .child(
+                        self.hint(if target.multiple() {
+                            format!("{} selected", count(target.roots().len()))
+                        } else {
+                            target.first().display().to_string()
+                        })
+                        .truncate()
+                        .flex_1(),
+                    )
+                    .child(self.button(
+                        cx,
+                        "manage-targets",
+                        "Manage",
+                        Cmd::Manage(0),
+                        Style::Normal,
+                        true,
+                    ))
+                    .child(self.icon_button(
+                        cx,
+                        "clear",
+                        self.tr("Clear selection"),
+                        Glyph::Close,
+                        Cmd::ClearTarget,
+                        true,
+                    )),
+            )
+            .child(self.scope_switch(cx, target))
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .id("portable")
+                            .role(Role::CheckBox)
+                            .aria_label(self.tr("Copy icon into folder"))
+                            .aria_toggled(self.portable.into())
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .h(px(30.))
+                            .pl(px(5.))
+                            .pr(px(8.))
+                            .rounded(px(6.))
+                            .when(self.busy.is_none(), |el| {
+                                el.focusable()
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(t.surface)))
+                                    .focus_visible(move |style| {
+                                        style
+                                            .bg(rgb(t.surface))
+                                            .shadow(vec![review::modal_focus_ring(t)])
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.command(Cmd::TogglePortable, window, cx)
+                                    }))
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, window, cx| {
+                                            if !event.is_held
+                                                && !event.keystroke.modifiers.modified()
+                                                && matches!(
+                                                    event.keystroke.key.as_str(),
+                                                    "enter" | "space"
+                                                )
+                                            {
+                                                this.command(Cmd::TogglePortable, window, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                            })
+                            .when(self.busy.is_some(), |el| el.opacity(0.55))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(t.hover))
+                                    .when(self.portable, |e| {
+                                        e.bg(rgb(t.primary)).child(glyph(
+                                            Glyph::Check,
+                                            t.primary_text,
+                                            14.,
+                                        ))
+                                    }),
+                            )
+                            .child(self.hint(self.tr("Copy icon into folder"))),
+                    )
+                    .child(self.hint(target.scope())),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .when(target.design_json.is_some(), |e| {
+                        e.child(self.button(
+                            cx,
+                            "edit-current",
+                            "Edit current",
+                            Cmd::EditCurrent,
+                            Style::Normal,
+                            true,
+                        ))
+                    })
+                    .when(
+                        target.current_png.is_some() || target.recursive || target.multiple(),
+                        |e| {
+                            e.child(self.button(
+                                cx,
+                                "restore",
+                                self.tr("Restore Default Icon"),
+                                Cmd::Restore,
+                                Style::Ghost,
+                                self.can_change(),
+                            ))
+                        },
+                    )
+                    .when_some(undo, |e, last| {
+                        e.child(
+                            self.button(
+                                cx,
+                                "undo",
+                                self.tr("Undo"),
+                                Cmd::Undo(last.id.clone()),
+                                Style::Ghost,
+                                self.can_change(),
+                            )
+                            .aria_description(last.folder_path.clone()),
+                        )
+                    }),
+            )
+            .when(!cfg!(windows), |e| {
+                e.child(
+                    self.hint("Painting folders requires Windows.")
+                        .text_color(rgb(t.warning)),
+                )
+            })
+    }
+
+    pub(super) fn stage(&self, cx: &Context<Self>, side: f32, narrow: bool) -> Div {
+        let choose_art = !self.browse_selection_ready();
+        let before = if self.target.as_ref().is_some_and(Target::multiple) {
+            "Current icon · first folder"
+        } else if self.target.is_some() {
+            "Current icon"
+        } else {
+            self.sample
+                .current()
+                .map_or("Windows default", |(label, _)| label)
+        };
+        let title = self
+            .target
+            .as_ref()
+            .map_or_else(|| "Projects".to_owned(), Target::name);
+        let mut scene = column()
+            .gap(px(0.))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .when(!choose_art, |scene| scene.child(self.comparison(cx)))
+            .child(self.hero_image(side, cx, true))
+            .when(
+                self.arrange_layer(cx).is_some() || self.can_undo_remove(cx),
+                |el| el.child(self.placement_help(cx)),
+            )
+            .child(
+                heading(title)
+                    .text_size(px(if narrow { 23. } else { 33. }))
+                    .line_height(px(if narrow { 32. } else { 41. }))
+                    .w_full()
+                    .text_center()
+                    .truncate(),
+            )
+            .child(
+                self.hint(if choose_art {
+                    "Preview of the selected artwork"
+                } else if self.showing_before {
+                    before
+                } else {
+                    self.choice.label()
+                })
+                .mt(px(4.))
+                .w_full()
+                .text_center()
+                .truncate(),
+            );
+        if self.target.is_none() && !choose_art {
+            scene = scene.child(div().mt(px(18.)).child(self.sample_tools(cx)));
+        }
+        let mut area = column()
+            .gap(px(0.))
+            .flex_1()
+            .h_full()
+            .min_h_0()
+            .px(px(if narrow { 15. } else { 24. }))
+            .pb(px(17.))
+            .child(scene.flex_1().min_h_0());
+        if let Some(target) = &self.target {
+            area = area.child(self.scope_controls(cx, target));
+        } else {
+            area = area.child(
+                self.hint("Drop one or more folders here when you’re ready.")
+                    .text_center()
+                    .flex_none(),
+            );
+        }
+        area
+    }
+
+    fn compact_gallery_stage(&self, cx: &Context<Self>) -> Div {
+        let selected = self.browse_selection_ready().then(|| self.choice.label());
+        row()
+            .flex_none()
+            .justify_between()
+            .py(px(4.))
+            .px(px(17.))
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(selected.and(self.preview.as_ref()), |el, image| {
+                        el.child(img(image.clone()).size(px(51.)))
+                    })
+                    .child(
+                        column()
+                            .gap(px(1.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(self.target_name()).truncate())
+                            .child(
+                                self.hint(selected.unwrap_or("Choose artwork to preview"))
+                                    .truncate(),
+                            ),
+                    ),
+            )
+            .child(self.primary_action(cx))
+    }
+    pub(super) fn compact_stage(&self, cx: &Context<Self>) -> Div {
+        if matches!(self.page, Page::Gallery | Page::Community) {
+            return self.compact_gallery_stage(cx);
+        }
+        let t = self.theme;
+        let mut banner = column()
+            .flex_none()
+            .gap(px(3.))
+            .px(px(16.))
+            .pb(px(10.))
+            .child(
+                row()
+                    .gap(px(12.))
+                    .child(img(self.before_image().clone()).size(px(38.)).flex_none())
+                    .child(glyph(Glyph::Arrow, t.dim, 15.))
+                    .child(self.hero_image(78., cx, false))
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(1.))
+                            .child(label(self.target_name()).truncate())
+                            .child(self.hint(self.choice.label()).truncate()),
+                    )
+                    .child(self.primary_action(cx)),
+            );
+        if self.page == Page::Create
+            && (self.arrange_layer(cx).is_some()
+                || !self.stickers().is_empty()
+                || self.can_undo_remove(cx))
+        {
+            banner = banner.child(
+                row().justify_end().child(
+                    self.button(
+                        cx,
+                        "large-canvas",
+                        if self.large_canvas {
+                            "Close large preview"
+                        } else {
+                            "Arrange on preview"
+                        },
+                        Cmd::ToggleLargeCanvas,
+                        Style::Normal,
+                        true,
+                    )
+                    .aria_selected(self.large_canvas),
+                ),
+            );
+            if self.large_canvas {
+                banner = banner.child(
+                    column()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(self.hero_image(204., cx, true))
+                        .child(self.placement_help(cx)),
+                );
+            }
+        }
+        if let Some(target) = &self.target {
+            banner = banner.child(self.scope_controls(cx, target));
+        } else {
+            banner = banner.child(
+                row()
+                    .justify_between()
+                    .child(self.hint(self.tr("Preview only")))
+                    .child(self.sample_tools(cx)),
+            );
+        }
+        banner
+    }
+}

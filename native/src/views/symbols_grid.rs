@@ -1,0 +1,536 @@
+use super::*;
+use crate::{
+    layout::{SYMBOL_GAP, SYMBOL_HEIGHT},
+    symbols::{DARK_INK, LIGHT_INK, Section},
+};
+
+struct Caption(String, Theme);
+impl Render for Caption {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
+        div()
+            .max_w(px(285.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(t.hover))
+            .bg(rgb(t.panel))
+            .text_color(rgb(t.ink))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .child(self.0.clone())
+    }
+}
+pub(super) fn caption(
+    text: String,
+    theme: Theme,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    move |_, cx| cx.new(|_| Caption(text.clone(), theme)).into()
+}
+
+impl Studio {
+    pub(super) fn collections_view(&self, cx: &Context<Self>) -> Div {
+        if self.page == Page::Packs
+            && let Some(review) = self.pack_workspace(cx)
+        {
+            return review;
+        }
+        let section = self.symbols.section;
+        let tabs = self
+            .segmented()
+            .id("catalog-sections")
+            .role(Role::TabList)
+            .flex_wrap()
+            .children(
+                [
+                    (
+                        "Community",
+                        Cmd::Go(Page::Community),
+                        self.page == Page::Community,
+                    ),
+                    (
+                        "Starter & Pack Artwork",
+                        Cmd::Go(Page::Gallery),
+                        self.page == Page::Gallery,
+                    ),
+                    (
+                        "Symbols",
+                        Cmd::Section(Section::Symbols),
+                        self.page == Page::Packs && section == Section::Symbols,
+                    ),
+                    (
+                        "Credits",
+                        Cmd::Section(Section::Notices),
+                        self.page == Page::Packs && section == Section::Notices,
+                    ),
+                ]
+                .map(|(title, cmd, on)| {
+                    let keyboard_cmd = cmd.clone();
+                    self.button(
+                        cx,
+                        title,
+                        self.tr(title),
+                        cmd,
+                        if on { Style::Active } else { Style::Ghost },
+                        true,
+                    )
+                    .role(Role::Tab)
+                    .aria_selected(on)
+                    .h(px(29.))
+                    .on_key_down(cx.listener(
+                        move |this, event: &KeyDownEvent, w, cx| {
+                            if !event.is_held
+                                && !event.keystroke.modifiers.modified()
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                this.command(keyboard_cmd.clone(), w, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                }),
+            );
+        let header = row()
+            .flex_wrap()
+            .gap(px(10.))
+            .justify_between()
+            .px(px(19.))
+            .pt(px(14.))
+            .child(heading(self.tr("Icons & Packs")))
+            .child(tabs);
+        let content = match self.page {
+            Page::Community => self.community_view(cx),
+            Page::Gallery => self.gallery_view(cx),
+            _ => column()
+                .flex_none()
+                .gap(px(12.))
+                .p(px(19.))
+                .child(match section {
+                    Section::Packs => self.packs_view(cx),
+                    Section::Symbols => self.symbol_browser(cx),
+                    Section::Notices => self.catalog_notices(cx),
+                }),
+        };
+        column().flex_none().child(header).child(content)
+    }
+    fn catalog_notices(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let mut list = column().gap(px(13.)).flex_none().child(self.hint(
+            "The included symbols work offline. Each saved symbol includes its original source and license.",
+        ));
+        for (title, notice) in catalog::license_notices() {
+            list = list
+                .child(self.divider())
+                .child(label(title).font_weight(FontWeight::SEMIBOLD))
+                .child(self.hint(notice).whitespace_normal());
+        }
+        let external_link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(text)
+                .aria_description("Opens in your browser")
+                .focusable()
+                .tab_index(0)
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_size(px(12.5))
+                .text_color(rgb(t.accent))
+                .hover(move |s| s.bg(rgb(t.tint)).border_color(rgb(t.edge)))
+                .focus_visible(move |s| s.border_color(rgb(t.focus)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)))
+                .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                    if !event.is_held
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.open_url(url);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(text)
+                .child(glyph(Glyph::External, t.accent, 12.))
+        };
+        struct CreditLink {
+            id: &'static str,
+            text: &'static str,
+            url: &'static str,
+        }
+        struct CommunityCredit {
+            title: &'static str,
+            status: &'static str,
+            links: &'static [CreditLink],
+            detail: &'static str,
+        }
+        let community_sources = [
+            CommunityCredit {
+                title: "Sameera’s Folder Icons (sameerasw/folder-icons)",
+                status: "CC0-1.0 · Approved via email (2026-12-16) · Fetched on demand from GitHub",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-sameera-repo",
+                        text: "github.com/sameerasw/folder-icons",
+                        url: "https://github.com/sameerasw/folder-icons",
+                    },
+                    CreditLink {
+                        id: "credit-link-sameera-site",
+                        text: "sameerasw.com/icons/categories",
+                        url: "https://www.sameerasw.com/icons/categories",
+                    },
+                ],
+                detail: "Credits: Sameera and community contributors (including Pyncro, FadeMind, PonkoKobo, akshayatam, Arnab11, chandrakant07-agr, and ionuttbara). Third-party brand logos remain subject to their owners’ trademarks.",
+            },
+            CommunityCredit {
+                title: "Folder11 (icon11-community/Folder11 & Folder-Ico)",
+                status: "No formal license · Personal-use upstream README · Redistribution permission pending",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-folder11-src",
+                        text: "github.com/icon11-community/Folder11",
+                        url: "https://github.com/icon11-community/Folder11",
+                    },
+                    CreditLink {
+                        id: "credit-link-folder11-ico",
+                        text: "github.com/icon11-community/Folder-Ico",
+                        url: "https://github.com/icon11-community/Folder-Ico",
+                    },
+                ],
+                detail: "Credits: JangOetama, nouvist, iop666, and 60+ contributors listed in Folder11.json. Not bundled in FolderPainter and not exportable inside .folderpack archives. Underlying logos belong to their respective owners.",
+            },
+            CommunityCredit {
+                title: "Minecraft11 (dalps/minecraft11)",
+                status: "CC0-1.0 · Unofficial fan pack · Mojang textures disclaimer",
+                links: &[
+                    CreditLink {
+                        id: "credit-link-minecraft11-repo",
+                        text: "github.com/dalps/minecraft11",
+                        url: "https://github.com/dalps/minecraft11",
+                    },
+                    CreditLink {
+                        id: "credit-link-minecraft11-site",
+                        text: "dalp.io",
+                        url: "https://dalp.io",
+                    },
+                ],
+                detail: "Credits: Federico Dal Pio Luogo (dalps). Underlying Minecraft textures belong to Mojang Studios. Not bundled in FolderPainter and not exportable inside .folderpack archives.",
+            },
+        ];
+        list = list
+            .child(self.divider())
+            .child(heading("Community Gallery"))
+            .child(
+                self.hint(
+                    "Community icons are not bundled with FolderPainter. When you opt into a source in Icons & Packs → Community, icons are fetched directly from their public GitHub repositories.",
+                )
+                .whitespace_normal(),
+            );
+        for source in community_sources {
+            let mut link_row = row().flex_wrap().gap(px(6.)).child(self.hint("Source:"));
+            for link in source.links {
+                link_row = link_row.child(external_link(link.id, link.text, link.url));
+            }
+            list = list
+                .child(self.divider())
+                .child(label(source.title).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    self.hint(source.status)
+                        .text_color(rgb(t.accent))
+                        .whitespace_normal(),
+                )
+                .child(link_row)
+                .child(self.hint(source.detail).whitespace_normal());
+        }
+        list
+    }
+    fn symbol_browser(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let s = &self.symbols;
+        let mut body = column().gap(px(11.)).flex_none().child(
+            row()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(self.symbol_query.clone()))
+                .child(
+                    self.button(
+                        cx,
+                        "categories",
+                        s.category.as_deref().unwrap_or("Categories"),
+                        Cmd::SymbolFilters,
+                        if s.expanded || s.category.is_some() {
+                            Style::Active
+                        } else {
+                            Style::Normal
+                        },
+                        !s.categories.is_empty(),
+                    )
+                    .h(px(38.))
+                    .child(glyph(Glyph::Chevron, t.dim, 14.)),
+                ),
+        );
+        if s.expanded {
+            let mut choices = row().flex_wrap().gap(px(4.));
+            for (i, category) in std::iter::once(None)
+                .chain(s.categories.iter().map(Some))
+                .enumerate()
+            {
+                let active = category == s.category.as_ref();
+                choices = choices.child(
+                    self.button(
+                        cx,
+                        ("category", i),
+                        category.map_or("All categories", String::as_str),
+                        Cmd::SymbolCategory(category.cloned()),
+                        if active { Style::Active } else { Style::Ghost },
+                        true,
+                    )
+                    .aria_selected(active),
+                );
+            }
+            body = body.child(choices);
+        }
+        if let Choice::Symbol(selected) = &self.choice {
+            body = body.child(self.symbol_options(cx, selected));
+        }
+        let visible = s.visible_tiles();
+        if s.task.is_some() && visible.is_empty() {
+            return body.child(self.hint("Finding offline symbols…").py(px(21.)));
+        }
+        if let Some(err) = &s.error {
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(self.hint(err).text_color(rgb(t.warning)))
+                    .child(self.symbol_range_button(
+                        cx,
+                        "retry-symbols",
+                        "Try again",
+                        s.offset,
+                        true,
+                    )),
+            );
+            if visible.is_empty() {
+                return body;
+            }
+        }
+        if visible.is_empty() {
+            return body.child(
+                column()
+                    .py(px(26.))
+                    .items_center()
+                    .child(label("No matching symbols"))
+                    .child(self.button(
+                        cx,
+                        "reset-symbols",
+                        "Clear search and filters",
+                        Cmd::ResetSymbols,
+                        Style::Normal,
+                        true,
+                    )),
+            );
+        }
+        let start = s.offset + 1;
+        let end = s.offset + visible.len();
+        body = body.child(
+            row()
+                .justify_between()
+                .flex_wrap()
+                .child(self.hint(format!("{start}–{end} of {} · Offline", s.total)))
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(self.symbol_range_button(
+                            cx,
+                            "prev-symbols",
+                            "Previous",
+                            s.offset.saturating_sub(s.grid.capacity),
+                            s.offset > 0 && s.task.is_none(),
+                        ))
+                        .child(self.symbol_range_button(
+                            cx,
+                            "next-symbols",
+                            "Next",
+                            end,
+                            end < s.total && s.task.is_none(),
+                        )),
+                ),
+        );
+        let tiles = div()
+            .grid()
+            .grid_cols(s.grid.columns)
+            .gap(px(SYMBOL_GAP))
+            .w_full()
+            .children(visible.iter().map(|(icon, graphic)| {
+                let active =
+                    matches!(&self.choice,Choice::Symbol(selected) if selected.icon.id==icon.id);
+                let id = icon.id.clone();
+                self.action(
+                    cx,
+                    format!("sym-{}", icon.id),
+                    format!("{} · {}", icon.name, icon.source),
+                    Cmd::SelectSymbol(icon.id.clone()),
+                    true,
+                )
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .tooltip(caption(format!("{} · {}", icon.name, icon.source), t))
+                .min_w_0()
+                .w_full()
+                .rounded(px(9.))
+                .h(px(SYMBOL_HEIGHT))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if !event.is_held
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        this.command(Cmd::SelectSymbol(id.clone()), window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .bg(rgb(t.surface))
+                .when(active, |el| el.bg(rgb(t.tint)).border_color(rgb(t.accent)))
+                .aria_selected(active)
+                .child(img(graphic.clone()).size(px(26.)))
+                .child(
+                    self.hint(&icon.name)
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .w_full()
+                        .px(px(4.))
+                        .text_center()
+                        .truncate(),
+                )
+            }));
+        body.child(tiles)
+    }
+
+    fn symbol_range_button(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        offset: usize,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        self.button(
+            cx,
+            id,
+            label,
+            Cmd::SymbolOffset(offset),
+            Style::Normal,
+            enabled,
+        )
+        .h(px(29.))
+        .when(enabled, |el| {
+            el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if !event.is_held
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    this.command(Cmd::SymbolOffset(offset), w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+        })
+    }
+
+    fn symbol_options(&self, cx: &Context<Self>, selected: &Symbol) -> Div {
+        let t = self.theme;
+        let mut colors = row().flex_wrap().gap(px(3.));
+        for (index, preset) in self.presets.iter().enumerate() {
+            let active = preset.hex == selected.color.hex;
+            colors = colors.child(
+                self.action(
+                    cx,
+                    ("base", index),
+                    format!("Folder color: {}", preset.name),
+                    Cmd::SelectColor(index),
+                    true,
+                )
+                .tooltip(caption(format!("{} · {}", preset.name, preset.hex), t))
+                .flex_none()
+                .size(px(26.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .aria_selected(active)
+                .when(active, |e| e.border_color(rgb(t.ink)))
+                .child(div().size(px(18.)).rounded_full().bg(hsla(
+                    preset.hue / 360.,
+                    preset.saturation,
+                    preset.lightness,
+                    1.,
+                ))),
+            );
+        }
+        let ink = self
+            .segmented()
+            .children(
+                [(LIGHT_INK, "White"), (DARK_INK, "Dark")].map(|(color, label)| {
+                    let selected = color == selected.ink;
+                    self.button(
+                        cx,
+                        label,
+                        label,
+                        Cmd::SymbolInk(color),
+                        if selected {
+                            Style::Active
+                        } else {
+                            Style::Ghost
+                        },
+                        true,
+                    )
+                    .aria_selected(selected)
+                    .h(px(25.))
+                }),
+            );
+        column()
+            .flex_none()
+            .gap(px(7.))
+            .py(px(8.))
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(
+                        column()
+                            .gap(px(1.))
+                            .flex_1()
+                            .child(
+                                label(&selected.icon.name)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(self.hint(selected.icon.attribution()).text_size(px(12.))),
+                    )
+                    .child(self.button(
+                        cx,
+                        "save-symbol",
+                        "Save to My Icons",
+                        Cmd::Save,
+                        Style::Normal,
+                        self.preview_ready() && !self.showing_before && self.bridge.is_some(),
+                    )),
+            )
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(self.hint(format!("Folder · {}", selected.color.name)))
+                    .child(row().child(self.hint("Symbol")).child(ink)),
+            )
+            .child(colors)
+            .child(self.divider().mt(px(5.)))
+    }
+}

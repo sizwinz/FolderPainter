@@ -1,0 +1,189 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Pick {
+    Destination,
+    AddDestinations,
+    Import,
+    ImportDirectory,
+    LocalPack,
+    Cover,
+    Sticker,
+    ReplaceSticker(usize),
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    Favorites,
+    Recent,
+    Collection(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Layer {
+    Color,
+    Label,
+    Photo,
+    Sticker,
+}
+
+#[derive(Clone)]
+pub(super) enum Cmd {
+    Layer(Layer),
+    Compare(bool),
+    Go(Page),
+    InspectExplorer,
+    ReviewExplorer(NativeExplorerAction),
+    ConfirmExplorer,
+    CancelExplorer,
+    Pick(Pick),
+    ClearTarget,
+    Manage(usize),
+    CloseManager,
+    RemoveTarget(usize),
+    ShowResults(String),
+    ResultsPage(usize),
+    HistoryPage(usize),
+    CloseResults,
+    SetRecursive(bool),
+    TogglePortable,
+    SelectColor(usize),
+    CommitHex,
+    BadgeColor(&'static str),
+    CommitBadgeColor,
+    Save,
+    ChooseIcon(usize),
+    EditIcon(usize),
+    EditCurrent,
+    Favorite(usize),
+    Filter(Filter),
+    LibraryPage(usize),
+    ToggleLibraryOrganize,
+    SelectLibraryIds(Vec<String>),
+    ClearLibrarySelection,
+    BeginLibraryEdit(library_admin::Begin),
+    LibraryDestination(String),
+    ConfirmLibraryReview,
+    CancelLibraryReview,
+    Section(symbols::Section),
+    Community(community_gallery::Action),
+    #[cfg(feature = "personal-community-testing")]
+    PersonalCommunity(views::personal_community::Action),
+    GallerySource(Option<String>),
+    GalleryReset,
+    GalleryPage(usize),
+    SelectArtwork(String, String),
+    SymbolFilters,
+    SymbolCategory(Option<String>),
+    ResetSymbols,
+    SymbolOffset(usize),
+    SelectSymbol(String),
+    SymbolInk(u32),
+    Install(String),
+    BackPacks,
+    PackDestination(pack_hub::ImportDestination),
+    PackSkipDuplicates,
+    PackFavorites,
+    PackRefreshSame,
+    InstallReviewedPack,
+    PackState(String, bool, bool),
+    OpenPackGallery(String),
+    ReviewPackRemoval(String),
+    RemoveReviewedPack,
+    DetachPackIcon(String),
+    ReviewPackExport(pack_hub::ExportScope),
+    PackExportRights,
+    SaveReviewedPack,
+
+    OfflineIcon(String, String),
+    RemoveCover,
+    RemoveSticker,
+    SelectSticker(usize),
+    ReorderSticker(bool),
+    UndoRemove,
+    FocusLabel,
+    ToggleEmojiPicker,
+    ToggleLargeCanvas,
+    UndoPlacement,
+    ResetPlacement,
+    EditPlacement(Channel),
+    CommitPlacementValue,
+    ClosePlacementValue,
+    ToggleFit,
+    ToggleTint,
+    ToggleLayerVisibility(Layer),
+    UpdateSavedDesign,
+    RemoveLabel,
+    NewDesign,
+    TrySample,
+    UndoSample,
+    Paint,
+    Restore,
+    Undo(String),
+    Redo,
+    Recover(String),
+    Cancel,
+    Theme(&'static str),
+    ToggleLanguageMenu,
+    CloseLanguageMenu,
+    Language(crate::i18n::AppLanguage),
+    FocusContrast,
+    SkipDuplicates,
+    ImportRecursive,
+    Reload,
+    Reopen,
+    ShowNotice,
+    ConfirmReview,
+    CancelReview,
+    DismissNotice,
+}
+
+#[derive(Default)]
+pub(super) struct Library {
+    pub(super) icons: Vec<LibraryIconView>,
+    pub(super) starter_mask: saved_workspace::StarterMask,
+    pub(super) collections: Vec<LibraryCollection>,
+    pub(super) filter: Filter,
+    pub(super) page: usize,
+}
+#[derive(Default)]
+pub(super) struct Packs {
+    pub(super) items: Vec<BuiltinPackSummary>,
+    pub(super) offline: Vec<OfflineDownloadedCollection>,
+}
+
+pub(super) fn from_url(s: &str) -> Option<Picture> {
+    NativeBridge::decode_preview(s).ok().map(picture)
+}
+pub(super) const PAGE_SIZE: usize = 24;
+
+#[derive(Clone, Copy)]
+pub(super) struct SliderDrag {
+    pub(super) channel: Channel,
+    pub(super) bounds: Bounds<Pixels>,
+}
+impl SliderDrag {
+    pub(super) fn value(self, x: Pixels) -> i32 {
+        let (min, max) = self.channel.limits();
+        let travel = (f32::from(self.bounds.size.width) - 16.).max(1.);
+        let fraction = ((f32::from(x - self.bounds.origin.x) - 8.) / travel).clamp(0., 1.);
+        min + ((max - min) as f32 * fraction).round() as i32
+    }
+}
+
+pub(super) struct LabelRaster {
+    pub(super) text: String,
+    pub(super) fill: String,
+    pub(super) png: String,
+    pub(super) shape: AssetShape,
+}
+
+pub(super) enum Modal {
+    Import(launch_ui::ImportReview),
+    Legacy(Box<legacy_ui::LegacyReview>),
+    Change(Box<Change>),
+    Notice(String),
+    Conflict(views::history_conflict::ConflictDialog),
+}

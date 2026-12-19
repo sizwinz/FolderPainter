@@ -1,0 +1,54 @@
+[package]
+name = "folderpainter-core"
+version = "0.5.0"
+description = "Shared core engine for FolderPainter"
+authors = ["FolderPainter Team"]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+msi-rehearsal = ["windows/Win32_System_ApplicationInstallationAndServicing"]
+default = []
+bundled-catalog = ["dep:resvg"]
+personal-community-testing = ["dep:ring"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ring = { version = "0.17", optional = true }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "ico"] }
+dirs = "6"
+windows = { version = "0.60", features = [
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Globalization",
+    "Win32_System_Environment",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+] }
+ureq = { version = "3.5.0" }
+url = "2"
+base64 = "0.23"
+minisign-verify = "0.3.2"
+semver = "1.0"
+resvg = { version = "0.49", optional = true, default-features = false }
+
+[dev-dependencies]
+ring = "0.17"

@@ -1,0 +1,760 @@
+//! Native workspace. Shared sizing, control states and spacing live here;
+//! the inspector and browser screens use the same actions and focus system.
+use super::*;
+use crate::glyph::{Glyph, glyph};
+use gpui::{
+    Div, ElementId, ExternalPaths, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Role, Stateful, WindowAppearance, canvas, div, fill,
+    hsla, img, point, rgb,
+};
+use std::{cell::Cell, rc::Rc};
+
+mod about;
+mod browse;
+mod community_gallery;
+mod folder_list;
+mod gallery_grid;
+pub(crate) mod history_conflict;
+mod history_icons;
+mod inspector;
+mod label_color;
+mod legacy_review;
+mod library_admin;
+mod packs_local;
+#[cfg(feature = "personal-community-testing")]
+pub(super) mod personal_community;
+mod placement_hold;
+mod placement_overlay;
+mod review;
+mod scene;
+mod stage;
+mod symbols_grid;
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    dark: bool,
+    canvas: u32,
+    panel: u32,
+    surface: u32,
+    soft: u32,
+    pub(super) ink: u32,
+    dim: u32,
+    edge: u32,
+    hover: u32,
+    focus: u32,
+    primary: u32,
+    primary_text: u32,
+    tint: u32,
+    accent: u32,
+    warning: u32,
+}
+
+impl Theme {
+    pub(super) fn emoji_palette(self) -> crate::emoji_picker::PickerPalette {
+        crate::emoji_picker::PickerPalette {
+            dark: self.dark,
+            panel: self.panel,
+            surface: self.surface,
+            ink: self.ink,
+            dim: self.dim,
+            edge: self.edge,
+            focus: self.focus,
+            tint: self.tint,
+        }
+    }
+
+    pub fn new(dark: bool, contrast: bool) -> Self {
+        if dark {
+            Self {
+                dark,
+                canvas: 0x090c0c,
+                panel: 0x101414,
+                surface: 0x171b1b,
+                soft: 0x242928,
+                ink: 0xf5f8f7,
+                dim: 0xacb8b5,
+                edge: 0x303634,
+                hover: 0x42514c,
+                focus: if contrast { 0xffdc76 } else { 0x9adbc4 },
+                primary: 0x85e1be,
+                primary_text: 0x0d251d,
+                tint: 0x243c34,
+                accent: 0x9ee2ca,
+                warning: 0xffc68d,
+            }
+        } else {
+            Self {
+                dark,
+                canvas: 0xe7eeea,
+                panel: 0xfafcfb,
+                surface: 0xf0f4f2,
+                soft: 0xe2eae6,
+                ink: 0x182520,
+                dim: 0x506459,
+                edge: 0xd5dfda,
+                hover: 0xaac0b5,
+                focus: if contrast { 0x071914 } else { 0x146649 },
+                primary: 0x12664e,
+                primary_text: 0xffffff,
+                tint: 0xdcf3e9,
+                accent: 0x12664e,
+                warning: 0x8d440c,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Normal,
+    Ghost,
+    Active,
+    Primary,
+}
+
+fn row() -> Div {
+    div().flex().flex_row().items_center().gap(px(8.)).min_w_0()
+}
+fn column() -> Div {
+    div().flex().flex_col().gap(px(12.)).min_w_0()
+}
+fn label(s: impl Into<String>) -> Div {
+    div()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(s.into())
+}
+fn heading(s: impl Into<String>) -> Div {
+    div()
+        .text_size(px(22.))
+        .line_height(px(29.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(s.into())
+}
+fn dot(color: u32) -> Div {
+    div().size(px(7.)).flex_none().rounded_full().bg(rgb(color))
+}
+
+impl Studio {
+    fn language(&self) -> i18n::AppLanguage {
+        i18n::normalize_language(Some(&self.settings.language))
+    }
+
+    /// Only call for UI copy. File names, provider credits and saved user
+    /// labels must remain unchanged even if they happen to be dictionary keys.
+    fn tr(&self, key: &'static str) -> &'static str {
+        i18n::translate(self.language(), key)
+    }
+
+    fn hint(&self, s: impl Into<String>) -> Div {
+        div()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(rgb(self.theme.dim))
+            .child(s.into())
+    }
+    fn group(&self) -> Div {
+        column()
+            .gap(px(0.))
+            .flex_none()
+            .bg(rgb(self.theme.panel))
+            .border_1()
+            .border_color(rgb(self.theme.edge))
+            .rounded(px(16.))
+    }
+    fn divider(&self) -> Div {
+        div()
+            .flex_none()
+            .h(px(1.))
+            .w_full()
+            .bg(rgb(self.theme.edge))
+    }
+    fn segmented(&self) -> Div {
+        row()
+            .gap(px(2.))
+            .p(px(3.))
+            .bg(rgb(self.theme.surface))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(rgb(self.theme.edge))
+    }
+    fn action(
+        &self,
+        cx: &Context<Self>,
+        id: impl Into<ElementId>,
+        name: impl Into<String>,
+        cmd: Cmd,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let enabled = enabled && (self.busy.is_none() || matches!(cmd, Cmd::Cancel));
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(name.into())
+            .rounded(px(9.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(enabled, |el| {
+                el.focusable()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(rgb(t.hover)))
+                    // Transparent controls keep a reserved focus border.
+                    // A spread shadow beneath them fills the whole button.
+                    .focus_visible(move |s| s.border_color(rgb(t.focus)))
+                    .active(move |s| s.border_color(rgb(t.focus)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.command(cmd.clone(), w, cx)))
+            })
+            .when(!enabled, |el| el.opacity(0.53))
+    }
+    fn button(
+        &self,
+        cx: &Context<Self>,
+        id: impl Into<ElementId>,
+        name: impl Into<String>,
+        cmd: Cmd,
+        style: Style,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let text = name.into();
+        let t = self.theme;
+        let (bg, fg) = match style {
+            Style::Normal => (t.soft, t.ink),
+            Style::Ghost => (t.surface, t.dim),
+            Style::Active => (if t.dark { 0x333938 } else { 0xffffff }, t.ink),
+            Style::Primary => (t.primary, t.primary_text),
+        };
+        let icon = match &cmd {
+            Cmd::Pick(Pick::Destination) => Some(Glyph::Folder),
+            Cmd::Save => Some(Glyph::Save),
+            Cmd::Undo(_) | Cmd::UndoSample => Some(Glyph::Undo),
+            Cmd::Redo => Some(Glyph::Redo),
+            Cmd::Paint => Some(Glyph::Paint),
+            _ => None,
+        };
+        self.action(cx, id, text.clone(), cmd, enabled)
+            .flex_none()
+            .min_w_0()
+            .h(px(if style == Style::Primary { 38. } else { 34. }))
+            .px(px(if style == Style::Ghost { 8. } else { 11. }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .when(style != Style::Ghost, |el| el.bg(rgb(bg)))
+            .when(style == Style::Normal, |el| el.border_color(rgb(t.edge)))
+            .when(style == Style::Active, |el| el.border_color(rgb(t.hover)))
+            .text_color(rgb(fg))
+            .whitespace_nowrap()
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .font_weight(if style == Style::Primary {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .when_some(icon, |el, g| el.child(glyph(g, fg, 16.)))
+            .child(text)
+    }
+
+    fn icon_button(
+        &self,
+        cx: &Context<Self>,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        icon: Glyph,
+        cmd: Cmd,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        self.action(cx, id, label, cmd, enabled)
+            .size(px(33.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph(icon, self.theme.dim, 17.))
+    }
+
+    fn notice_bar(&self, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let problem = matches!(self.notice, Notice::Warn(_) | Notice::Conflict(_));
+        let ink = if self.busy.is_some() {
+            t.dim
+        } else if problem {
+            t.warning
+        } else {
+            t.ink
+        };
+        let text = self.busy.unwrap_or_else(|| self.notice.text());
+        let visible = self.busy.is_some() || !matches!(self.notice, Notice::Quiet);
+        if !visible {
+            return div().h(px(0.)).flex_none();
+        }
+        row()
+            .flex_none()
+            .py(px(7.))
+            .px(px(12.))
+            .bg(rgb(t.surface))
+            .border_t_1()
+            .border_color(rgb(t.edge))
+            .child(dot(if problem { t.warning } else { t.accent }))
+            .child(
+                self.hint(text)
+                    .text_color(rgb(ink))
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(2),
+            )
+            .when_some(
+                self.reported
+                    .as_ref()
+                    .filter(|(n, _)| self.busy.is_none() && *n == self.notice),
+                |el, (_, id)| {
+                    el.child(self.button(
+                        cx,
+                        "folder-results",
+                        "Folders",
+                        Cmd::ShowResults(id.clone()),
+                        Style::Normal,
+                        true,
+                    ))
+                },
+            )
+            .when(self.can_cancel, |el| {
+                el.child(self.button(cx, "stop", "Cancel", Cmd::Cancel, Style::Normal, true))
+            })
+            .when(self.busy.is_none() && self.bridge.is_none(), |el| {
+                el.child(self.button(cx, "retry", "Retry", Cmd::Reopen, Style::Normal, true))
+            })
+            .when(self.busy.is_none() && (problem || text.len() > 76), |el| {
+                el.child(self.button(
+                    cx,
+                    "details",
+                    if matches!(self.notice, Notice::Conflict(_)) {
+                        "Review"
+                    } else {
+                        "Details"
+                    },
+                    Cmd::ShowNotice,
+                    Style::Ghost,
+                    true,
+                ))
+            })
+            .when(self.busy.is_none() && self.bridge.is_some(), |el| {
+                el.child(self.icon_button(
+                    cx,
+                    "dismiss-notice",
+                    "Dismiss message",
+                    Glyph::Close,
+                    Cmd::DismissNotice,
+                    true,
+                ))
+            })
+    }
+
+    fn text_has_focus(&self, w: &Window, cx: &Context<Self>) -> bool {
+        #[cfg(feature = "personal-community-testing")]
+        if self
+            .personal_community
+            .query
+            .as_ref()
+            .is_some_and(|field| field.focus_handle(cx).is_focused(w))
+        {
+            return true;
+        }
+        self.emoji_picker.is_some()
+            || self.pack_hub.has_focus(w, cx)
+            || self.community.has_focus(w, cx)
+            || self.library_admin.has_focus(w, cx)
+            || self.placement_edit.is_some()
+            || [
+                &self.hex,
+                &self.badge,
+                &self.badge_hex,
+                &self.search,
+                &self.symbol_query,
+                &self.gallery_query,
+            ]
+            .iter()
+            .any(|f| f.focus_handle(cx).is_focused(w))
+    }
+
+    fn undo_shortcut(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.text_has_focus(w, cx)
+            || self.selection_page.is_some()
+            || self.results.is_some()
+            || !self.pack_hub.overview()
+            || self.library_admin.management_active()
+        {
+            return;
+        }
+        // Local art edits must never fall through to undoing an Explorer write.
+        if self.page == Page::Create {
+            if self.can_undo_placement() {
+                self.command(Cmd::UndoPlacement, w, cx);
+            } else if self.can_undo_remove(cx) {
+                self.command(Cmd::UndoRemove, w, cx);
+            }
+            return;
+        }
+        if self.target.is_none() && self.sample.current().is_some() {
+            self.command(Cmd::UndoSample, w, cx);
+        } else if (self.target.is_some() || self.page == Page::History)
+            && let Some(entry) = self
+                .history
+                .as_ref()
+                .and_then(|h| h.last_undo.as_ref())
+                .filter(|e| !e.is_legacy_unrecoverable)
+        {
+            self.command(Cmd::Undo(entry.id.clone()), w, cx);
+        }
+    }
+}
+impl Render for Studio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Some navigation routes restore a saved design without calling go().
+        if self.page != Page::Community && self.community.has_preview_work() {
+            self.close_community_thumbnails();
+        }
+        #[cfg(feature = "personal-community-testing")]
+        if self.page != Page::Community && !self.personal_community.view_empty() {
+            self.close_personal_thumbnails();
+        }
+        let dark = preferences::dark_mode(
+            &self.settings.theme,
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        );
+        let new_ink = dark != self.theme.dark;
+        self.theme = Theme::new(dark, self.settings.high_contrast_focus);
+        if new_ink && self.page == Page::Packs && self.symbols.section == symbols::Section::Symbols
+        {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| {
+                    if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols
+                    {
+                        this.search_symbols(this.symbols.offset, false, cx);
+                    }
+                })
+                .ok();
+            });
+        }
+        let t = self.theme;
+        self.pack_hub.theme_fields(t.dark, cx);
+        self.library_admin.theme_fields(t.dark, cx);
+        self.community
+            .query
+            .update(cx, |field, cx| field.set_dark(t.dark, cx));
+        #[cfg(feature = "personal-community-testing")]
+        if let Some(query) = &self.personal_community.query {
+            query.update(cx, |field, cx| field.set_dark(t.dark, cx));
+        }
+        self.placement_field
+            .update(cx, |field, cx| field.set_dark(t.dark, cx));
+        if let Some(picker) = &self.emoji_picker {
+            picker.update(cx, |p, cx| p.set_palette(t.emoji_palette(), cx));
+        }
+        for field in [
+            &self.hex,
+            &self.badge,
+            &self.badge_hex,
+            &self.search,
+            &self.symbol_query,
+            &self.gallery_query,
+        ] {
+            field.update(cx, |input, cx| input.set_dark(t.dark, cx));
+        }
+        let width = f32::from(window.viewport_size().width);
+        let height = f32::from(window.viewport_size().height);
+        let compact = layout::compact(width, height);
+        if compact {
+            // The comparison strip always shows both icons. Never strand
+            // the user in Before mode when the standalone switch disappears.
+            self.showing_before = false;
+        }
+        let painting = matches!(self.page, Page::Colors | Page::Create);
+        let browsing = matches!(self.page, Page::Gallery | Page::Community)
+            || (self.page == Page::Library && self.library_admin.review.is_none())
+            || (self.page == Page::Packs && self.pack_hub.overview());
+        let panel_key = if self.page == Page::Packs {
+            format!("packs-{:?}", self.symbols.section)
+        } else {
+            format!("{:?}", self.page)
+        };
+        let panel = |page: Page| match page {
+            Page::Colors | Page::Create => self.inspector(cx, compact),
+            Page::Library => self.library_view(cx),
+            Page::Community | Page::Gallery | Page::Packs => self.collections_view(cx),
+            Page::History => self.history_view(cx),
+            Page::Settings => self.settings_view(cx),
+        };
+        let mut body = row()
+            .items_start()
+            .gap(px(0.))
+            .flex_1()
+            .min_h_0()
+            .size_full();
+        let side =
+            ((height - if self.target.is_some() { 438. } else { 354. }) * 0.78).clamp(98., 248.);
+        if let (Some(target), Some(page)) = (&self.target, self.selection_page) {
+            body = body.child(self.folder_list(cx, target, page, compact));
+        } else if compact {
+            body = body.child(
+                column()
+                    .id(format!("compact-{panel_key}"))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .pb(px(12.))
+                    .when(painting || browsing, |el| el.child(self.compact_stage(cx)))
+                    .child(panel(self.page)),
+            );
+        } else if painting {
+            body = body.child(self.stage(cx, side, false)).child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .w(px(((width - 88.) * 0.406).clamp(377., 478.)))
+                    .pr(px(15.))
+                    .pb(px(15.))
+                    .child(self.inspector(cx, false)),
+            );
+        } else if browsing {
+            body = body
+                .child(
+                    column()
+                        .id(format!("list-{panel_key}"))
+                        .flex_1()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .ml(px(15.))
+                        .bg(rgb(t.panel))
+                        .rounded_t(px(15.))
+                        .border_1()
+                        .border_color(rgb(t.edge))
+                        .child(panel(self.page)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(layout::browse_preview_width(width)))
+                        .h_full()
+                        .child(
+                            row()
+                                .size_full()
+                                .child(self.stage(cx, side.min(207.), true)),
+                        ),
+                );
+        } else {
+            body = body.child(
+                column()
+                    .id(format!(
+                        "page-{}-{:?}",
+                        self.page.name(),
+                        self.results.as_ref().map(|r| r.page)
+                    ))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .bg(rgb(t.panel))
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(if self.page == Page::Settings {
+                                720.
+                            } else {
+                                990.
+                            }))
+                            .flex_none()
+                            .child(panel(self.page)),
+                    ),
+            );
+        }
+        let mut workspace = column()
+            .relative()
+            .flex_1()
+            .h_full()
+            .gap(px(0.))
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(t.panel))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rgb(t.edge));
+        if !compact && (painting || browsing) {
+            workspace = workspace.child(scene::landscape(self.design.hue, t.dark));
+        }
+        workspace = workspace
+            .child(self.toolbar(cx, width, compact))
+            .child(body)
+            .child(self.notice_bar(cx));
+        div()
+            .id("studio")
+            .relative()
+            .role(Role::Application)
+            .aria_label("FolderPainter")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_row()
+            .p(px(8.))
+            .pl(px(if compact { 8. } else { 0. }))
+            .bg(rgb(t.canvas))
+            .text_color(rgb(t.ink))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .when(cfg!(windows), |el| el.font_family("Segoe UI"))
+            .on_action(cx.listener(|this, _: &Next, w, cx| this.cycle_focus(false, w, cx)))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| this.cycle_focus(true, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &EscapeDialog, w, cx| this.command(Cmd::CancelReview, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ChooseFolder, w, cx| {
+                this.command(Cmd::Pick(Pick::Destination), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowHistory, w, cx| {
+                this.command(Cmd::Go(Page::History), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReviewPaint, w, cx| this.command(Cmd::Paint, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenColors, w, cx| {
+                    this.command(Cmd::Go(Page::Colors), w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenCreate, w, cx| {
+                    this.command(Cmd::Go(Page::Create), w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenLibrary, w, cx| {
+                this.command(Cmd::Go(Page::Library), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
+                this.command(Cmd::Go(Page::Community), w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
+                this.command(Cmd::Go(Page::Settings), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &UndoChange, w, cx| this.undo_shortcut(w, cx)))
+            .on_action(cx.listener(|this, _: &RedoChange, w, cx| {
+                if !this.text_has_focus(w, cx)
+                    && !this.placement_focus.is_focused(w)
+                    && this.selection_page.is_none()
+                    && this.results.is_none()
+                    && this.pack_hub.overview()
+                    && !this.library_admin.management_active()
+                    && this.page != Page::Create
+                    && (this.target.is_some() || this.page == Page::History)
+                {
+                    this.command(Cmd::Redo, w, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(drag) = this.slider {
+                    if event.dragging() {
+                        this.set_channel(drag.channel, drag.value(event.position.x), cx);
+                    } else {
+                        this.slider = None;
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    if let Some(drag) = this.slider.take() {
+                        this.set_channel(drag.channel, drag.value(event.position.x), cx);
+                    }
+                }),
+            )
+            .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                s.bg(rgb(t.tint)).border_2().border_color(rgb(t.focus))
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if this.busy.is_some()
+                    || this.modal.is_some()
+                    || this.canvas_drag.is_some()
+                    || this.library_admin.review.is_some()
+                    || (this.page == Page::Packs && !this.pack_hub.overview())
+                {
+                    return;
+                }
+                if let [path] = paths.paths()
+                    && this.page == Page::Packs
+                    && this.symbols.section == symbols::Section::Packs
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("folderpack"))
+                {
+                    this.review_pack_file(path.clone(), cx);
+                    return;
+                }
+                let append = this.selection_page.is_some();
+                this.accept_paths(
+                    if append {
+                        Pick::AddDestinations
+                    } else {
+                        Pick::Destination
+                    },
+                    paths.paths().to_vec(),
+                    cx,
+                );
+            }))
+            .when(!compact, |el| el.child(self.rail(cx)))
+            .child(workspace)
+            .when(
+                self.lang_menu_open && self.page == Page::Settings && self.modal.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .id("language-menu-dismiss")
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.command(Cmd::CloseLanguageMenu, w, cx);
+                                }),
+                            ),
+                    )
+                },
+            )
+            .when_some(self.modal.as_ref(), |el, modal| match modal {
+                Modal::Legacy(review) => el.child(legacy_review::dialog(cx, self, review, compact)),
+                Modal::Import(request) => el.child(review::dialog(
+                    cx,
+                    self,
+                    review::Review::Import(request),
+                    compact,
+                    &self.cancel_focus,
+                    &self.confirm_focus,
+                )),
+                Modal::Change(change) => el.child(review::dialog(
+                    cx,
+                    self,
+                    review::Review::Change(change),
+                    compact,
+                    &self.cancel_focus,
+                    &self.confirm_focus,
+                )),
+                Modal::Conflict(state) => {
+                    el.child(history_conflict::dialog(cx, self, state, compact))
+                }
+                Modal::Notice(text) => el.child(review::notice_dialog(
+                    cx,
+                    self,
+                    text,
+                    compact,
+                    &self.cancel_focus,
+                    Cmd::CancelReview,
+                )),
+            })
+    }
+}

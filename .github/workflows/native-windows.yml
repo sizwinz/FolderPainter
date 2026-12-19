@@ -1,0 +1,195 @@
+name: Native GPUI Windows
+
+on:
+  push:
+    branches: ['rewrite/gpui']
+    paths:
+      - '.github/workflows/native-windows.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/folderpainter-core/**'
+      - 'native/**'
+      - 'public/catalog/offline-icons.json'
+      - 'public/catalog/licenses/**'
+      - 'src/lib/zh.ts'
+      - 'src/lib/locales/**'
+      - 'src-tauri/Cargo.*'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/src/**'
+      - 'src-tauri/tests/**'
+      - 'docs/examples/**'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/windows/hooks.nsh'
+      - 'src-tauri/assets/**'
+      - 'src-tauri/icons/**'
+  pull_request:
+    paths:
+      - '.github/workflows/native-windows.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/folderpainter-core/**'
+      - 'native/**'
+      - 'public/catalog/offline-icons.json'
+      - 'public/catalog/licenses/**'
+      - 'src/lib/zh.ts'
+      - 'src/lib/locales/**'
+      - 'src-tauri/Cargo.*'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/src/**'
+      - 'src-tauri/tests/**'
+      - 'docs/examples/**'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/windows/hooks.nsh'
+      - 'src-tauri/assets/**'
+      - 'src-tauri/icons/**'
+  workflow_dispatch:
+    inputs:
+      smoke_test:
+        description: 'Require GPUI window creation on an interactive Windows desktop (not full UI testing)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: GPUI preview (x64 MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
+      CARGO_INCREMENTAL: '0'
+      # One unsigned rewrite artifact; the two legacy sources are opt-in
+      # and isolated from installed profiles. Upstream artwork is not bundled.
+      NATIVE_PREVIEW_FEATURES: ${{ github.ref == 'refs/heads/rewrite/gpui' && '--features personal-community-testing' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the native toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path Cargo.toml --check
+
+      # An optional dependency may still be listed in Cargo.lock. Inspect the
+      # selected Windows dependency graph instead, including build scripts.
+      - name: Verify native binary is independent of src-tauri, Tauri and WebView2
+        run: |
+          $tree = cargo tree -p folderpainter-native --locked --edges normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the native dependency graph' }
+          $web = $tree -match '^(folderpainter |tauri(?:-| )|wry |webview2-com(?:-| ))'
+          if ($web) { throw "Unexpected src-tauri or webview dependency: $web" }
+
+      # Same feature set as native/Cargo.toml: test the bundled catalog itself,
+      # not only the UI linked to it. The default Tauri shell remains disabled.
+      - name: Test the shared Rust core and bundled catalog
+        run: >-
+          cargo test -p folderpainter-core --locked
+          --features bundled-catalog
+          ${{ env.NATIVE_PREVIEW_FEATURES }} --lib
+
+      # Compile the private rehearsal entry point independently. Do not pass
+      # msi-rehearsal to release builds, and never run an installer from CI.
+      - name: Check the private MSI rehearsal entry point
+        run: cargo check --locked -p folderpainter-native --features msi-rehearsal --bin FolderPainter-GPUI
+
+      - name: Test signed MSI rehearsal policy without installing packages
+        run: >-
+          cargo test --locked -p folderpainter-core --features bundled-catalog,msi-rehearsal --lib updater::
+
+      - name: Test library migration, Explorer isolation, local pack lifecycle and production fixtures
+        run: >-
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          --no-default-features --features bundled-catalog ${{ env.NATIVE_PREVIEW_FEATURES }} --no-fail-fast
+          --test phase2_library_e2e --test phase3_explorer_cli_e2e
+          --test phase4_icon_packs_e2e
+          --test phase5_production_quality_e2e
+          --test phase6_profile_upgrade_e2e
+
+      - name: Check the window-smoke guard with synthetic fixtures
+        run: python -B native/tests/test_windows_smoke.py -v
+
+      - name: Lint native code
+        run: cargo clippy --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --all-targets -- -D warnings
+
+      - name: Test native code
+        run: cargo test --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }}
+
+      # This invokes only the ignored Rust test fixture process. It neither
+      # launches FolderPainter's GUI nor opens an installed application profile.
+      - name: Exercise Windows launch handoff between two synthetic test processes
+        if: github.ref == 'refs/heads/rewrite/gpui' && github.event_name != 'pull_request'
+        timeout-minutes: 2
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --test launch_contract
+          -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
+
+      # Compile on Windows so GPUI embeds real shaders from the Windows SDK.
+      - name: Build the native preview
+        run: cargo build --manifest-path native/Cargo.toml --locked ${{ env.NATIVE_PREVIEW_FEATURES }} --release --bin FolderPainter-GPUI
+
+      - name: Check the packaged Windows icon and GPUI manifest
+        run: python native/tests/check_windows_icon.py native/target/release/FolderPainter-GPUI.exe src-tauri/icons/icon.ico
+
+      - name: Require real GPUI window creation (manual opt-in)
+        id: window_smoke
+        if: github.event_name == 'workflow_dispatch' && inputs.smoke_test
+        timeout-minutes: 2
+        run: python -B native/tests/windows_smoke.py native/target/release/FolderPainter-GPUI.exe
+
+      - name: Record desktop evidence separately from build success
+        if: always()
+        env:
+          WINDOW_RESULT: ${{ steps.window_smoke.outcome }}
+        shell: python
+        run: |
+          import os
+          status = {
+              "success": "Passed (window creation only).",
+              "failure": "Failed. Do not count as desktop evidence.",
+              "cancelled": "Cancelled. No desktop evidence.",
+          }.get(os.environ.get("WINDOW_RESULT"), "Not run. No desktop evidence.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              print(f"**GPUI window smoke:** {status}", file=out)
+              print("Full startup, GUI interaction, Explorer and upgrades require separate Windows acceptance.", file=out)
+
+      # ZIP the executable and the bundled catalog notices only. Pin the
+      # exact reviewable upstream texts; the Lucide file also credits Feather.
+      - name: Stage the preview and verify bundled license notices
+        shell: python
+        run: |
+          import hashlib, os, shutil
+          from pathlib import Path
+
+          stage = Path(os.environ["RUNNER_TEMP"]) / "FolderPainter-GPUI-preview-x64"
+          (stage / "licenses").mkdir(parents=True)
+          exe = Path(os.environ["CARGO_TARGET_DIR"]) / "release" / "FolderPainter-GPUI.exe"
+          shutil.copyfile(exe, stage / exe.name)
+          for name, digest in {
+              "Tabler-LICENSE": "b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db",
+              "Lucide-LICENSE": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+          }.items():
+              # Git for Windows can turn an LF checkout into CRLF.
+              source = Path("public/catalog/licenses") / name
+              dest = stage / "licenses" / (name + ".txt")
+              dest.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+              if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+                  raise SystemExit(f"Unexpected bundled notice: {name}. Review its full text and checksum.")
+
+      # Never invoke the stable installer, portable builder or updater from this job.
+      - name: Upload the unsigned preview and bundled licenses
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FolderPainter-GPUI-preview-x64
+          path: ${{ runner.temp }}/FolderPainter-GPUI-preview-x64/
+          archive: true
+          if-no-files-found: error
+          retention-days: 7

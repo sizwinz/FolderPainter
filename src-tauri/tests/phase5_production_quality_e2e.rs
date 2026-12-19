@@ -315,3 +315,49 @@ fn test_phase5_security_csp_and_installer_manifest_invariants() {
         Some(false)
     );
 }
+
+#[test]
+fn test_profile_writer_child_cannot_bootstrap_or_paint_while_locked() {
+    use std::process::Command;
+
+    let fixture = tempdir().unwrap();
+    let app_dir = fixture.path().join("portable");
+    let data = app_dir.join("data");
+    let folder = fixture.path().join("paint-target");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir(&folder).unwrap();
+
+    let origin = std::path::Path::new(env!("CARGO_BIN_EXE_folderpainter-cli"));
+    let exe = app_dir.join(origin.file_name().unwrap());
+    fs::copy(origin, &exe).unwrap();
+    // AppPaths must resolve only a disposable portable profile, even on an
+    // installed Windows test host. Never select the profile via ambient paths.
+    fs::write(app_dir.join(".portable"), "").unwrap();
+    let writer = fs::File::create(data.join(".folderpainter-writer.lock")).unwrap();
+    writer.try_lock().unwrap();
+
+    let run = || {
+        Command::new(&exe)
+            .current_dir(fixture.path())
+            .env("FOLDERPAINTER_PORTABLE", "1")
+            .args(["--apply-preset", "crimson_red"])
+            .arg(&folder)
+            .arg("--json")
+            .output()
+            .unwrap()
+    };
+    let blocked = run();
+    assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+    let error: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+    assert_eq!(error["ok"], false);
+    assert!(!data.join("folderpainter.db").exists());
+    assert!(!app_dir.join("portable.ini").exists());
+    assert!(!folder.join("desktop.ini").exists());
+
+    drop(writer);
+    let applied = run();
+    assert!(applied.status.success(), "{applied:?}");
+    assert!(data.join("folderpainter.db").is_file());
+    assert!(app_dir.join("portable.ini").is_file());
+    assert!(folder.join("desktop.ini").is_file());
+}

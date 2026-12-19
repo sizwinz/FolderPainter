@@ -1,0 +1,2 @@
+#define IDI_FOLDERPAINTER 1
+IDI_FOLDERPAINTER ICON "../src-tauri/icons/icon.ico"

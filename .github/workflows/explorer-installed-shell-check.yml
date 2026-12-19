@@ -1,0 +1,64 @@
+name: Explorer installed-shell check only
+
+on:
+  push:
+    branches: ['test/explorer-installed-shell-ci', 'rewrite/gpui']
+
+permissions:
+  contents: read
+
+jobs:
+  installed-shell:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Check installed-shell feature on Windows
+        run: cargo check --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets
+      - name: Test pure Explorer registration decisions
+        run: cargo test --locked -p folderpainter-core --lib context_menu::native::tests
+      - name: Lint the feature-enabled native app
+        run: cargo clippy --manifest-path native/Cargo.toml --locked --features installed-shell --all-targets -- -D warnings
+      - name: Test installed-shell launch contract
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: cargo test --manifest-path native/Cargo.toml --locked --no-default-features --features installed-shell --test launch_contract
+      # This starts two copies of a test executable, never the installed app.
+      - name: Exercise installed-shell two-process handoff with a synthetic profile
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        timeout-minutes: 2
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --locked --no-default-features
+          --features installed-shell --test launch_contract
+          -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
+
+      # Re-use the isolated debug target, not the release/preview executable.
+      # Stage a private copy in RUNNER_TEMP; never register, distribute or sign it.
+      - name: Build native GUI and headless CLI for portable layout rehearsal
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: |
+          cargo build --locked -p folderpainter-native --no-default-features --features installed-shell --bin FolderPainter-GPUI
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p folderpainter --no-default-features --features bundled-catalog --bin folderpainter-cli
+      - name: Verify portable binary names, profile isolation and relocation
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        run: |
+          python -B native/tests/test_portable_layout.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B native/tests/portable_layout.py "$env:CARGO_TARGET_DIR\debug" --disposable-windows-vm
+      - name: Check rollback with the actual v0.4.1 portable CLI
+        if: github.ref == 'refs/heads/rewrite/gpui'
+        timeout-minutes: 5
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python -B native/tests/test_released_portable_profile.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B native/tests/released_portable_profile.py

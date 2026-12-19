@@ -1,0 +1,63 @@
+name: Native installer packaging dry run
+
+# Builds/decompiles the production-shaped containers; never installs or uploads
+# them. The GUI's installed-profile admission still fails closed.
+on:
+  push:
+    branches: ['rewrite/gpui']
+    paths:
+      - '.github/workflows/native-installer-dry-run.yml'
+      - 'scripts/*native_installer*'
+      - 'scripts/stage-native-installers.ps1'
+      - 'src-tauri/tauri.conf.json'
+      - 'src-tauri/windows/**'
+      - 'src-tauri/nsis/**'
+      - 'src-tauri/msix/**'
+      - 'src-tauri/scripts/build-context-menu.ps1'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'native/**'
+      - 'crates/folderpainter-core/**'
+      - 'src-tauri/src/**'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/assets/**'
+      - 'src-tauri/shell-ext/**'
+      - 'src-tauri/icons/**'
+      - 'public/catalog/**'
+      - 'src/lib/locales/**'
+      - 'src/lib/zh.ts'
+      - 'LICENSE'
+      - 'src-tauri/Cargo.toml'
+      - 'package*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installer-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/rewrite/gpui'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the package verifier against negative fixtures
+        run: python -B scripts/test_verify_native_installer.py -v
+      - name: Set up the locked packaging tools
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build, unpack and inspect the unsigned NSIS and MSI packages
+        shell: pwsh
+        run: ./scripts/stage-native-installers.ps1
