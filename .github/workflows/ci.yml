@@ -65,7 +65,7 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/shell-ext/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust unit tests (shared core)
-        run: cargo test -p folderpainter-core --locked --features bundled-catalog --lib
+        run: cargo test -p folderpainter-core --locked --features bundled-catalog,personal-community-testing --lib
 
       - name: Run Rust unit tests (main backend)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked

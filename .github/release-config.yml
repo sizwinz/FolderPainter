@@ -10,7 +10,7 @@ build:
   target: "x86_64-pc-windows-msvc"
   gui_package: "folderpainter-native"
   gui_bin: "FolderPainter-GPUI"
-  gui_features: "installed-shell"
+  gui_features: "installed-shell,personal-community-testing"
   cli_package: "folderpainter"
   cli_bin: "folderpainter-cli"
   cli_features: "bundled-catalog"

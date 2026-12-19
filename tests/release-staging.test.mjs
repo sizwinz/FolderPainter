@@ -24,3 +24,10 @@ test('staging requires signing and verifies the candidate before upload', () => 
     assert.ok(signing.includes(`"${route}"`), `missing ${route}`);
   }
 });
+
+test('staged GUI keeps the opt-in Folder11 and Minecraft11 providers', () => {
+  const config = readFileSync(new URL('../.github/release-config.yml', import.meta.url), 'utf8');
+  const features = config.match(/^\s+gui_features: "([^"]+)"$/m)?.[1]?.split(',');
+  assert.ok(features?.includes('installed-shell'));
+  assert.ok(features?.includes('personal-community-testing'));
+});

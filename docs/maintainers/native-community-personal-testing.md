@@ -1,6 +1,6 @@
 # Private personal testing: legacy Community providers
 
-This is a **non-production**, default-off mode. The reviewed Sameera gallery keeps its own eligibility and preferences. In an ordinary or installed build, Folder11 and Minecraft11 remain unavailable. Only the explicit `personal-community-testing` build can offer these sources, never together with `installed-shell`. The backend also admits requests only from a separate local `gpui-preview/personal-community-lab` profile, not an installed profile or an ordinary explicit-path opener.
+This runbook covers the isolated **personal preview**, where sources are off by default and the profile is separate. The name `personal-community-testing` is also the Cargo feature for the opt-in Folder11 and Minecraft11 provider code. The staged Windows release combines that feature with `installed-shell`; those builds open the normal installed profile, retain the per-source consent checks, and do not bundle the provider artwork. The reviewed Sameera gallery keeps its own eligibility and preferences.
 
 Creator approval for FolderPainter redistribution is pending for Folder11 and Minecraft11. Source credits do not grant redistribution rights.
 
