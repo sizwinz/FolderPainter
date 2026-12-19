@@ -8,7 +8,7 @@ use super::{ThumbnailFailure, check_local_directory, tile_thumbnail};
 use crate::{
     commands::{
         color_icons::encode_png_data_url,
-        icon_convert::validate_ico_container,
+        icon_convert::{PreparedIco, normalize_and_validate_ico},
         icon_library::{
             DownloadPolicy, format_category_title, humanize_label, validate_remote_url,
         },
@@ -22,13 +22,12 @@ use crate::{
         paths::AppPaths,
     },
 };
-use image::{ImageDecoder, RgbaImage, codecs::ico::IcoDecoder};
+use image::RgbaImage;
 use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    io::Cursor,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -549,19 +548,23 @@ pub(in crate::native_bridge) fn isolated_preview_paths(
 
 type PersonalArtwork = (Vec<u8>, (u32, u32, RgbaImage));
 
-fn check_ico(item: &PersonalItem, ico: &[u8]) -> Result<(u32, u32, RgbaImage), String> {
+fn normalize_personal_ico(item: &PersonalItem, ico: &[u8]) -> Result<PreparedIco, String> {
     if ico.len() as u64 != item.size || git_blob_sha(ico) != item.git_blob {
         return Err(
             "The selected icon doesn't match the pinned Git blob. Nothing was saved.".into(),
         );
     }
-    let decoder = IcoDecoder::new(Cursor::new(ico))
-        .map_err(|e| format!("This upstream ICO couldn't be decoded: {e}"))?;
-    let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || width > 256 || height > 256 {
+    let prepared = normalize_and_validate_ico(ico)?;
+    let (width, height) = prepared.preview.dimensions();
+    if width == 0 || height == 0 || width > 256 || height > 256 || prepared.max_dimension > 256 {
         return Err("This upstream ICO exceeds the personal-preview image limit.".into());
     }
-    validate_ico_container(ico)
+    Ok(prepared)
+}
+
+#[cfg(test)]
+fn check_ico(item: &PersonalItem, ico: &[u8]) -> Result<(u32, u32, RgbaImage), String> {
+    normalize_personal_ico(item, ico).map(|p| (p.variant_count, p.max_dimension, p.preview))
 }
 
 impl NativeBridge {
@@ -752,9 +755,16 @@ impl NativeBridge {
         };
         permission()?;
         if let Some(ico) = cache::read_icon(self.store(), item) {
-            let decoded = check_ico(item, &ico)?;
+            let prepared = normalize_personal_ico(item, &ico)?;
             permission()?;
-            return Ok((ico, decoded));
+            return Ok((
+                prepared.replacement.unwrap_or(ico),
+                (
+                    prepared.variant_count,
+                    prepared.max_dimension,
+                    prepared.preview,
+                ),
+            ));
         }
         let network_allowed = || {
             if automatic && !permission()?.automatic_previews {
@@ -766,11 +776,19 @@ impl NativeBridge {
         };
         network_allowed()?;
         let ico = fetch(&item.provider.raw_url(&item.path)?, RAW, item.size)?;
-        let decoded = check_ico(item, &ico)?;
+        let prepared = normalize_personal_ico(item, &ico)?;
         network_allowed()?;
+        // Cache the raw pinned bytes so Git blob verification succeeds offline.
         cache::write_icon(self.store(), item, &ico, network_allowed).ok();
         network_allowed()?;
-        Ok((ico, decoded))
+        Ok((
+            prepared.replacement.unwrap_or(ico),
+            (
+                prepared.variant_count,
+                prepared.max_dimension,
+                prepared.preview,
+            ),
+        ))
     }
 
     /// Apply exactly one already-verified, user-selected preview. No download
@@ -1501,5 +1519,36 @@ mod tests {
             git_blob_sha(b"hello\n"),
             "ce013625030ba8dba906f756967f9e9ca394464a"
         );
+    }
+
+    #[test]
+    fn check_ico_accepts_pinned_non_rgba_png_frame() {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &[12u8, 34, 56, 78, 90, 12, 34, 56, 78, 90, 12, 34],
+                2,
+                2,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 24, 0];
+        ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&png);
+        let item = PersonalItem {
+            provider: Provider::Folder11,
+            path: "ico/NonRgba.ico".into(),
+            name: "NonRgba".into(),
+            author: "Fixture".into(),
+            category: "Test".into(),
+            tags: vec![],
+            size: ico.len() as u64,
+            git_blob: git_blob_sha(&ico),
+        };
+        let (variant_count, max_dimension, image) = check_ico(&item, &ico).unwrap();
+        assert_eq!((variant_count, max_dimension), (1, 2));
+        assert_eq!(image.dimensions(), (2, 2));
     }
 }

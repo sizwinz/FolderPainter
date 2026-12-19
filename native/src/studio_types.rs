@@ -21,6 +21,15 @@ pub(super) enum Filter {
     Collection(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(super) enum SettingsTab {
+    #[default]
+    General,
+    Explorer,
+    Shortcuts,
+    About,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Layer {
     Color,
@@ -38,6 +47,7 @@ pub(super) enum Cmd {
     ReviewExplorer(NativeExplorerAction),
     ConfirmExplorer,
     CancelExplorer,
+    MenuEditor(menu_editor::Action),
     Pick(Pick),
     ClearTarget,
     Manage(usize),
@@ -128,6 +138,7 @@ pub(super) enum Cmd {
     Theme(&'static str),
     ToggleLanguageMenu,
     CloseLanguageMenu,
+    SettingsTab(SettingsTab),
     Language(crate::i18n::AppLanguage),
     FocusContrast,
     SkipDuplicates,

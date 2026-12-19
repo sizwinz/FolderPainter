@@ -237,12 +237,12 @@ enum IcoImportPolicy {
     NormalizeLocalPngs,
 }
 
-struct PreparedIco {
+pub struct PreparedIco {
     // None means the source bytes will be kept exactly as supplied.
-    replacement: Option<Vec<u8>>,
-    variant_count: u32,
-    max_dimension: u32,
-    preview: RgbaImage,
+    pub replacement: Option<Vec<u8>>,
+    pub variant_count: u32,
+    pub max_dimension: u32,
+    pub preview: RgbaImage,
 }
 
 fn prepare_ico(bytes: &[u8], policy: IcoImportPolicy) -> Result<PreparedIco, String> {
@@ -258,6 +258,12 @@ fn prepare_ico(bytes: &[u8], policy: IcoImportPolicy) -> Result<PreparedIco, Str
         max_dimension,
         preview,
     })
+}
+
+/// Normalize compatible non-RGBA PNG frames inside an already integrity-verified
+/// ICO container, then run full strict validation on the resulting bytes.
+pub fn normalize_and_validate_ico(bytes: &[u8]) -> Result<PreparedIco, String> {
+    prepare_ico(bytes, IcoImportPolicy::NormalizeLocalPngs)
 }
 
 fn supported_raster_format_label(fmt: ImageFormat) -> Option<&'static str> {

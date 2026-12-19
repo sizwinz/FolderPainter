@@ -6,13 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PARALLEL: usize = 4;
+const PARALLEL: usize = 12;
 const MAX_ATTEMPTS: u8 = 2;
 pub(crate) struct ThumbQueue<Id = &'static str> {
     pub visible: Vec<Id>,
     pub ahead: Vec<Id>,
     pub running: HashSet<Id>,
     pub failed: HashMap<Id, u8>,
+    max_parallel: usize,
     warming: Option<Id>,
     transport_streak: u8,
     resume: Option<Instant>,
@@ -25,6 +26,7 @@ impl<Id> Default for ThumbQueue<Id> {
             ahead: Vec::new(),
             running: HashSet::new(),
             failed: HashMap::new(),
+            max_parallel: PARALLEL,
             warming: None,
             transport_streak: 0,
             resume: None,
@@ -56,7 +58,7 @@ impl<Id: Copy + Eq + Hash> ThumbQueue<Id> {
         // Probe one tile at a time after connectivity failures. Stop retrying
         // each visible ID after two attempts until an explicit reload/re-entry.
         let limit = if self.transport_streak == 0 {
-            PARALLEL
+            self.max_parallel
         } else {
             1
         };
@@ -123,10 +125,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_parallel_cap_is_twelve() {
+        let now = Instant::now();
+        let mut q = ThumbQueue {
+            visible: (0..20).collect(),
+            ..Default::default()
+        };
+        assert_eq!(q.take(now, |_| false).0.len(), 12);
+    }
+
+    #[test]
     fn page_change_drops_waiting_ids_not_in_flight_slots() {
         let now = Instant::now();
         let mut q = ThumbQueue {
             visible: vec!["cached", "a", "b", "c", "d", "offscreen-after-scroll"],
+            max_parallel: 4,
             ..Default::default()
         };
         assert_eq!(q.take(now, |id| id == "cached").0, ["a", "b", "c", "d"]);
@@ -142,6 +155,7 @@ mod tests {
         let mut q = ThumbQueue {
             visible: vec!["a", "b", "c", "d", "e"],
             ahead: vec!["near1", "near2", "near3"],
+            max_parallel: 4,
             ..Default::default()
         };
         assert_eq!(q.take(now, |_| false).0, ["a", "b", "c", "d"]);

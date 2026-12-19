@@ -24,7 +24,11 @@ Prefer not to install anything? Download the `-portable.zip`, extract it, and op
 
 > **Upgrading from 0.4.x?** [Back up your library first](docs/installation-and-updates.md). If setup asks to uninstall the old version, leave **Delete application data** unchecked.
 
-[![FolderPainter showing color presets and a live folder preview](docs/screenshot.png)](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/colors-dark.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/colors-light.jpg" />
+  <img alt="FolderPainter showing color presets and a live folder preview" src="docs/screenshots/colors-light.jpg" />
+</picture>
 
 ## What you can do
 
@@ -40,9 +44,11 @@ Your saved icons, designer, and built-in artwork work offline. The Community Gal
 
 | Create an icon | Browse saved icons |
 | --- | --- |
-| ![Layered icon designer](docs/screenshots/designer.png) | ![My Icons library](docs/screenshots/my-icons.png) |
-| **Community Gallery** | **Offline Symbols** |
-| ![Community Gallery browsing Sameera’s folder icons](docs/screenshots/gallery.png) | ![Offline Symbols browser](docs/screenshots/offline-icons.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/designer-dark.jpg" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/designer-light.jpg" /><img alt="Layered icon designer" src="docs/screenshots/designer-light.jpg" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/my-icons-dark.jpg" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/my-icons-light.jpg" /><img alt="My Icons library" src="docs/screenshots/my-icons-light.jpg" /></picture> |
+| **Community Gallery: Sameera** | **Community Gallery: Folder11** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/community-sameera-dark.jpg" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/community-sameera-light.jpg" /><img alt="Community Gallery browsing Sameera's folder icons" src="docs/screenshots/community-sameera-light.jpg" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/community-folder11-dark.jpg" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/community-folder11-light.jpg" /><img alt="Community Gallery browsing Folder11 icons" src="docs/screenshots/community-folder11-light.jpg" /></picture> |
+| **Community Gallery: Minecraft11** | **Offline Symbols** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/community-minecraft11-dark.jpg" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/community-minecraft11-light.jpg" /><img alt="Community Gallery browsing Minecraft11 icons" src="docs/screenshots/community-minecraft11-light.jpg" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/offline-icons-dark.png" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/offline-icons-light.png" /><img alt="Offline Symbols browser" src="docs/screenshots/offline-icons-light.png" /></picture> |
 
 ---
 

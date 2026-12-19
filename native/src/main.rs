@@ -23,6 +23,7 @@ mod layer_assets;
 mod layout;
 mod legacy_ui;
 mod library_admin;
+mod menu_editor;
 mod model;
 mod pack_hub;
 mod picture;
@@ -83,6 +84,7 @@ actions!(
 struct Studio {
     explorer_status: Option<NativeExplorerStatus>,
     explorer_review: Option<NativeExplorerAction>,
+    menu_editor: menu_editor::MenuEditor,
     profile: Option<launch_ui::Profile>,
     focus: FocusHandle,
     modal: Option<Modal>,
@@ -145,6 +147,7 @@ struct Studio {
     notice: Notice,
     busy: Option<&'static str>,
     can_cancel: bool,
+    settings_tab: SettingsTab,
     lang_menu_open: bool,
     theme: Theme,
     slider: Option<SliderDrag>,
@@ -278,6 +281,7 @@ impl Studio {
             return_focus: None,
             explorer_status: None,
             explorer_review: None,
+            menu_editor: menu_editor::MenuEditor::default(),
             bridge: None,
             active: None,
             settings: LibrarySettings::default(),
@@ -336,6 +340,7 @@ impl Studio {
             notice: Notice::Quiet,
             busy: None,
             can_cancel: false,
+            settings_tab: SettingsTab::General,
             lang_menu_open: false,
             theme: Theme::new(false, false),
             slider: None,
@@ -1475,6 +1480,7 @@ impl Studio {
         }
         self.explorer_status = None;
         self.explorer_review = None;
+        self.menu_editor.close();
         self.lang_menu_open = false;
         if p != Page::History {
             self.history_cards.task = None;

@@ -123,35 +123,18 @@ pub fn disable_win11_modern_package() -> Result<(), String> {
     Ok(())
 }
 
-pub fn enable_win11_modern_package(
-    ctx_dir: &Path,
-    resource_dir: Option<&Path>,
-    exe_path: &Path,
-    app_version: &str,
+pub(super) fn register_staged_modern_package(
+    pkg_dir: &Path,
     trust_cert_if_needed: bool,
 ) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (
-            ctx_dir,
-            resource_dir,
-            exe_path,
-            app_version,
-            trust_cert_if_needed,
-        );
+        let _ = (pkg_dir, trust_cert_if_needed);
         return Err("Windows 11 modern context menu is only supported on Windows.".to_string());
     }
 
     #[cfg(windows)]
     {
-        if !is_windows_11() {
-            return Err(
-                "Windows 11 top-level menu requires Windows 11 (build 22000 or newer).".to_string(),
-            );
-        }
-
-        provision_default_or_pinned_manifest(ctx_dir, exe_path, resource_dir, app_version, false)?;
-        let pkg_dir = ctx_dir.join("pkg").join(app_version);
         let dll_path = pkg_dir.join(SHELL_EXT_DLL_NAME);
         let manifest_path = pkg_dir.join("AppxManifest.xml");
         let msix_path = pkg_dir.join("FolderPainterShell.msix");
@@ -250,8 +233,41 @@ pub fn enable_win11_modern_package(
             );
         }
 
-        prune_old_staged_packages(&ctx_dir.join("pkg"), app_version);
+        Ok(())
+    }
+}
 
+pub fn enable_win11_modern_package(
+    ctx_dir: &Path,
+    resource_dir: Option<&Path>,
+    exe_path: &Path,
+    app_version: &str,
+    trust_cert_if_needed: bool,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            ctx_dir,
+            resource_dir,
+            exe_path,
+            app_version,
+            trust_cert_if_needed,
+        );
+        return Err("Windows 11 modern context menu is only supported on Windows.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        if !is_windows_11() {
+            return Err(
+                "Windows 11 top-level menu requires Windows 11 (build 22000 or newer).".to_string(),
+            );
+        }
+
+        provision_default_or_pinned_manifest(ctx_dir, exe_path, resource_dir, app_version, false)?;
+        let pkg_dir = ctx_dir.join("pkg").join(app_version);
+        register_staged_modern_package(&pkg_dir, trust_cert_if_needed)?;
+        prune_old_staged_packages(&ctx_dir.join("pkg"), app_version);
         Ok(())
     }
 }

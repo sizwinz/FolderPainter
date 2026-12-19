@@ -10,8 +10,10 @@ use super::{
 use crate::{
     commands::context_menu::{
         CLASSES_BASE, ContextMenuManifest, ContextMenuSettings, SHELL_EXT_DLL_NAME,
-        build_manifest_with_config, is_dev_executable, is_win11_modern_registered, is_windows_11,
-        manifest::build_manifest_staged_with_config,
+        build_manifest_with_config, disable_win11_modern_package, is_dev_executable,
+        is_win11_modern_registered, is_windows_11,
+        manifest::{build_manifest_staged_with_config, stage_base_icons_and_pkg},
+        msix::{prune_old_staged_packages, register_staged_modern_package},
         registry::{
             ClassicRegistrySnapshot, classic_plan, classic_plan_without_position,
             has_owned_classic_keys,
@@ -190,16 +192,10 @@ impl Install {
         Ok(())
     }
 
-    fn rebuild(&self, store: Option<&StorageStore>) -> Result<ContextMenuManifest, String> {
-        let store = store.ok_or("Explorer menu generation needs the admitted profile.")?;
-        self.check_store(store)?;
-        let ctx = self.paths.context_menu_dir();
-        for path in [ctx.clone(), ctx.join("menu.json"), ctx.join("icons")] {
-            local_path(&path)?;
-        }
+    fn ensure_clean_icons_dir(&self) -> Result<(), String> {
         // The stable manifest compiler writes icon cache entries by basename.
         // Reject redirects in its existing writable cache before using it.
-        let icons = ctx.join("icons");
+        let icons = self.paths.context_menu_dir().join("icons");
         match fs::read_dir(icons) {
             Ok(entries) => {
                 for entry in entries {
@@ -215,6 +211,17 @@ impl Install {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(format!("Cannot read Explorer icon cache: {e}")),
         }
+        Ok(())
+    }
+
+    fn rebuild(&self, store: Option<&StorageStore>) -> Result<ContextMenuManifest, String> {
+        let store = store.ok_or("Explorer menu generation needs the admitted profile.")?;
+        self.check_store(store)?;
+        let ctx = self.paths.context_menu_dir();
+        for path in [ctx.clone(), ctx.join("menu.json"), ctx.join("icons")] {
+            local_path(&path)?;
+        }
+        self.ensure_clean_icons_dir()?;
         let config = store.get_context_menu_config()?;
         let icons = store.query_library_icons(&LibraryQuery::default())?;
         // Publish only the stable version-2 menu and icon catalog. Do not
@@ -222,16 +229,20 @@ impl Install {
         build_manifest_with_config(&ctx, &self.exe, None, VERSION, false, &config, &icons)
     }
 
-    fn remember(&self, enabled: bool) -> Result<(), String> {
+    fn save_preference(&self, classic_opt_out: bool, preferred_mode: &str) -> Result<(), String> {
         local_path(&self.settings_path())?;
         save_settings_to_path(
             &self.settings_path(),
             &ContextMenuSettings {
-                classic_opt_out: !enabled,
-                preferred_mode: if enabled { "classic" } else { "off" }.into(),
+                classic_opt_out,
+                preferred_mode: preferred_mode.into(),
             },
         )
         .map_err(|e| format!("The Explorer menu changed, but saving its preference failed: {e}"))
+    }
+
+    fn remember(&self, enabled: bool) -> Result<(), String> {
+        self.save_preference(!enabled, if enabled { "classic" } else { "off" })
     }
 
     fn perform_classic_write(&self, store: Option<&StorageStore>) -> Result<(), String> {
@@ -352,6 +363,64 @@ impl Install {
                 // and the rollback candidate can still reference those files.
                 NativeExplorerOutcome::ClassicRemoved
             }
+            Plan::WriteModern { remove_classic } => {
+                if !is_windows_11() {
+                    return Err(
+                        "Windows 11 top-level menu requires Windows 11 (build 22000 or newer)."
+                            .into(),
+                    );
+                }
+                if is_win11_modern_registered() {
+                    return Err("The Windows 11 menu is already registered.".into());
+                }
+                let classic_present = self.classic()?.existing_before_change()?;
+                let ctx = self.paths.context_menu_dir();
+                let pkg_root = ctx.join("pkg");
+                let pkg_dir = pkg_root.join(VERSION);
+                for path in [
+                    ctx.clone(),
+                    pkg_root.clone(),
+                    pkg_dir.clone(),
+                    ctx.join("menu.json"),
+                    ctx.join("icons"),
+                ] {
+                    local_path(&path)?;
+                }
+                self.ensure_clean_icons_dir()?;
+                // Stage the bundle from the admitted install directory before
+                // rebuilding menu.json from the already-open admitted store.
+                stage_base_icons_and_pkg(&ctx, self.exe.parent(), VERSION, false, true)?;
+                self.rebuild(store)?;
+                register_staged_modern_package(&pkg_dir, false)?;
+                prune_old_staged_packages(&pkg_root, VERSION);
+                if (classic_present || *remove_classic)
+                    && self.classic()?.existing_before_change()?
+                {
+                    remove_classic_registry_under(CLASSES_BASE)?;
+                    if has_owned_classic_keys()? {
+                        return Err(
+                            "The Windows 11 menu was registered, but some Classic Explorer registration keys are still present."
+                                .into(),
+                        );
+                    }
+                }
+                self.save_preference(false, "win11_modern")?;
+                NativeExplorerOutcome::ModernRegistered
+            }
+            Plan::RemoveModern => {
+                if !is_win11_modern_registered() {
+                    return Err("The Windows 11 menu is not registered.".into());
+                }
+                disable_win11_modern_package()?;
+                if is_win11_modern_registered() {
+                    return Err(
+                        "Windows still reports that the FolderPainter Windows 11 package is registered."
+                            .into(),
+                    );
+                }
+                self.save_preference(true, "off")?;
+                NativeExplorerOutcome::ModernRemoved
+            }
             Plan::RefreshModern => {
                 if !is_win11_modern_registered()
                     || !self.modern_current_stage()
@@ -381,6 +450,8 @@ impl Install {
             // don't need Classic evidence. Mutating paths check it below.
             classic: ClassicSurface::Absent,
             modern: is_win11_modern_registered(),
+            modern_supported: false,
+            modern_bundle_present: false,
             modern_stage: false,
         };
         let plan = plan(&observed, Request::Hook(hook))?;

@@ -91,6 +91,8 @@ pub enum NativeExplorerAction {
     /// A confirmed user action, not normal startup or Retry.
     EnableClassic,
     DisableClassic,
+    EnableModern,
+    DisableModern,
     RefreshMenu,
 }
 
@@ -113,6 +115,8 @@ impl NativeExplorerStatus {
             preference: self.preference,
             classic: self.classic,
             modern: self.modern_registered,
+            modern_supported: self.modern_supported,
+            modern_bundle_present: self.modern_bundle_present,
             modern_stage: self.modern_current_stage,
         }
     }
@@ -128,6 +132,8 @@ pub enum NativeInstallerHook {
 pub enum NativeExplorerOutcome {
     ClassicRegistered,
     ClassicRemoved,
+    ModernRegistered,
+    ModernRemoved,
     ModernManifestRefreshed,
     ModernLeftToInstaller,
     LeftDisabled,
@@ -139,6 +145,8 @@ struct Observed {
     preference: MenuPreference,
     classic: ClassicSurface,
     modern: bool,
+    modern_supported: bool,
+    modern_bundle_present: bool,
     modern_stage: bool,
 }
 
@@ -154,6 +162,8 @@ enum Request {
 enum Plan {
     WriteClassic { remember: bool },
     RemoveClassic { remember: bool },
+    WriteModern { remove_classic: bool },
+    RemoveModern,
     RefreshModern,
     NoChange(NativeExplorerOutcome),
 }
@@ -187,6 +197,29 @@ fn plan(state: &Observed, request: Request) -> Result<Plan, String> {
                 return Err(MODERN_OWNED.into());
             }
             Ok(Plan::RemoveClassic { remember: true })
+        }
+        Request::User(NativeExplorerAction::EnableModern) => {
+            if state.modern {
+                return Err("The Windows 11 menu is already registered.".into());
+            }
+            if !state.modern_supported {
+                return Err(
+                    "Windows 11 top-level menu requires Windows 11 (build 22000 or newer).".into(),
+                );
+            }
+            if !state.modern_bundle_present {
+                return Err(
+                    "Windows 11 shell extension files are missing. Reinstall FolderPainter to enable it.".into(),
+                );
+            }
+            let remove_classic = state.classic.existing_before_change()?;
+            Ok(Plan::WriteModern { remove_classic })
+        }
+        Request::User(NativeExplorerAction::DisableModern) => {
+            if !state.modern {
+                return Err("The Windows 11 menu is not registered.".into());
+            }
+            Ok(Plan::RemoveModern)
         }
         Request::User(NativeExplorerAction::RefreshMenu) => {
             if state.modern {

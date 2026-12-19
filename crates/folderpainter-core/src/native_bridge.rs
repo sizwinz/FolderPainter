@@ -28,6 +28,7 @@ use crate::commands::{
     color_icons, folder_icon, icon_convert, icon_designer, icon_import, icon_library, packs, undo,
 };
 use crate::shell::attributes;
+pub use crate::storage::library::{ContextMenuConfig, ContextMenuSectionConfig};
 use crate::storage::{
     db::{StorageStore, canonical_folder_key},
     design::{compute_file_sha256, preserve_design_document_assets},
@@ -199,6 +200,29 @@ impl NativeBridge {
     ) -> Result<crate::commands::context_menu::native::NativeExplorerStatus, String> {
         let _guard = self.lock()?;
         crate::commands::context_menu::native::change_admitted_explorer(self.store(), shown, action)
+    }
+
+    pub fn context_menu_config(&self) -> Result<ContextMenuConfig, String> {
+        self.store().get_context_menu_config()
+    }
+
+    pub fn save_context_menu_config(
+        &self,
+        config: &ContextMenuConfig,
+    ) -> Result<ContextMenuConfig, String> {
+        let _guard = self.lock()?;
+        self.store().save_context_menu_config(config)?;
+        self.store().get_context_menu_config()
+    }
+
+    pub fn set_icon_pinned(&self, icon_id: &str, pinned: bool) -> Result<(), String> {
+        let _guard = self.lock()?;
+        self.store().set_icon_pinned(icon_id, pinned)
+    }
+
+    pub fn reorder_pinned_icons(&self, ordered_icon_ids: &[String]) -> Result<(), String> {
+        let _guard = self.lock()?;
+        self.store().reorder_pinned_icons(ordered_icon_ids)
     }
 
     /// Prepare a fresh cancellation flag before a library write is queued.

@@ -12,10 +12,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// A replacement cache of at most 64 MiB/source. Slots contain only exact source
-// ICOs, never descriptors/URLs or unsigned thumbnails that could be applied.
-const SLOT_COUNT: usize = 128;
-const SLOT_BYTES: u64 = 512 * 1024;
+// Content-addressed by pinned Git blob SHA so large catalogs (1,720+ icons)
+// do not thrash a tiny direct-mapped slot table.
+const STRIPE_COUNT: usize = 64;
+const MAX_CACHED_BLOBS: usize = 2_048;
+const SLOT_BYTES: u64 = MAX_ICO;
 
 // Deserialization must NOT be exposed for the public PersonalItem token;
 // only the pinned network parser and the verified private cache construct it.
@@ -176,11 +177,42 @@ pub(super) fn slot(item: &PersonalItem) -> Result<usize, String> {
     }
     let prefix = usize::from_str_radix(&item.git_blob[..2], 16)
         .map_err(|_| "The personal icon pin is invalid.")?;
-    Ok(prefix % SLOT_COUNT)
+    Ok(prefix % STRIPE_COUNT)
 }
 
 fn icon_path(store: &StorageStore, item: &PersonalItem) -> Result<PathBuf, String> {
-    Ok(root(store, item.provider)?.join(format!("visible-{:03}.ico", slot(item)?)))
+    slot(item)?;
+    Ok(root(store, item.provider)?.join(format!("blob-{}.ico", item.git_blob)))
+}
+
+fn trim_blob_cache(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut blobs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("blob-") || !name.ends_with(".ico") {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.is_file()
+            && !is_reparse_point_or_symlink(&path)
+        {
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            blobs.push((modified, path));
+        }
+    }
+    if blobs.len() <= MAX_CACHED_BLOBS {
+        return;
+    }
+    blobs.sort_by_key(|(modified, _)| *modified);
+    let excess = blobs.len() - MAX_CACHED_BLOBS;
+    for (_, path) in blobs.into_iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 pub(super) fn read_icon(store: &StorageStore, item: &PersonalItem) -> Option<Vec<u8>> {
@@ -198,7 +230,6 @@ pub(super) fn write_icon(
     permitted: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     if item.size > SLOT_BYTES {
-        // Valid to preview, not durable in this bounded replacement cache.
         return Ok(());
     }
     let path = icon_path(store, item)?;
@@ -206,5 +237,9 @@ pub(super) fn write_icon(
     // under the cache path. No library or pack row is created.
     store.set_meta(&personal_no_export_key(&sha256_hex(bytes)), "1")?;
     permitted()?;
-    publish(&path, bytes, permitted)
+    publish(&path, bytes, permitted)?;
+    if let Some(parent) = path.parent() {
+        trim_blob_cache(parent);
+    }
+    Ok(())
 }

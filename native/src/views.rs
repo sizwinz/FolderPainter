@@ -20,6 +20,7 @@ mod inspector;
 mod label_color;
 mod legacy_review;
 mod library_admin;
+mod menu_editor;
 mod packs_local;
 #[cfg(feature = "personal-community-testing")]
 pub(super) mod personal_community;
@@ -368,6 +369,7 @@ impl Studio {
             || self.pack_hub.has_focus(w, cx)
             || self.community.has_focus(w, cx)
             || self.library_admin.has_focus(w, cx)
+            || self.menu_editor.has_focus(w, cx)
             || self.placement_edit.is_some()
             || [
                 &self.hex,
@@ -447,6 +449,7 @@ impl Render for Studio {
         let t = self.theme;
         self.pack_hub.theme_fields(t.dark, cx);
         self.library_admin.theme_fields(t.dark, cx);
+        self.menu_editor.theme_fields(t.dark, cx);
         self.community
             .query
             .update(cx, |field, cx| field.set_dark(t.dark, cx));
@@ -710,7 +713,10 @@ impl Render for Studio {
             .when(!compact, |el| el.child(self.rail(cx)))
             .child(workspace)
             .when(
-                self.lang_menu_open && self.page == Page::Settings && self.modal.is_none(),
+                self.lang_menu_open
+                    && self.page == Page::Settings
+                    && self.settings_tab == SettingsTab::General
+                    && self.modal.is_none(),
                 |el| {
                     el.child(
                         div()

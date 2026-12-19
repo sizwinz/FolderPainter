@@ -665,6 +665,12 @@ impl Studio {
             let title = match action {
                 NativeExplorerAction::EnableClassic => "Enable the Classic FolderPainter menu?",
                 NativeExplorerAction::DisableClassic => "Disable the Classic FolderPainter menu?",
+                NativeExplorerAction::EnableModern => {
+                    "Enable the Windows 11 top-level FolderPainter menu? (Replaces the Classic entry if registered.)"
+                }
+                NativeExplorerAction::DisableModern => {
+                    "Disable the Windows 11 top-level FolderPainter menu?"
+                }
                 NativeExplorerAction::RefreshMenu => {
                     "Repair or refresh the detected FolderPainter menu?"
                 }
@@ -691,14 +697,31 @@ impl Studio {
                     )),
             );
         }
-        panel = panel.child(row().flex_none().child(self.button(
-            cx,
-            "explorer-read",
-            "Check Explorer status",
-            Cmd::InspectExplorer,
-            Style::Normal,
-            available,
-        )));
+        if self.menu_editor.open {
+            return panel.child(self.menu_editor_panel(cx));
+        }
+        panel = panel.child(
+            row()
+                .flex_none()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(self.button(
+                    cx,
+                    "explorer-read",
+                    "Check Explorer status",
+                    Cmd::InspectExplorer,
+                    Style::Normal,
+                    available,
+                ))
+                .child(self.button(
+                    cx,
+                    "explorer-customize",
+                    "Customize menu…",
+                    Cmd::MenuEditor(crate::menu_editor::Action::Open),
+                    Style::Normal,
+                    available,
+                )),
+        );
         if let Some(status) = &self.explorer_status {
             panel = panel.child(self.hint(format!(
                 "Mode: {:?} · Classic: {:?} · Modern package: {}",
@@ -711,23 +734,62 @@ impl Studio {
                 },
             )));
             let mut actions = row().gap(px(8.)).flex_wrap();
-            for (id, title, action) in [
-                (
-                    "explorer-enable",
-                    "Enable Classic…",
-                    NativeExplorerAction::EnableClassic,
-                ),
-                (
-                    "explorer-disable",
-                    "Disable Classic…",
-                    NativeExplorerAction::DisableClassic,
-                ),
-                (
-                    "explorer-refresh",
-                    "Repair / Refresh…",
-                    NativeExplorerAction::RefreshMenu,
-                ),
-            ] {
+            let buttons: &[(&str, &str, NativeExplorerAction)] = if status.modern_registered {
+                &[
+                    (
+                        "explorer-disable-modern",
+                        "Disable Windows 11 Menu…",
+                        NativeExplorerAction::DisableModern,
+                    ),
+                    (
+                        "explorer-refresh",
+                        "Repair / Refresh…",
+                        NativeExplorerAction::RefreshMenu,
+                    ),
+                ]
+            } else if status.modern_supported && status.modern_bundle_present {
+                &[
+                    (
+                        "explorer-enable-modern",
+                        "Enable Windows 11 Menu…",
+                        NativeExplorerAction::EnableModern,
+                    ),
+                    (
+                        "explorer-enable",
+                        "Enable Classic…",
+                        NativeExplorerAction::EnableClassic,
+                    ),
+                    (
+                        "explorer-disable",
+                        "Disable Classic…",
+                        NativeExplorerAction::DisableClassic,
+                    ),
+                    (
+                        "explorer-refresh",
+                        "Repair / Refresh…",
+                        NativeExplorerAction::RefreshMenu,
+                    ),
+                ]
+            } else {
+                &[
+                    (
+                        "explorer-enable",
+                        "Enable Classic…",
+                        NativeExplorerAction::EnableClassic,
+                    ),
+                    (
+                        "explorer-disable",
+                        "Disable Classic…",
+                        NativeExplorerAction::DisableClassic,
+                    ),
+                    (
+                        "explorer-refresh",
+                        "Repair / Refresh…",
+                        NativeExplorerAction::RefreshMenu,
+                    ),
+                ]
+            };
+            for &(id, title, action) in buttons {
                 actions = actions.child(self.button(
                     cx,
                     id,
@@ -748,12 +810,19 @@ impl Studio {
                         ))
                     },
                 )
-                .when(status.modern_bundle_present && !status.modern_registered, |el| {
+                .when(
+                    status.modern_supported && status.modern_bundle_present && !status.modern_registered,
+                    |el| {
+                        el.child(self.hint(
+                            "Windows 11 top-level menu uses Developer Mode or an Authenticode-signed package. Click Enable Windows 11 Menu… to register it.",
+                        ))
+                    },
+                )
+                .when(status.modern_registered, |el| {
                     el.child(self.hint(
-                        "Modern package files are staged, but the Windows 11 sparse MSIX package is not registered yet (requires Developer Mode or an Authenticode-signed package).",
+                        "Windows 11 top-level menu is registered. Use Repair / Refresh… after changes, or Disable Windows 11 Menu… to switch modes.",
                     ))
-                })
-                .child(self.hint("Run Repair / Refresh… to apply Classic menu Position=Top. The matching installer manages Windows 11 menu registration."));
+                });
         }
         panel
     }
@@ -940,28 +1009,161 @@ impl Studio {
                         }))),
                 )
         };
-        column().flex_none().p(px(24.)).gap(px(17.)).child(heading(tr("Settings")))
-            .child(row().justify_between().flex_wrap().child(label(tr("Appearance"))).child(appearance))
-            .child(
-                row()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(label(tr("Language")))
-                    .child(language_control),
-            )
-            .child(switch("High-contrast focus",Cmd::FocusContrast,settings.high_contrast_focus))
+        let tabs = self
+            .segmented()
+            .id("settings-tabs")
+            .role(Role::TabList)
+            .flex_wrap()
+            .children(
+                [
+                    ("settings-tab-general", "General", SettingsTab::General),
+                    ("settings-tab-explorer", "Explorer", SettingsTab::Explorer),
+                    (
+                        "settings-tab-shortcuts",
+                        "Shortcuts",
+                        SettingsTab::Shortcuts,
+                    ),
+                    ("settings-tab-about", "About", SettingsTab::About),
+                ]
+                .map(|(id, title, tab)| {
+                    let active = self.settings_tab == tab;
+                    self.button(
+                        cx,
+                        id,
+                        title,
+                        Cmd::SettingsTab(tab),
+                        if active { Style::Active } else { Style::Ghost },
+                        true,
+                    )
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .h(px(29.))
+                    .on_key_down(cx.listener(
+                        move |this, event: &KeyDownEvent, w, cx| {
+                            if !event.is_held
+                                && !event.keystroke.modifiers.modified()
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                this.command(Cmd::SettingsTab(tab), w, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                }),
+            );
+        let header = row()
+            .flex_wrap()
+            .gap(px(10.))
+            .justify_between()
+            .child(heading(tr("Settings")))
+            .child(tabs);
+        let body = match self.settings_tab {
+            SettingsTab::General => column()
+                .flex_none()
+                .gap(px(17.))
+                .child(
+                    row()
+                        .justify_between()
+                        .flex_wrap()
+                        .child(label(tr("Appearance")))
+                        .child(appearance),
+                )
+                .child(
+                    row()
+                        .justify_between()
+                        .flex_wrap()
+                        .child(label(tr("Language")))
+                        .child(language_control),
+                )
+                .child(switch(
+                    "High-contrast focus",
+                    Cmd::FocusContrast,
+                    settings.high_contrast_focus,
+                ))
+                .child(self.divider())
+                .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
+                .child(switch(
+                    "Skip duplicates",
+                    Cmd::SkipDuplicates,
+                    settings.default_skip_duplicates,
+                ))
+                .child(switch(
+                    "Include subfolders when importing",
+                    Cmd::ImportRecursive,
+                    settings.default_import_recursive,
+                ))
+                .child(
+                    self.hint("Painting starts with selected folders only. Subfolders are opt-in."),
+                ),
+            SettingsTab::Explorer => column()
+                .flex_none()
+                .gap(px(14.))
+                .child(self.explorer_settings(cx)),
+            SettingsTab::Shortcuts => {
+                let mut rows = column().gap(px(8.)).flex_none();
+                for (keys, desc) in [
+                    ("Ctrl+O", "Choose destination folder"),
+                    ("Ctrl+Enter", "Review and paint selected folder(s)"),
+                    ("Ctrl+H", "Open History"),
+                    (
+                        "Ctrl+1-5",
+                        "Switch between Colors, Create, My Icons, Icons & Packs, and Community",
+                    ),
+                    (
+                        "Ctrl+Z / Ctrl+Y",
+                        "Undo / Redo (layer edit in Create, folder history elsewhere)",
+                    ),
+                    ("Ctrl+,", "Open Settings"),
+                    ("Tab / Shift+Tab", "Move focus forward / backward"),
+                    (
+                        "Escape",
+                        "Close open menus, dialogs, or placement edit mode",
+                    ),
+                ] {
+                    rows = rows.child(
+                        row()
+                            .justify_between()
+                            .gap(px(12.))
+                            .px(px(12.))
+                            .py(px(9.))
+                            .rounded(px(9.))
+                            .bg(rgb(t.surface))
+                            .border_1()
+                            .border_color(rgb(t.edge))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(rgb(t.panel))
+                                    .border_1()
+                                    .border_color(rgb(t.hover))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.ink))
+                                    .child(keys),
+                            )
+                            .child(self.hint(desc).text_right().whitespace_normal()),
+                    );
+                }
+                column()
+                    .flex_none()
+                    .gap(px(12.))
+                    .child(label(tr("Keyboard shortcuts")).font_weight(FontWeight::SEMIBOLD))
+                    .child(rows)
+            }
+            SettingsTab::About => column()
+                .flex_none()
+                .gap(px(14.))
+                .child(self.about_section(cx)),
+        };
+        column()
+            .flex_none()
+            .p(px(24.))
+            .gap(px(18.))
+            .child(header)
             .child(self.divider())
-            .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
-            .child(switch("Skip duplicates",Cmd::SkipDuplicates,settings.default_skip_duplicates))
-            .child(switch("Include subfolders when importing",Cmd::ImportRecursive,settings.default_import_recursive))
-            .child(self.hint("Painting starts with selected folders only. Subfolders are opt-in."))
-            .child(self.divider())
-            .child(label(tr("Keyboard shortcuts")))
-            .child(self.hint("Ctrl+O   Choose folder     ·     Ctrl+Enter   Review paint     ·     Ctrl+H   History"))
-            .child(self.hint("Ctrl+1–4   Switch tools     ·     Ctrl+Z / Ctrl+Y   Undo / redo     ·     Ctrl+,   Settings"))
-            .child(self.divider())
-            .child(self.explorer_settings(cx))
-            .child(self.divider())
-            .child(self.about_section(cx))
+            .child(body)
     }
 }

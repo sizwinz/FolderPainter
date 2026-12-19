@@ -11,6 +11,8 @@ fn observed(preference: MenuPreference) -> Observed {
         preference,
         classic: ClassicSurface::Absent,
         modern: false,
+        modern_supported: false,
+        modern_bundle_present: false,
         modern_stage: false,
     }
 }
@@ -255,6 +257,43 @@ fn outdated_classic_allows_user_refresh_while_needs_repair_stays_blocked() {
     assert_eq!(
         plan(&prior, Request::User(NativeExplorerAction::EnableClassic)),
         Ok(Plan::WriteClassic { remember: true })
+    );
+}
+
+#[test]
+fn modern_enable_and_disable_respect_support_bundle_and_classic_safety() {
+    let mut state = observed(MenuPreference::Classic);
+    assert!(plan(&state, Request::User(NativeExplorerAction::EnableModern)).is_err());
+    assert!(plan(&state, Request::User(NativeExplorerAction::DisableModern)).is_err());
+
+    state.modern_supported = true;
+    assert!(plan(&state, Request::User(NativeExplorerAction::EnableModern)).is_err());
+
+    state.modern_bundle_present = true;
+    assert_eq!(
+        plan(&state, Request::User(NativeExplorerAction::EnableModern)),
+        Ok(Plan::WriteModern {
+            remove_classic: false
+        })
+    );
+
+    state.classic = ClassicSurface::Current;
+    assert_eq!(
+        plan(&state, Request::User(NativeExplorerAction::EnableModern)),
+        Ok(Plan::WriteModern {
+            remove_classic: true
+        })
+    );
+
+    state.classic = ClassicSurface::NeedsRepair;
+    assert!(plan(&state, Request::User(NativeExplorerAction::EnableModern)).is_err());
+
+    state.classic = ClassicSurface::Absent;
+    state.modern = true;
+    assert!(plan(&state, Request::User(NativeExplorerAction::EnableModern)).is_err());
+    assert_eq!(
+        plan(&state, Request::User(NativeExplorerAction::DisableModern)),
+        Ok(Plan::RemoveModern)
     );
 }
 

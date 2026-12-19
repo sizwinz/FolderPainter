@@ -1438,3 +1438,56 @@ fn installing_a_builtin_twice_does_not_duplicate_the_collection() {
     );
     assert!(!bridge.collections().unwrap().is_empty());
 }
+
+#[test]
+fn context_menu_config_and_pins_roundtrip_through_bridge() {
+    let (_tmp, bridge, _folder) = isolated();
+    let presets = NativeBridge::presets();
+    bridge.save_color(&presets[0]).unwrap();
+    bridge.save_color(&presets[1]).unwrap();
+    let saved_icons = bridge.library(&LibraryQuery::default()).unwrap();
+    let first = &saved_icons[0];
+    let second = &saved_icons[1];
+    let mut cfg = bridge.context_menu_config().unwrap();
+    cfg.menu_title = "Studio Folder Menu".into();
+    cfg.max_pinned_icons = 12;
+    cfg.enabled_presets = vec![crate::cli::preset_id_from_name(&presets[0].name)];
+    cfg.include_import_action = false;
+    cfg.custom_pin_titles
+        .insert(first.id.clone(), "Primary".into());
+    let saved = bridge.save_context_menu_config(&cfg).unwrap();
+    assert_eq!(saved.menu_title, "Studio Folder Menu");
+    assert_eq!(saved.max_pinned_icons, 12);
+    assert!(!saved.include_import_action);
+    assert_eq!(
+        saved.custom_pin_titles.get(&first.id).map(String::as_str),
+        Some("Primary")
+    );
+    bridge.set_icon_pinned(&first.id, true).unwrap();
+    bridge.set_icon_pinned(&second.id, true).unwrap();
+    bridge
+        .reorder_pinned_icons(&[second.id.clone(), first.id.clone()])
+        .unwrap();
+    let listed = bridge.library(&LibraryQuery::default()).unwrap();
+    let first_order = listed
+        .iter()
+        .find(|i| i.id == first.id)
+        .unwrap()
+        .pinned_order;
+    let second_order = listed
+        .iter()
+        .find(|i| i.id == second.id)
+        .unwrap()
+        .pinned_order;
+    assert_eq!((second_order, first_order), (Some(1), Some(2)));
+    bridge.set_icon_pinned(&second.id, false).unwrap();
+    let listed = bridge.library(&LibraryQuery::default()).unwrap();
+    assert!(
+        listed
+            .iter()
+            .find(|i| i.id == second.id)
+            .unwrap()
+            .pinned_order
+            .is_none()
+    );
+}

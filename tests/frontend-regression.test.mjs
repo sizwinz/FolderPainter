@@ -21,7 +21,22 @@ test("README presents installation before developer setup", () => {
 
 test("README showcases the current application screens", () => {
   const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
-  for (const image of ["docs/screenshots/designer.png", "docs/screenshots/gallery.png", "docs/screenshots/offline-icons.png", "docs/screenshots/my-icons.png"]) {
+  for (const image of [
+    "docs/screenshots/colors-light.jpg",
+    "docs/screenshots/colors-dark.jpg",
+    "docs/screenshots/designer-light.jpg",
+    "docs/screenshots/designer-dark.jpg",
+    "docs/screenshots/my-icons-light.jpg",
+    "docs/screenshots/my-icons-dark.jpg",
+    "docs/screenshots/community-sameera-light.jpg",
+    "docs/screenshots/community-sameera-dark.jpg",
+    "docs/screenshots/community-folder11-light.jpg",
+    "docs/screenshots/community-folder11-dark.jpg",
+    "docs/screenshots/community-minecraft11-light.jpg",
+    "docs/screenshots/community-minecraft11-dark.jpg",
+    "docs/screenshots/offline-icons-light.png",
+    "docs/screenshots/offline-icons-dark.png",
+  ]) {
     assert.ok(readme.includes(image) && fs.existsSync(path.join(repoRoot, image)), `Missing README screenshot: ${image}`);
   }
 });

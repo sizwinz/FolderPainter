@@ -85,6 +85,7 @@ impl Studio {
             | Cmd::ReviewExplorer(_)
             | Cmd::ConfirmExplorer
             | Cmd::CancelExplorer => {}
+            Cmd::MenuEditor(action) => self.command_menu_editor(action, window, cx),
             Cmd::GallerySource(source) => {
                 if self.page == Page::Gallery && self.gallery.source != source {
                     self.gallery.source = source;
@@ -591,6 +592,10 @@ impl Studio {
             }
             Cmd::ToggleLanguageMenu => self.lang_menu_open = !self.lang_menu_open,
             Cmd::CloseLanguageMenu => self.lang_menu_open = false,
+            Cmd::SettingsTab(tab) => {
+                self.lang_menu_open = false;
+                self.settings_tab = tab;
+            }
             Cmd::Theme(_)
             | Cmd::Language(_)
             | Cmd::FocusContrast
@@ -639,6 +644,14 @@ impl Studio {
             }
             Cmd::CancelReview if self.page == Page::Settings && self.lang_menu_open => {
                 self.lang_menu_open = false;
+            }
+            Cmd::CancelReview
+                if self.page == Page::Settings && self.menu_editor.editing_pin.is_some() =>
+            {
+                self.menu_editor.editing_pin = None;
+            }
+            Cmd::CancelReview if self.page == Page::Settings && self.menu_editor.open => {
+                self.menu_editor.close();
             }
             Cmd::CancelReview if self.placement_edit.is_some() => {
                 self.placement_edit = None;

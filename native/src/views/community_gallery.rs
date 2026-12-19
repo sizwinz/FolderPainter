@@ -393,7 +393,10 @@ impl Studio {
                             .text_center()
                             .line_clamp(2),
                     );
-                let details = item.cache_note.as_deref().unwrap_or(status);
+                let details = item
+                    .cache_note
+                    .as_deref()
+                    .or_else(|| (!ready).then_some(status));
                 let mut card = column()
                     .w_full()
                     .min_w_0()
@@ -468,7 +471,7 @@ impl Studio {
                                 true,
                             )),
                     );
-                } else {
+                } else if let Some(details) = details {
                     card = card.child(
                         self.hint(details)
                             .text_size(px(10.))
