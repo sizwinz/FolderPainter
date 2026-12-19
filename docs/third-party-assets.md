@@ -6,7 +6,7 @@ FolderPainter thanks the original creators. The gallery fetches these icons dire
 
 | Collection | Source and terms |
 | --- | --- |
-| Sameera’s Folder Icons | [Sameera Weerasinghe](https://sameerasw.com) · [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons) · CC0-1.0 |
+| Sameera’s Folder Icons | [Sameera Wijerathna](https://sameerasw.com) · [sameerasw/folder-icons](https://github.com/sameerasw/folder-icons) · CC0-1.0 |
 | Folder11 | [Folder11 contributors](https://github.com/icon11-community/Folder11) · [artwork source](https://github.com/icon11-community/Folder-Ico) · upstream personal-use terms; redistribution permission pending |
 | Minecraft11 | [dalps/minecraft11](https://github.com/dalps/minecraft11) · upstream CC0-1.0; that does not grant rights to underlying Mojang artwork or trademarks. Unofficial fan artwork. |
 
