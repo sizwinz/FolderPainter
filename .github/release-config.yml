@@ -5,12 +5,6 @@ version: "0.5.2"
 tag_prefix: "v"
 artifact_prefix: "FolderPainter"
 
-release:
-  draft: false
-  prerelease: false
-  make_latest: true
-  generate_notes: true
-
 build:
   rust_toolchain: "1.100.1"
   target: "x86_64-pc-windows-msvc"
@@ -27,6 +21,5 @@ build:
   include_portable: true
 
 signing:
-  enabled_if_secret_present: true
   private_key_secret_name: "TAURI_SIGNING_PRIVATE_KEY"
   password_secret_name: "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"

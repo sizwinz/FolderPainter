@@ -1,36 +1,22 @@
-name: Release
+name: Stage Windows Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version override (blank uses .github/release-config.yml)"
-        required: false
-        type: string
-      draft:
-        description: "Publish as draft (blank uses .github/release-config.yml)"
-        required: false
-        type: string
-      prerelease:
-        description: "Mark as prerelease (blank uses .github/release-config.yml)"
-        required: false
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-windows:
-    name: Build & Publish Windows Release
+    name: Build & Verify Windows Release Candidate
     runs-on: windows-latest
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Load centralized release config
         id: cfg
@@ -60,26 +46,16 @@ jobs:
             }
           }
 
-          $version = if ("${{ inputs.version }}" -ne "") {
-            "${{ inputs.version }}"
-          } elseif ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
-            $Matches[1]
-          } else {
-            $config["version"]
+          $version = $config["version"]
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version" }
+          $tag = "v$version"
+          if ($config['build.include_portable'] -ne 'true') {
+            throw "The staged release must include the portable ZIP"
           }
-
-          $draft = if ("${{ inputs.draft }}" -ne "") { "${{ inputs.draft }}" } else { $config["release.draft"] }
-          $prerelease = if ("${{ inputs.prerelease }}" -ne "") { "${{ inputs.prerelease }}" } else { $config["release.prerelease"] }
-          $tagPrefix = $config["tag_prefix"]
-          $tag = "$tagPrefix$version"
 
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "artifact_prefix=$($config['artifact_prefix'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "draft=$draft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "make_latest=$($config['release.make_latest'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "generate_notes=$($config['release.generate_notes'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "rust_toolchain=$($config['build.rust_toolchain'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "gui_package=$($config['build.gui_package'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "gui_bin=$($config['build.gui_bin'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -90,7 +66,7 @@ jobs:
           "bundles=$($config['build.bundles'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "include_portable=$($config['build.include_portable'])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          Write-Output "Resolved release: $tag (draft=$draft, prerelease=$prerelease)"
+          Write-Output "Staging release candidate: $tag (no publication)"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -120,7 +96,7 @@ jobs:
       - name: Validate release manifests and contract tests
         env:
           RELEASE_VERSION: ${{ steps.cfg.outputs.version }}
-        run: node --test tests/release-version.test.mjs tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs
+        run: node --test tests/release-version.test.mjs tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs tests/release-staging.test.mjs
 
       - name: Build native GUI and CLI binaries
         shell: pwsh
@@ -173,7 +149,7 @@ jobs:
           node ./node_modules/@tauri-apps/cli/tauri.js bundle --ci --no-sign --no-binary-patching --features tauri-shell --bundles ${{ steps.cfg.outputs.bundles }} --config $overlay
           if ($LASTEXITCODE) { throw "Installer bundling failed" }
 
-      - name: Collect release artifacts and SHA256SUMS
+      - name: Collect release artifacts
         shell: pwsh
         run: |
           $version = "${{ steps.cfg.outputs.version }}"
@@ -196,13 +172,6 @@ jobs:
             Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $zipPath -Force
           }
 
-          $sums = Get-ChildItem -Path $out -File | Sort-Object Name | ForEach-Object {
-            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($_.Name)"
-          }
-          $sums | Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8NoBOM
-          Get-ChildItem -Path $out -File | Select-Object Name,Length | Format-Table -AutoSize
-
       - name: Sign release artifacts and generate latest.json
         shell: pwsh
         env:
@@ -210,8 +179,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            Write-Warning "TAURI_SIGNING_PRIVATE_KEY secret is not configured; skipping .sig and latest.json generation."
-            exit 0
+            throw "Missing updater signing secret; cannot stage a release."
           }
           $version = "${{ steps.cfg.outputs.version }}"
           $tag = "${{ steps.cfg.outputs.tag }}"
@@ -236,23 +204,40 @@ jobs:
           }
 
           $nsisName = "${prefix}_${version}_x64-setup.exe"
-          $nsisSig = (Get-Content -LiteralPath (Join-Path $out "$nsisName.sig") -Raw).Trim()
+          $msiName = "${prefix}_${version}_x64_en-US.msi"
+          $portableName = "${prefix}_${version}_x64-portable.zip"
           $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           $baseUrl = "https://github.com/$repo/releases/download/$tag"
 
+          function FeedEntry($name) {
+            return [ordered]@{
+              signature = (Get-Content -LiteralPath (Join-Path $out "$name.sig") -Raw).Trim()
+              url = "$baseUrl/$name"
+            }
+          }
           $latest = [ordered]@{
             version = $version
             notes = "FolderPainter $tag"
             pub_date = $pubDate
             platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{
-                signature = $nsisSig
-                url = "$baseUrl/$nsisName"
-              }
+              "windows-x86_64" = (FeedEntry $nsisName)
+              "windows-x86_64-msi" = (FeedEntry $msiName)
+              "windows-x86_64-portable" = (FeedEntry $portableName)
             }
           }
           $latest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out "latest.json") -Encoding utf8NoBOM
 
+      - name: Verify all staged signatures with the app public key
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path "release-out").Path
+          cargo run --locked -p folderpainter-core --example verify_staged_release -- 0.4.1 $out
+          if ($LASTEXITCODE) { throw "Release candidate signature or manifest verification failed" }
+
+      - name: Record candidate checksums
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path "release-out").Path
           $sums = Get-ChildItem -Path $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
@@ -260,13 +245,10 @@ jobs:
           $sums | Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8NoBOM
           Get-ChildItem -Path $out -File | Select-Object Name,Length | Format-Table -AutoSize
 
-      - name: Upload GitHub Release assets
-        uses: softprops/action-gh-release@v2
+      - name: Upload verified candidate for maintainer review
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.cfg.outputs.tag }}
-          name: ${{ steps.cfg.outputs.artifact_prefix }} ${{ steps.cfg.outputs.tag }}
-          draft: ${{ steps.cfg.outputs.draft == 'true' }}
-          prerelease: ${{ steps.cfg.outputs.prerelease == 'true' }}
-          make_latest: ${{ steps.cfg.outputs.make_latest }}
-          generate_release_notes: ${{ steps.cfg.outputs.generate_notes == 'true' }}
-          files: release-out/*
+          name: FolderPainter-${{ steps.cfg.outputs.tag }}-candidate
+          path: release-out/*
+          if-no-files-found: error
+          retention-days: 7

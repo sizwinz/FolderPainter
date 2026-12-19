@@ -14,12 +14,16 @@ Download from [GitHub Releases](https://github.com/sizwinz/FolderPainter/release
 
 1. Close FolderPainter.
 2. For an installed copy, open `%LocalAppData%\com.folderpainter.app` in File Explorer and copy that folder to a safe location. For a portable copy, back up its `data` folder.
-3. Run the new installer. If upgrading from v0.4.x and setup offers **Uninstall before installing**, leave **Delete application data** unchecked.
+3. Run the new installer of the same type you used before (setup EXE or MSI). If setup offers **Uninstall before installing**, leave **Delete application data** unchecked. For a portable upgrade, keep the old copy, extract the new version to a writable folder, and copy the backed-up `data` folder beside the new `portable.ini` before opening the new app.
 4. Open FolderPainter and check **My Icons**, **History**, and your right-click menu.
 
 ## Check for updates
 
-In v0.5.0, **Settings → About → Check for updates** checks for a newer version. If one is available, download and run the installer from the official release page. The native check does not install it for you.
+**Settings → About → Check for updates** checks GitHub Releases. v0.5.0 and v0.5.1 can notify you about a release but do not install it. In v0.5.2 and later, the app can also check at startup; you can turn that off in **Settings → General**.
+
+**If an older version reports an updater signature error, use the official release page instead.** The update signing key changed after v0.5.1 was built. Existing copies still trust the old key. Back up first and follow the steps above for a one-time manual update. Do not disable Windows security, remove signature checks, or delete your library to get past the error.
+
+The in-app installer uses the setup EXE. If you installed via MSI or use the portable ZIP, download the matching package from GitHub Releases instead.
 
 ## Verify a download
 

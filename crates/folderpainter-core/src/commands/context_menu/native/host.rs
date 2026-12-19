@@ -5,7 +5,7 @@ use super::{
     ClassicSurface, MenuPreference, NativeExplorerOutcome, NativeExplorerStatus,
     NativeInstallerHook, Observed, Plan, Request,
     classic_assets::{restore_swapped_assets, swap_staged_assets},
-    inspect_classic_state, plan, preference,
+    explorer_transaction, inspect_classic_state, plan, preference,
 };
 use crate::{
     commands::context_menu::{
@@ -387,38 +387,113 @@ impl Install {
                     local_path(&path)?;
                 }
                 self.ensure_clean_icons_dir()?;
-                // Stage the bundle from the admitted install directory before
-                // rebuilding menu.json from the already-open admitted store.
-                stage_base_icons_and_pkg(&ctx, self.exe.parent(), VERSION, false, true)?;
-                self.rebuild(store)?;
-                register_staged_modern_package(&pkg_dir, false)?;
+                let store = store.ok_or("Explorer menu generation needs the admitted profile.")?;
+                self.check_store(store)?;
+                let config = store.get_context_menu_config()?;
+                let icons = store.query_library_icons(&LibraryQuery::default())?;
+                let snapshot = ClassicRegistrySnapshot::capture(CLASSES_BASE)?;
+                fs::create_dir_all(&ctx)
+                    .map_err(|e| format!("Cannot prepare Explorer data: {e}"))?;
+                let stage = tempfile::Builder::new()
+                    .prefix(".fp_modern_stage_")
+                    .tempdir_in(&ctx)
+                    .map_err(|e| format!("Cannot stage Explorer data: {e}"))?;
+                let backup = ctx.join(format!(
+                    ".fp_modern_backup_{}",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                build_manifest_staged_with_config(
+                    stage.path(),
+                    &ctx,
+                    &self.exe,
+                    VERSION,
+                    &config,
+                    &icons,
+                )?;
+                swap_staged_assets(&ctx, stage.path(), &backup)?;
+                let classic_touched = std::cell::Cell::new(false);
+                explorer_transaction(
+                    || {
+                        stage_base_icons_and_pkg(&ctx, self.exe.parent(), VERSION, false, true)?;
+                        register_staged_modern_package(&pkg_dir, false)?;
+                        if classic_present || *remove_classic {
+                            classic_touched.set(true);
+                            remove_classic_registry_under(CLASSES_BASE)?;
+                            if has_owned_classic_keys()? {
+                                return Err(
+                                    "Some Classic Explorer registration keys are still present."
+                                        .into(),
+                                );
+                            }
+                        }
+                        self.save_preference(false, "win11_modern")
+                    },
+                    || {
+                        let mut failures = Vec::new();
+                        if is_win11_modern_registered() {
+                            if let Err(err) = disable_win11_modern_package() {
+                                failures.push(err);
+                            }
+                            if is_win11_modern_registered() {
+                                failures.push(
+                                    "Windows still reports the Modern package as installed.".into(),
+                                );
+                            }
+                        }
+                        if let Err(err) = restore_swapped_assets(&ctx, &backup) {
+                            failures
+                                .push(format!("{err} (asset backup kept at {})", backup.display()));
+                        } else {
+                            let _ = fs::remove_dir_all(&backup);
+                        }
+                        if classic_touched.get()
+                            && let Err(err) = snapshot.restore()
+                        {
+                            failures.push(err);
+                        }
+                        if failures.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(failures.join(" "))
+                        }
+                    },
+                )?;
+                let _ = fs::remove_dir_all(&backup);
                 prune_old_staged_packages(&pkg_root, VERSION);
-                if (classic_present || *remove_classic)
-                    && self.classic()?.existing_before_change()?
-                {
-                    remove_classic_registry_under(CLASSES_BASE)?;
-                    if has_owned_classic_keys()? {
-                        return Err(
-                            "The Windows 11 menu was registered, but some Classic Explorer registration keys are still present."
-                                .into(),
-                        );
-                    }
-                }
-                self.save_preference(false, "win11_modern")?;
                 NativeExplorerOutcome::ModernRegistered
             }
             Plan::RemoveModern => {
                 if !is_win11_modern_registered() {
                     return Err("The Windows 11 menu is not registered.".into());
                 }
-                disable_win11_modern_package()?;
-                if is_win11_modern_registered() {
-                    return Err(
-                        "Windows still reports that the FolderPainter Windows 11 package is registered."
-                            .into(),
-                    );
-                }
+                // Persist the opt-out before removing the package. A failed
+                // preference write thus leaves the Windows package untouched.
+                // If Windows refuses removal, restore the prior preference
+                // without trying to reinstall a possibly older package.
+                let settings_path = self.settings_path();
+                let previous = read_json::<ContextMenuSettings>(&settings_path, 128 * 1024)?;
                 self.save_preference(true, "off")?;
+                explorer_transaction(
+                    || {
+                        disable_win11_modern_package()?;
+                        if is_win11_modern_registered() {
+                            return Err(
+                                "Windows still reports that the FolderPainter Windows 11 package is registered."
+                                    .into(),
+                            );
+                        }
+                        Ok(())
+                    },
+                    || {
+                        local_path(&settings_path)?;
+                        match previous {
+                            Some(settings) => save_settings_to_path(&settings_path, &settings),
+                            None => fs::remove_file(&settings_path).map_err(|e| {
+                                format!("Cannot restore inherited Explorer preference: {e}")
+                            }),
+                        }
+                    },
+                )?;
                 NativeExplorerOutcome::ModernRemoved
             }
             Plan::RefreshModern => {

@@ -433,3 +433,37 @@ fn uncertain_classic_does_not_block_installer_noops() {
         Ok(Plan::NoChange(NativeExplorerOutcome::ModernLeftToInstaller))
     );
 }
+
+#[test]
+fn explorer_transaction_restores_every_failed_change() {
+    use std::cell::Cell;
+    let registered = Cell::new(false);
+    for failure in ["Classic cleanup failed", "preference save failed"] {
+        let result = explorer_transaction(
+            || {
+                registered.set(true);
+                Err::<(), _>(failure.into())
+            },
+            || {
+                registered.set(false);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err(), failure);
+        assert!(!registered.get());
+    }
+}
+
+#[test]
+fn explorer_transaction_reports_recovery_failure_without_losing_primary_error() {
+    let result = explorer_transaction(
+        || Err::<(), _>("operation failed".into()),
+        || Err("recovery failed".into()),
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("operation failed") && error.contains("recovery failed"));
+    assert_eq!(
+        explorer_transaction(|| Ok(42), || panic!("unexpected rollback")),
+        Ok(42)
+    );
+}

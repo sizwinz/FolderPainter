@@ -49,6 +49,9 @@ jobs:
       - name: Run frontend regression tests
         run: npm run test:frontend
 
+      - name: Check release staging safeguards
+        run: node --test tests/release-staging.test.mjs
+
       - name: Check backend formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
