@@ -203,6 +203,63 @@ jobs:
           $sums | Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8NoBOM
           Get-ChildItem -Path $out -File | Select-Object Name,Length | Format-Table -AutoSize
 
+      - name: Sign release artifacts and generate latest.json
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Warning "TAURI_SIGNING_PRIVATE_KEY secret is not configured; skipping .sig and latest.json generation."
+            exit 0
+          }
+          $version = "${{ steps.cfg.outputs.version }}"
+          $tag = "${{ steps.cfg.outputs.tag }}"
+          $prefix = "${{ steps.cfg.outputs.artifact_prefix }}"
+          $out = (Resolve-Path "release-out").Path
+          $repo = "${{ github.repository }}"
+
+          $files = @(
+            "${prefix}_${version}_x64-setup.exe",
+            "${prefix}_${version}_x64_en-US.msi",
+            "${prefix}_${version}_x64_zh-CN.msi"
+          )
+          if ("${{ steps.cfg.outputs.include_portable }}" -eq "true") {
+            $files += "${prefix}_${version}_x64-portable.zip"
+          }
+
+          foreach ($name in $files) {
+            $path = Join-Path $out $name
+            if (-not (Test-Path $path)) { throw "Missing artifact to sign: $path" }
+            node ./node_modules/@tauri-apps/cli/tauri.js signer sign $path
+            if ($LASTEXITCODE) { throw "Failed to sign $name" }
+          }
+
+          $nsisName = "${prefix}_${version}_x64-setup.exe"
+          $nsisSig = (Get-Content -LiteralPath (Join-Path $out "$nsisName.sig") -Raw).Trim()
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $baseUrl = "https://github.com/$repo/releases/download/$tag"
+
+          $latest = [ordered]@{
+            version = $version
+            notes = "FolderPainter $tag"
+            pub_date = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $nsisSig
+                url = "$baseUrl/$nsisName"
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out "latest.json") -Encoding utf8NoBOM
+
+          $sums = Get-ChildItem -Path $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $sums | Set-Content -LiteralPath (Join-Path $out "SHA256SUMS.txt") -Encoding utf8NoBOM
+          Get-ChildItem -Path $out -File | Select-Object Name,Length | Format-Table -AutoSize
+
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:

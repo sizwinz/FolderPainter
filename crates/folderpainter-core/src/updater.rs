@@ -16,7 +16,7 @@ const MAX_MANIFEST_BYTES: u64 = 1_048_576;
 pub const DEFAULT_UPDATE_ENDPOINT: &str =
     "https://github.com/sizwinz/FolderPainter/releases/latest/download/latest.json";
 
-pub const TAURI_UPDATE_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzRDVCNzYzNjZCRTUyRUEKUldUcVVyNW1ZN2ZWSTFTMmxqTUtFdGl3R1VCamJJYTd4YXR5Z21JZi96a0ZBWk04ZjFPbVJkWFcK";
+pub const TAURI_UPDATE_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDMzU4MDIwN0M0Q0U2MTkKUldRWjVreDhJSUExRERWNndnOTBha2F6dHhUcWRJcFBxYmFTRm5wbnRCZloyUE0wQ0lRKzE0VmsK";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BundleKind {

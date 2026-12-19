@@ -65,7 +65,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzRDVCNzYzNjZCRTUyRUEKUldUcVVyNW1ZN2ZWSTFTMmxqTUtFdGl3R1VCamJJYTd4YXR5Z21JZi96a0ZBWk04ZjFPbVJkWFcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDMzU4MDIwN0M0Q0U2MTkKUldRWjVreDhJSUExRERWNndnOTBha2F6dHhUcWRJcFBxYmFTRm5wbnRCZloyUE0wQ0lRKzE0VmsK",
       "endpoints": [
         "https://github.com/sizwinz/FolderPainter/releases/latest/download/latest.json"
       ]
