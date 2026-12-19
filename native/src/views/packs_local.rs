@@ -16,7 +16,14 @@ impl Studio {
         }
     }
     fn pack_back(&self, cx: &Context<Self>, id: &'static str) -> Stateful<Div> {
-        self.button(cx, id, "Cancel", Cmd::BackPacks, Style::Ghost, true)
+        self.button(
+            cx,
+            id,
+            self.tr("Cancel"),
+            Cmd::BackPacks,
+            Style::Ghost,
+            true,
+        )
     }
     fn pack_card(
         &self,
@@ -47,17 +54,17 @@ impl Studio {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .child(heading("Packs"))
+                    .child(heading(self.tr("Packs")))
                     .child(self.button(
                         cx,
                         "open-pack",
-                        "Open .folderpack…",
+                        self.tr("Open .folderpack…"),
                         Cmd::Pick(Pick::LocalPack),
                         Style::Normal,
                         true,
                     )),
             )
-            .child(label("Installed").font_weight(FontWeight::SEMIBOLD));
+            .child(label(self.tr("Installed")).font_weight(FontWeight::SEMIBOLD));
         if self.pack_hub.installed.is_empty() && self.packs.offline.is_empty() {
             body = body.child(self.hint("No packs installed yet."));
         }
@@ -67,19 +74,19 @@ impl Studio {
                 .items
                 .iter()
                 .find(|p| p.id == pack.pack_id && p.update_available);
-            let state = if !pack.enabled {
+            let state = self.tr(if !pack.enabled {
                 "Disabled"
             } else if pack.hidden {
                 "Hidden"
             } else {
                 "Installed"
-            };
+            });
             let actions = row()
                 .when_some(update, |row, p| {
                     row.child(self.button(
                         cx,
                         ("update-pack", i),
-                        "Update",
+                        self.tr("Update"),
                         Cmd::Install(p.id.clone()),
                         Style::Normal,
                         true,
@@ -88,7 +95,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     ("enable-pack", i),
-                    if pack.enabled { "Disable" } else { "Enable" },
+                    self.tr(if pack.enabled { "Disable" } else { "Enable" }),
                     Cmd::PackState(pack.pack_id.clone(), !pack.enabled, pack.hidden),
                     Style::Ghost,
                     true,
@@ -96,7 +103,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     ("hide-pack", i),
-                    if pack.hidden { "Show" } else { "Hide" },
+                    self.tr(if pack.hidden { "Show" } else { "Hide" }),
                     Cmd::PackState(pack.pack_id.clone(), pack.enabled, !pack.hidden),
                     Style::Ghost,
                     true,
@@ -105,7 +112,7 @@ impl Studio {
                     row.child(self.button(
                         cx,
                         ("pack-gallery", i),
-                        "Browse icons",
+                        self.tr("Browse icons"),
                         Cmd::OpenPackGallery(pack.pack_id.clone()),
                         Style::Ghost,
                         true,
@@ -114,7 +121,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     ("uninstall-pack", i),
-                    "Review removal…",
+                    self.tr("Review removal…"),
                     Cmd::ReviewPackRemoval(pack.pack_id.clone()),
                     Style::Ghost,
                     true,
@@ -147,7 +154,7 @@ impl Studio {
                             .child(self.button(
                                 cx,
                                 format!("offline-{i}-{j}"),
-                                "Save to My Icons",
+                                self.tr("Save to My Icons"),
                                 Cmd::OfflineIcon(collection.collection_id.clone(), icon.id.clone()),
                                 Style::Ghost,
                                 true,
@@ -155,12 +162,12 @@ impl Studio {
                     }));
             body = body.child(self.pack_card(
                 collection.title.clone(),
-                "Available offline",
+                self.tr("Available offline"),
                 icons(collection.icon_count),
                 row().child(items.flex_1()),
             ));
         }
-        body = body.child(label("Available").font_weight(FontWeight::SEMIBOLD));
+        body = body.child(label(self.tr("Available")).font_weight(FontWeight::SEMIBOLD));
         let mut available = 0;
         for (i, p) in self.packs.items.iter().enumerate() {
             if self
@@ -173,11 +180,23 @@ impl Studio {
             }
             available += 1;
             let (status, action, command) = if p.update_available {
-                ("Update available", "Update", Cmd::Install(p.id.clone()))
+                (
+                    self.tr("Update available"),
+                    self.tr("Update"),
+                    Cmd::Install(p.id.clone()),
+                )
             } else if p.installed_version.is_some() {
-                ("Installed", "Browse artwork", Cmd::Go(Page::Gallery))
+                (
+                    self.tr("Installed"),
+                    self.tr("Browse artwork"),
+                    Cmd::Go(Page::Gallery),
+                )
             } else {
-                ("Not installed", "Install", Cmd::Install(p.id.clone()))
+                (
+                    self.tr("Not installed"),
+                    self.tr("Install"),
+                    Cmd::Install(p.id.clone()),
+                )
             };
             body = body.child(
                 self.pack_card(
@@ -208,7 +227,7 @@ impl Studio {
         let info = &model.manifest;
         let t = self.theme;
         let mut body=column().gap(px(14.)).flex_none().p(px(21.))
-            .child(row().justify_between().flex_wrap().child(heading("Review local pack")).child(self.pack_back(cx, "import-cancel-top")))
+            .child(row().justify_between().flex_wrap().child(heading(self.tr("Review local pack"))).child(self.pack_back(cx, "import-cancel-top")))
             .child(self.group().gap(px(6.)).p(px(12.))
                 .child(label(format!("{} · v{}",info.name,info.version)))
                 .child(self.hint(format!("{} · {} · {}",icons(model.icon_count),info.author.name,info.license.id)))
@@ -303,14 +322,14 @@ impl Studio {
             .child(self.hint(format!("{duplicate_count} matching icon files already in your library. Installing does not paint any folders.")))
             .child(row().justify_end()
                 .child(self.pack_back(cx, "import-cancel-bottom"))
-                .child(self.button(cx,"install-reviewed-pack","Install reviewed pack",Cmd::InstallReviewedPack,Style::Primary,
+                .child(self.button(cx,"install-reviewed-pack",self.tr("Install reviewed pack"),Cmd::InstallReviewedPack,Style::Primary,
                     model.conflict.as_ref().is_none_or(|c|c.relation!="downgrade"))))
     }
 
     fn pack_export_review(&self, draft: &ExportDraft, cx: &Context<Self>) -> Div {
         let info = draft.review.inspection();
         let mut body=column().gap(px(14.)).flex_none().p(px(21.))
-            .child(row().justify_between().flex_wrap().child(heading("Export a folder pack")).child(self.pack_back(cx, "export-cancel-top")))
+            .child(row().justify_between().flex_wrap().child(heading(self.tr("Export a folder pack"))).child(self.pack_back(cx, "export-cancel-top")))
             .child(self.group().p(px(12.)).gap(px(4.))
                 .child(label(draft.scope.label()))
                 .child(self.hint(format!("{} · {} distinct ICO asset(s)",icons(info.total_icons),info.unique_asset_count)))
@@ -355,7 +374,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     "save-reviewed-pack",
-                    "Choose where to save…",
+                    self.tr("Choose where to save…"),
                     Cmd::SaveReviewedPack,
                     Style::Primary,
                     draft.options(cx).is_some(),
@@ -368,6 +387,6 @@ impl Studio {
             .child(heading(format!("Remove {}?",pack.name)))
             .child(label(format!("Installed v{} · {} icons",pack.version,pack.installed_icon_count)))
             .child(self.hint("This removes the pack from My Icons. Favorites, pinned and detached icons are kept. Files used by Explorer and History remain, so existing folder icons are not removed."))
-            .child(row().justify_end().child(self.pack_back(cx, "remove-cancel")).child(self.button(cx,"remove-reviewed-pack","Remove pack",Cmd::RemoveReviewedPack,Style::Normal,true)))
+            .child(row().justify_end().child(self.pack_back(cx, "remove-cancel")).child(self.button(cx,"remove-reviewed-pack",self.tr("Remove pack"),Cmd::RemoveReviewedPack,Style::Normal,true)))
     }
 }

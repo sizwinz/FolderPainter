@@ -16,7 +16,7 @@ impl Studio {
             .child(self.button(
                 cx,
                 "folder-prev",
-                "Previous",
+                self.tr("Previous"),
                 command(page.saturating_sub(1)),
                 Style::Normal,
                 page > 0,
@@ -25,7 +25,7 @@ impl Studio {
             .child(self.button(
                 cx,
                 "folder-next",
-                "Next",
+                self.tr("Next"),
                 command(page + 1),
                 Style::Normal,
                 page + 1 < pages,
@@ -48,15 +48,15 @@ impl Studio {
             .child(row().justify_between().flex_wrap()
                 .child(heading(format!("{} selected",count(paths.len()))))
                 .child(row().flex_wrap()
-                    .child(self.button(cx,"add-destinations","Add folders",Cmd::Pick(Pick::AddDestinations),Style::Normal,true))
-                    .child(self.button(cx,"clear-all","Clear all",Cmd::ClearTarget,Style::Ghost,true))))
+                    .child(self.button(cx,"add-destinations",self.tr("Add folders"),Cmd::Pick(Pick::AddDestinations),Style::Normal,true))
+                    .child(self.button(cx,"clear-all",self.tr("Clear all"),Cmd::ClearTarget,Style::Ghost,true))))
             .child(self.hint("Adding or removing folders resets the scope to selected folders only. Overlapping subfolders are counted once."))
             .child(self.group().p(px(14.)).gap(px(9.))
                 .child(row().justify_between().flex_wrap()
                     .child(label(target.scope()).font_weight(FontWeight::SEMIBOLD))
                     .child(self.scope_switch(cx,target).w(px(315.))))
                 .child(self.hint("Return to the preview to compare the first folder’s icon before reviewing the change.")))
-            .when(compact,|el|el.child(self.button(cx,"compact-done","Back to preview",Cmd::CloseManager,Style::Primary,true)))
+            .when(compact,|el|el.child(self.button(cx,"compact-done",self.tr("Back to preview"),Cmd::CloseManager,Style::Primary,true)))
             .when(pages>1,|el|el.child(self.folder_pager(cx,page,pages,Cmd::Manage)));
         for (index, path) in paths.iter().enumerate().skip(page * ROWS).take(ROWS) {
             let name = basename(path);
@@ -76,7 +76,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         ("remove-destination", index),
-                        "Remove",
+                        self.tr("Remove"),
                         Cmd::RemoveTarget(index),
                         Style::Ghost,
                         true,
@@ -104,11 +104,11 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(heading("Folder results"))
+                    .child(heading(self.tr("Folder results")))
                     .child(self.button(
                         cx,
                         "return-to-history",
-                        "Back to History",
+                        self.tr("Back to History"),
                         Cmd::CloseResults,
                         Style::Normal,
                         true,

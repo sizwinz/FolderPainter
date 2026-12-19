@@ -247,6 +247,16 @@ mod tests {
                 "Cancel",
                 "Continue",
                 "Continue adds icons to your library. It does not paint any folders.",
+                "About",
+                "Check for updates",
+                "Open Releases",
+                "You are up to date.",
+                "Offline lock is enabled; refusing to check for updates.",
+                "Undo blocked",
+                "Redo blocked",
+                "Folder results",
+                "Open an editable copy?",
+                "Install reviewed pack",
             ] {
                 assert!(
                     table

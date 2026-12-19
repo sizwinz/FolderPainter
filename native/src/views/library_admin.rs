@@ -17,11 +17,11 @@ impl Studio {
                     self.button(
                         cx,
                         "library-organize",
-                        if a.selecting {
+                        self.tr(if a.selecting {
                             "Done organizing"
                         } else {
                             "Organize…"
-                        },
+                        }),
                         Cmd::ToggleLibraryOrganize,
                         if a.selecting {
                             Style::Active
@@ -35,7 +35,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     "collection-create",
-                    "New collection…",
+                    self.tr("New collection…"),
                     Cmd::BeginLibraryEdit(Begin::NewCollection),
                     Style::Ghost,
                     true,
@@ -50,7 +50,7 @@ impl Studio {
             .child(self.button(
                 cx,
                 "icons-rename",
-                "Rename…",
+                self.tr("Rename…"),
                 Cmd::BeginLibraryEdit(Begin::RenameIcon),
                 Style::Ghost,
                 n == 1,
@@ -58,7 +58,7 @@ impl Studio {
             .child(self.button(
                 cx,
                 "icons-add-collection",
-                "Add to collection…",
+                self.tr("Add to collection…"),
                 Cmd::BeginLibraryEdit(Begin::AddToCollection),
                 Style::Ghost,
                 n > 0 && !self.library.collections.is_empty(),
@@ -66,7 +66,7 @@ impl Studio {
             .child(self.button(
                 cx,
                 "icons-forget",
-                "Remove from My Icons…",
+                self.tr("Remove from My Icons…"),
                 Cmd::BeginLibraryEdit(Begin::ForgetIcons),
                 Style::Ghost,
                 n > 0,
@@ -76,7 +76,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     "icons-move-collection",
-                    "Move…",
+                    self.tr("Move…"),
                     Cmd::BeginLibraryEdit(Begin::MoveToCollection),
                     Style::Ghost,
                     n > 0 && self.library.collections.len() > 1,
@@ -84,7 +84,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     "icons-remove-membership",
-                    "Remove from this collection…",
+                    self.tr("Remove from this collection…"),
                     Cmd::BeginLibraryEdit(Begin::RemoveFromCollection),
                     Style::Ghost,
                     n > 0,
@@ -104,7 +104,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "collection-edit",
-                        "Edit this collection…",
+                        self.tr("Edit this collection…"),
                         Cmd::BeginLibraryEdit(Begin::RenameCollection),
                         Style::Ghost,
                         true,
@@ -112,7 +112,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "collection-raise",
-                        "Earlier",
+                        self.tr("Earlier"),
                         Cmd::BeginLibraryEdit(Begin::Reorder(true)),
                         Style::Ghost,
                         i > 0,
@@ -120,7 +120,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "collection-lower",
-                        "Later",
+                        self.tr("Later"),
                         Cmd::BeginLibraryEdit(Begin::Reorder(false)),
                         Style::Ghost,
                         i + 1 < self.library.collections.len(),
@@ -128,7 +128,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "collection-remove",
-                        "Remove collection…",
+                        self.tr("Remove collection…"),
                         Cmd::BeginLibraryEdit(Begin::RemoveCollection),
                         Style::Ghost,
                         true,
@@ -154,18 +154,18 @@ impl Studio {
                     .child(
                         column()
                             .gap(px(5.))
-                            .child(label("Name"))
+                            .child(label(self.tr("Name")))
                             .child(name.clone()),
                     )
                     .when_some(description.as_ref(), |el, description| {
                         el.child(
                             column()
                                 .gap(px(5.))
-                                .child(label("Description (optional)"))
+                                .child(label(self.tr("Description (optional)")))
                                 .child(description.clone()),
                         )
                     });
-                verb = "Save";
+                verb = self.tr("Save");
             }
             Form::Collection {
                 title,
@@ -206,15 +206,15 @@ impl Studio {
                                 }),
                         ),
                     );
-                verb = if from.is_some() {
+                verb = self.tr(if from.is_some() {
                     "Move selected icons"
                 } else {
                     "Add selected icons"
-                };
+                });
             }
             Form::Confirm { title, summary, .. } => {
                 body = body.child(heading(title)).child(self.hint(summary));
-                verb = "Remove";
+                verb = self.tr("Remove");
             }
         }
         Some(
@@ -224,7 +224,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "cancel-library-review",
-                        "Cancel",
+                        self.tr("Cancel"),
                         Cmd::CancelLibraryReview,
                         Style::Ghost,
                         true,

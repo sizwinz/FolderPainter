@@ -4,6 +4,7 @@ use super::*;
 use gpui::ClipboardItem;
 
 const REPOSITORY: &str = "https://github.com/sizwinz/FolderPainter";
+const RELEASES_PAGE: &str = "https://github.com/sizwinz/FolderPainter/releases";
 const ISSUE_FORM: &str = "https://github.com/sizwinz/FolderPainter/issues/new";
 const APP_LICENSE: &str = include_str!("../../../LICENSE");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,10 +41,34 @@ fn notices() -> String {
     body
 }
 
+/// Read-only update check helper: never downloads or executes an installer
+/// while installed-profile admission and signed VM rehearsal remain pending.
+fn check_latest_manifest_outcome(offline_locked: bool) -> Result<Option<String>, String> {
+    use folderpainter_core::updater::{
+        DEFAULT_UPDATE_ENDPOINT, evaluate_manifest_update, fetch_update_manifest,
+    };
+    let manifest_json = fetch_update_manifest(DEFAULT_UPDATE_ENDPOINT, offline_locked)?;
+    let update = evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", None)?;
+    Ok(update.map(|u| u.version.to_string()))
+}
+
+fn format_update_notice(
+    lang: i18n::AppLanguage,
+    outcome: Result<Option<String>, String>,
+) -> Notice {
+    match outcome {
+        Ok(Some(version)) => Notice::Good(format!("FolderPainter v{version}")),
+        Ok(None) => Notice::Good(i18n::translate(lang, "You are up to date.").into()),
+        Err(err) => Notice::Warn(err),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum AboutAction {
     Copy,
     Licenses,
+    CheckUpdates,
+    Releases,
     Repository,
     Issue,
 }
@@ -65,11 +90,38 @@ impl AboutAction {
                 )));
                 // Don't replace an operation result, recovery warning or error.
                 if matches!(studio.notice, Notice::Quiet) {
-                    studio.notice = Notice::Good("Build info copied.".into());
+                    studio.notice = Notice::Good(studio.tr("Build info copied.").into());
                     cx.notify();
                 }
             }
             Self::Licenses => studio.open_modal(Modal::Notice(notices()), window, cx),
+            Self::CheckUpdates => {
+                let lang = studio.language();
+                if studio.settings.disable_all_online_providers {
+                    studio.notice = Notice::Warn(
+                        i18n::translate(
+                            lang,
+                            "Offline lock is enabled; refusing to check for updates.",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                studio.busy = Some(i18n::translate(lang, "Checking…"));
+                cx.notify();
+                let job = cx.background_spawn(async move { check_latest_manifest_outcome(false) });
+                cx.spawn(async move |this, cx| {
+                    let result = job.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = None;
+                        this.notice = format_update_notice(this.language(), result);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Self::Releases => cx.open_url(RELEASES_PAGE),
             Self::Repository => cx.open_url(REPOSITORY),
             Self::Issue => cx.open_url(ISSUE_FORM),
         }
@@ -82,12 +134,29 @@ impl Studio {
         let build = version_line(option_env!("FOLDERPAINTER_BUILD_SHA"), true);
         let control = |action: AboutAction| {
             let (id, name, accessible, external) = match action {
-                AboutAction::Copy => ("about-copy", "Copy build info", "Copy build info", false),
+                AboutAction::Copy => (
+                    "about-copy",
+                    self.tr("Copy build info"),
+                    self.tr("Copy build info"),
+                    false,
+                ),
                 AboutAction::Licenses => (
                     "about-licenses",
-                    "Licenses & credits",
-                    "Licenses and credits",
+                    self.tr("Licenses & credits"),
+                    self.tr("Licenses & credits"),
                     false,
+                ),
+                AboutAction::CheckUpdates => (
+                    "about-check-updates",
+                    self.tr("Check for updates"),
+                    self.tr("Check for updates"),
+                    false,
+                ),
+                AboutAction::Releases => (
+                    "about-releases",
+                    self.tr("Open Releases"),
+                    self.tr("Open Releases"),
+                    true,
                 ),
                 AboutAction::Repository => {
                     ("about-github", "GitHub ↗", "FolderPainter on GitHub", true)
@@ -139,11 +208,11 @@ impl Studio {
         column()
             .flex_none()
             .child(
-                label("About")
+                label(self.tr("About"))
                     .id("about-heading")
                     .role(Role::Heading)
                     .aria_level(2)
-                    .aria_label("About")
+                    .aria_label(self.tr("About"))
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
@@ -172,6 +241,8 @@ impl Studio {
             .child(
                 row()
                     .flex_wrap()
+                    .child(control(AboutAction::CheckUpdates))
+                    .child(control(AboutAction::Releases))
                     .child(control(AboutAction::Licenses))
                     .child(control(AboutAction::Repository))
                     .child(control(AboutAction::Issue)),
@@ -217,5 +288,27 @@ mod tests {
             assert!(body.contains(name));
             assert!(body.contains(license));
         }
+    }
+
+    #[test]
+    fn update_check_refuses_offline_lock_and_formats_outcomes() {
+        let err = check_latest_manifest_outcome(true).unwrap_err();
+        assert!(err.to_lowercase().contains("offline"));
+        assert!(matches!(
+            format_update_notice(i18n::AppLanguage::En, Ok(None)),
+            Notice::Good(msg) if msg == "You are up to date."
+        ));
+        assert!(matches!(
+            format_update_notice(i18n::AppLanguage::En, Ok(Some("0.5.0".into()))),
+            Notice::Good(msg) if msg.contains("0.5.0")
+        ));
+        assert!(matches!(
+            format_update_notice(i18n::AppLanguage::Ja, Ok(None)),
+            Notice::Good(msg) if msg == "最新バージョンです。"
+        ));
+        assert!(matches!(
+            format_update_notice(i18n::AppLanguage::En, Err("network error".into())),
+            Notice::Warn(msg) if msg == "network error"
+        ));
     }
 }

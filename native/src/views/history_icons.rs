@@ -20,7 +20,7 @@ impl Studio {
                 .items_center()
                 .gap(px(3.))
                 .w(px(76.))
-                .child(self.hint(caption).text_size(px(12.)))
+                .child(self.hint(self.tr(caption)).text_size(px(12.)))
                 .child(
                     row()
                         .size(px(55.))
@@ -35,11 +35,11 @@ impl Studio {
                         }),
                 )
                 .child(
-                    self.hint(match icon {
+                    self.hint(self.tr(match icon {
                         IconView::DefaultFolder => "Default",
                         IconView::Recorded(_) => "Custom",
                         IconView::Unavailable => "Unavailable",
-                    })
+                    }))
                     .text_size(px(11.)),
                 )
         };
@@ -71,11 +71,11 @@ impl Studio {
         batch: bool,
     ) -> Div {
         let Some(first) = self.history_cards.rows.get(operation) else {
-            return self.hint(if self.history_cards.task.is_some() {
+            return self.hint(self.tr(if self.history_cards.task.is_some() {
                 "Loading previews…"
             } else {
                 "Preview not recorded"
-            });
+            }));
         };
         column()
             .flex_none()

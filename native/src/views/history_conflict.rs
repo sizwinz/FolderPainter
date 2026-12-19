@@ -197,7 +197,7 @@ pub(super) fn dialog(
         .child(studio.hint("Use ↑ and ↓ or scroll to review").min_w_0().whitespace_normal())
         .child(
             studio
-                .button(cx, "conflict-close", "Close", Cmd::CancelReview, Style::Normal, true)
+                .button(cx, "conflict-close", studio.tr("Close"), Cmd::CancelReview, Style::Normal, true)
                 .track_focus(&studio.cancel_focus)
                 .aria_description("Up and down scroll the folder list. Home and End jump to the first and last rows. Escape closes this dialog.")
                 .on_key_down(move |event, window, cx| {
@@ -222,8 +222,8 @@ pub(super) fn dialog(
         );
     review::sheet(
         studio,
-        state.review.title.into(),
-        "Folder history",
+        studio.tr(state.review.title).into(),
+        studio.tr("Folder history"),
         Glyph::History,
         body,
         buttons,

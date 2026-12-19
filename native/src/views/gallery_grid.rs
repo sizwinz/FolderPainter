@@ -5,10 +5,10 @@ impl Studio {
         let t = self.theme;
         let state = &self.gallery;
         let heading = column().gap(px(5.))
-            .child(heading("Starter & Pack Artwork"))
+            .child(heading(self.tr("Starter & Pack Artwork")))
             .child(self.hint("Ready-to-use, full-color folder icons. For artwork you can recolor and layer, open Icons & Packs → Symbols."))
             .child(row().flex_wrap().children(
-                std::iter::once((None, "All artwork".to_owned())).chain(
+                std::iter::once((None, self.tr("All artwork").to_owned())).chain(
                     state.sources.iter().map(|source| (Some(source.id.clone()), source.name.clone()))
                 ).chain(state.local_source.iter().map(|(id,name)|(Some(id.clone()),name.clone())))
                   .map(|(source, title)| {
@@ -26,7 +26,7 @@ impl Studio {
             .py(px(19.))
             .child(heading);
         if state.task.is_some() {
-            return panel.child(self.hint("Loading folder artwork…"));
+            return panel.child(self.hint(self.tr("Loading folder artwork…")));
         }
         if let Some(error) = &state.error {
             return panel
@@ -34,7 +34,7 @@ impl Studio {
                 .child(self.button(
                     cx,
                     "retry-artwork",
-                    "Try again",
+                    self.tr("Try again"),
                     Cmd::GalleryPage(state.page),
                     Style::Normal,
                     true,
@@ -53,7 +53,7 @@ impl Studio {
                                 .child(self.button(
                                     cx,
                                     "artwork-previous",
-                                    "Previous",
+                                    self.tr("Previous"),
                                     Cmd::GalleryPage(state.page.saturating_sub(1)),
                                     Style::Ghost,
                                     state.page > 0,
@@ -61,7 +61,7 @@ impl Studio {
                                 .child(self.button(
                                     cx,
                                     "artwork-next",
-                                    "Next",
+                                    self.tr("Next"),
                                     Cmd::GalleryPage(state.page.saturating_add(1)),
                                     Style::Ghost,
                                     gallery_browse::next_available(state.page, state.total),
@@ -77,12 +77,12 @@ impl Studio {
                     .p(px(14.))
                     .bg(rgb(t.surface))
                     .rounded(px(12.))
-                    .child(label("No designs match"))
+                    .child(label(self.tr("No designs match")))
                     .child(self.hint("Try another search or look through all artwork."))
                     .child(self.button(
                         cx,
                         "clear-artwork-search",
-                        "Show all artwork",
+                        self.tr("Show all artwork"),
                         Cmd::GalleryReset,
                         Style::Normal,
                         true,
@@ -105,7 +105,7 @@ impl Studio {
                             .child(self.button(
                                 cx,
                                 "save-artwork",
-                                "Save to My Icons",
+                                self.tr("Save to My Icons"),
                                 Cmd::Save,
                                 Style::Normal,
                                 self.preview_ready() && !self.showing_before,

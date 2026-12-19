@@ -15,11 +15,11 @@ pub(super) fn dialog(
     compact: bool,
 ) -> impl IntoElement {
     let t = studio.theme;
-    let title = if legacy.draft.is_some() {
+    let title = studio.tr(if legacy.draft.is_some() {
         "Open an editable copy?"
     } else {
         "Keep the original design"
-    };
+    });
     let body = column()
         .gap(px(12.))
         .child(
@@ -37,7 +37,7 @@ pub(super) fn dialog(
                         .gap(px(3.))
                         .flex_1()
                         .min_w_0()
-                        .child(studio.hint("Original icon"))
+                        .child(studio.hint(studio.tr("Original icon")))
                         .child(label(legacy.name.clone()).whitespace_normal()),
                 ),
         )
@@ -86,11 +86,11 @@ pub(super) fn dialog(
                 .button(
                     cx,
                     "legacy-close",
-                    if legacy.draft.is_some() {
+                    studio.tr(if legacy.draft.is_some() {
                         "Cancel"
                     } else {
                         "Close"
-                    },
+                    }),
                     Cmd::CancelReview,
                     Style::Normal,
                     true,
@@ -111,7 +111,7 @@ pub(super) fn dialog(
                     .button(
                         cx,
                         "legacy-copy",
-                        "Open copy",
+                        studio.tr("Open copy"),
                         Cmd::ConfirmReview,
                         Style::Primary,
                         true,
@@ -131,7 +131,7 @@ pub(super) fn dialog(
     review::sheet(
         studio,
         title.into(),
-        "Older FolderPainter design",
+        studio.tr("Older FolderPainter design"),
         Glyph::Create,
         body,
         buttons,
