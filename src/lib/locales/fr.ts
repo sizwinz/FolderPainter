@@ -909,4 +909,6 @@ export const fr: Record<string, string> = {
   "You are up to date.": "Votre version est à jour.",
   "Open Releases": "Ouvrir les versions",
   "Offline lock is enabled; refusing to check for updates.": "Le mode hors ligne est actif ; vérification refusée.",
+  "The icon stays in My Icons and in its other collections.": "L’icône reste dans Mes icônes et dans ses autres collections.",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "L’entrée sera supprimée de Mes icônes et de toutes les collections. Le fichier de l’icône, les dossiers personnalisés et l’historique resteront inchangés.",
 };

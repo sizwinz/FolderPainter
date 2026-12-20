@@ -915,4 +915,6 @@ export const ja: Record<string, string> = {
   "You are up to date.": "最新バージョンです。",
   "Open Releases": "リリースページを開く",
   "Offline lock is enabled; refusing to check for updates.": "オフラインロックが有効なため、アップデートを確認できません。",
+  "The icon stays in My Icons and in its other collections.": "アイコンは「マイアイコン」と他のコレクションに残ります。",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "保存した項目を「マイアイコン」とすべてのコレクションから削除します。アイコンファイル、適用済みのフォルダー、履歴は変更されません。",
 };

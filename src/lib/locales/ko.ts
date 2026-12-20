@@ -915,4 +915,6 @@ export const ko: Record<string, string> = {
   "You are up to date.": "최신 버전입니다.",
   "Open Releases": "릴리스 열기",
   "Offline lock is enabled; refusing to check for updates.": "오프라인 잠금이 켜져 있어 업데이트를 확인할 수 없습니다.",
+  "The icon stays in My Icons and in its other collections.": "아이콘은 내 아이콘과 다른 컬렉션에 그대로 남습니다.",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "내 아이콘과 모든 컬렉션에서 저장된 항목을 삭제합니다. 아이콘 파일, 이미 꾸민 폴더 및 기록은 변경되지 않습니다.",
 };

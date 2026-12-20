@@ -1,11 +1,33 @@
 use super::*;
-use crate::library_admin::{Begin, Form};
+use crate::library_admin::{Begin, CardEdit, Form};
 
 impl Studio {
+    pub(super) fn saved_icon_actions_button(
+        &self,
+        cx: &Context<Self>,
+        id: &str,
+        display_name: &str,
+    ) -> Stateful<Div> {
+        self.button(
+            cx,
+            format!("saved-options-{id}"),
+            self.tr("Options"),
+            Cmd::OpenIconActions(id.to_owned()),
+            Style::Normal,
+            true,
+        )
+        .h(px(24.))
+        .max_w(px(60.))
+        .px(px(3.))
+        .overflow_hidden()
+        .text_size(px(11.))
+        .aria_label(format!("{}: {display_name}", self.tr("More options")))
+    }
+
     pub(super) fn library_controls(
         &self,
         cx: &Context<Self>,
-        visible_ids: Vec<String>,
+        columns: usize,
         all_ids: Vec<String>,
     ) -> Div {
         let a = &self.library_admin;
@@ -133,9 +155,6 @@ impl Studio {
                 ));
         }
 
-        let has_multiple_pages = all_ids.len() > visible_ids.len();
-        let all_visible_selected =
-            !visible_ids.is_empty() && visible_ids.iter().all(|id| a.selected.contains(id));
         let mut panel = column()
             .flex_none()
             .w_full()
@@ -173,19 +192,17 @@ impl Studio {
                             .flex_none()
                             .flex_wrap()
                             .gap(px(6.))
-                            .when(has_multiple_pages, |el| {
-                                el.child(
-                                    self.button(
-                                        cx,
-                                        "library-select-page",
-                                        "Select page",
-                                        Cmd::SelectLibraryIds(visible_ids),
-                                        Style::Normal,
-                                        !all_visible_selected,
-                                    )
-                                    .h(px(32.)),
+                            .child(
+                                self.button(
+                                    cx,
+                                    "library-select-visible",
+                                    "Select visible",
+                                    Cmd::SelectVisibleLibraryIds(all_ids.clone(), columns),
+                                    Style::Normal,
+                                    !all_ids.is_empty() && n < 250,
                                 )
-                            })
+                                .h(px(32.)),
+                            )
                             .child(
                                 self.button(
                                     cx,
@@ -272,6 +289,63 @@ impl Studio {
         let mut body = column().gap(px(13.)).flex_none().p(px(22.));
         let verb;
         match form {
+            Form::IconActions {
+                icon,
+                favorite,
+                collection,
+            } => {
+                // No edit is committed by opening these options. Rename and both
+                // removal scopes use the same reviewed, identity-checked edits as Organize.
+                return Some(
+                    body.child(heading(&icon.name))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .child(self.button(
+                                    cx,
+                                    "card-rename",
+                                    self.tr("Rename…"),
+                                    Cmd::CardLibraryEdit(CardEdit::Rename),
+                                    Style::Normal,
+                                    true,
+                                ))
+                                .child(self.button(
+                                    cx,
+                                    "card-favorite",
+                                    self.tr(if *favorite { "Unfavorite" } else { "Favorite" }),
+                                    Cmd::Favorite(icon.id.clone(), !*favorite),
+                                    Style::Normal,
+                                    true,
+                                ))
+                                .when(collection.is_some(), |el| {
+                                    el.child(self.button(
+                                        cx,
+                                        "card-remove-membership",
+                                        self.tr("Remove from this collection…"),
+                                        Cmd::CardLibraryEdit(CardEdit::RemoveMembership),
+                                        Style::Normal,
+                                        true,
+                                    ))
+                                })
+                                .child(self.button(
+                                    cx,
+                                    "card-delete",
+                                    self.tr("Remove from My Icons…"),
+                                    Cmd::CardLibraryEdit(CardEdit::Forget),
+                                    Style::Normal,
+                                    true,
+                                )),
+                        )
+                        .child(row().child(self.button(
+                            cx,
+                            "card-back",
+                            self.tr("Back to My Icons"),
+                            Cmd::CancelLibraryReview,
+                            Style::Ghost,
+                            true,
+                        ))),
+                );
+            }
             Form::Name {
                 title,
                 name,
@@ -279,7 +353,7 @@ impl Studio {
                 ..
             } => {
                 body = body
-                    .child(heading(*title))
+                    .child(heading(self.tr(title)))
                     .child(
                         column()
                             .gap(px(5.))
@@ -303,7 +377,7 @@ impl Studio {
                 destination,
             } => {
                 body = body
-                    .child(heading(*title))
+                    .child(heading(self.tr(title)))
                     .child(self.hint(format!(
                         "{} selected. Folder icons and original files stay unchanged.",
                         icons.len()

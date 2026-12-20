@@ -915,4 +915,6 @@ export const ru: Record<string, string> = {
   "You are up to date.": "У вас установлена последняя версия.",
   "Open Releases": "Открыть релизы",
   "Offline lock is enabled; refusing to check for updates.": "Включена автономная блокировка; проверка обновлений отклонена.",
+  "The icon stays in My Icons and in its other collections.": "Иконка останется в «Моих иконках» и в других коллекциях.",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "Запись будет удалена из «Моих иконок» и всех коллекций. Файл иконки, оформление папок и история не изменятся.",
 };

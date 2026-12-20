@@ -915,4 +915,6 @@ export const de: Record<string, string> = {
   "You are up to date.": "Du verwendest die neueste Version.",
   "Open Releases": "Releases öffnen",
   "Offline lock is enabled; refusing to check for updates.": "Offlinesperre ist aktiv; Updateprüfung übersprungen.",
+  "The icon stays in My Icons and in its other collections.": "Das Symbol bleibt in „Meine Symbole“ und in seinen anderen Sammlungen.",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "Der gespeicherte Eintrag wird aus „Meine Symbole“ und allen Sammlungen gelöscht. Die Symboldatei, gestaltete Ordner und der Verlauf bleiben unverändert.",
 };

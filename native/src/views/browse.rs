@@ -1,31 +1,27 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn library_view(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn library_view(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         if let Some(review) = self.library_review_view(cx) {
             return review;
         }
         let lib = &self.library;
         let t = self.theme;
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let items = lib
+        let items: Vec<usize> = lib
             .icons
             .iter()
             .enumerate()
-            .filter(|(_, i)| i.display_name.to_lowercase().contains(&query))
-            .collect::<Vec<_>>();
-        let pages = items.len().div_ceil(PAGE_SIZE);
-        let page = lib.page.min(pages.saturating_sub(1));
-        let all_ids = items
-            .iter()
-            .map(|(_, icon)| icon.id.clone())
-            .collect::<Vec<_>>();
-        let visible_ids = items
-            .iter()
-            .skip(page * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .map(|(_, icon)| icon.id.clone())
-            .collect::<Vec<_>>();
+            .filter(|(_, i)| query.is_empty() || i.display_name.to_lowercase().contains(&query))
+            .map(|(i, _)| i)
+            .collect();
+        let all_ids = if self.library_admin.selecting {
+            items.iter().map(|&i| lib.icons[i].id.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let columns = saved_grid::columns(width, height);
+        let item_count = items.len();
         let mut filters = row().flex_wrap().gap(px(5.));
         for (id, title, filter) in [
             ("all", "All", Filter::All),
@@ -79,168 +75,85 @@ impl Studio {
             Style::Normal,
             true,
         ));
-        let mut grid = row().flex_none().flex_wrap().gap(px(10.)).items_stretch();
-        for &(i, icon) in items.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-            let selected = if self.library_admin.selecting {
-                self.library_admin.selected.contains(&icon.id)
-            } else {
-                matches!(&self.choice, Choice::Saved { id, .. } if id == &icon.id)
-            };
-            let pic = icon.preview_data_url.as_deref().and_then(from_url);
-            let title = if icon.file_exists {
-                icon.display_name.clone()
-            } else {
-                format!("{} · missing file", icon.display_name)
-            };
-            let top_left = if self.library_admin.selecting {
-                self.action(
-                    cx,
-                    ("select-box", i),
-                    if selected {
-                        format!("Deselect {title}")
-                    } else {
-                        format!("Select {title}")
-                    },
-                    Cmd::ChooseIcon(i),
-                    true,
-                )
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(rgb(if selected { t.primary } else { t.hover }))
-                .bg(rgb(if selected { t.primary } else { t.panel }))
-                .aria_selected(selected)
-                .when(selected, |el| {
-                    el.child(glyph(Glyph::Check, t.primary_text, 14.))
-                })
-                .into_any_element()
-            } else if icon.design_json.is_some() {
-                self.button(
-                    cx,
-                    ("edit", i),
-                    if icon.source_type == "gallery_builtin" {
-                        "View"
-                    } else {
-                        "Edit"
-                    },
-                    Cmd::EditIcon(i),
-                    Style::Normal,
-                    icon.file_exists,
-                )
-                .h(px(24.))
-                .px(px(7.))
-                .text_size(px(11.))
-                .aria_label(if icon.source_type == "gallery_builtin" {
-                    "View artwork"
-                } else {
-                    "Edit design"
-                })
-                .into_any_element()
-            } else {
-                div().w(px(20.)).h(px(24.)).flex_none().into_any_element()
-            };
-            let star_color = if icon.is_favorite {
-                if t.dark { 0xfbbf24 } else { 0xd97706 }
-            } else {
-                t.dim
-            };
-            let star_bg = if t.dark { 0x3a2f15 } else { 0xfef3c7 };
-            let star_border = if t.dark { 0x7c5c19 } else { 0xf59e0b };
-            let star = self
-                .action(
-                    cx,
-                    ("favorite", i),
-                    if icon.is_favorite {
-                        "Remove favorite"
-                    } else {
-                        "Add favorite"
-                    },
-                    Cmd::Favorite(i),
-                    true,
-                )
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .aria_selected(icon.is_favorite)
-                .when(icon.is_favorite, |el| {
-                    el.bg(rgb(star_bg)).border_color(rgb(star_border))
-                })
-                .child(glyph(
-                    if icon.is_favorite {
-                        Glyph::StarFilled
-                    } else {
-                        Glyph::Star
-                    },
-                    star_color,
-                    15.,
-                ));
-            let card_select = self
-                .action(
-                    cx,
-                    ("item", i),
-                    if self.library_admin.selecting {
-                        format!("Select {title}")
-                    } else {
-                        title.clone()
-                    },
-                    Cmd::ChooseIcon(i),
-                    icon.file_exists || self.library_admin.selecting,
-                )
-                .flex_1()
-                .w_full()
-                .min_h_0()
-                .px(px(4.))
-                .py(px(2.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .border_0()
-                .aria_selected(selected)
-                .when_some(pic, |el, p| el.child(img(p).size(px(72.)).flex_none()))
-                .when(!icon.file_exists, |el| {
-                    el.child(glyph(Glyph::Photo, t.dim, 40.))
-                })
-                .child(
-                    label(title)
-                        .text_size(px(12.5))
-                        .line_height(px(16.))
+        // GPUI asks only for the rows intersecting the viewport. Keep indices
+        // into the filtered snapshot so clicks still address the original icon.
+        let list = gpui::uniform_list(
+            "saved-icon-rows",
+            item_count.div_ceil(columns),
+            cx.processor(move |this, rows: std::ops::Range<usize>, _, cx| {
+                // GPUI also measures row zero separately. Keep those thumbnails
+                // plus only the current viewport; scrolling through thousands of
+                // saved icons must not decode the same base64 on every frame or
+                // accumulate every image in memory.
+                let start = rows.start.saturating_mul(columns).min(item_count);
+                let end = rows.end.saturating_mul(columns).min(item_count);
+                let visible = &items[start..end];
+                if rows != (0..1) {
+                    let first = &items[..columns.min(item_count)];
+                    this.library.previews.retain(|i, _| {
+                        first.binary_search(i).is_ok() || visible.binary_search(i).is_ok()
+                    });
+                }
+                for &i in visible {
+                    this.library.previews.entry(i).or_insert_with(|| {
+                        this.library
+                            .icons
+                            .get(i)?
+                            .preview_data_url
+                            .as_deref()
+                            .and_then(from_url)
+                    });
+                }
+                rows.map(|r| {
+                    let indices = &items[saved_grid::row_span(r, columns, item_count)];
+                    row()
                         .w_full()
-                        .h(px(32.))
-                        .text_center()
-                        .line_clamp(2),
-                );
-            grid = grid.child(
-                column()
-                    .flex_none()
-                    .w(px(138.))
-                    .h(px(158.))
-                    .p(px(7.))
-                    .gap(px(2.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(rgb(if selected { t.accent } else { t.edge }))
-                    .bg(rgb(if selected { t.tint } else { t.surface }))
-                    .child(
-                        row()
-                            .flex_none()
-                            .w_full()
-                            .h(px(24.))
-                            .justify_between()
-                            .child(top_left)
-                            .child(star),
-                    )
-                    .child(card_select),
-            );
-        }
+                        .h(px(saved_grid::ROW_STRIDE))
+                        .gap(px(saved_grid::GAP))
+                        .items_start()
+                        .children(indices.iter().filter_map(|&i| {
+                            this.library
+                                .icons
+                                .get(i)
+                                .map(|icon| this.library_card(i, icon, cx))
+                        }))
+                })
+                .collect()
+            }),
+        )
+        .track_scroll(&lib.scroll)
+        .size_full();
+        let scroll = lib.scroll.clone();
+        let focus = self.library_grid_focus.clone();
+        let grid = div()
+            .id("saved-icon-scroll-area")
+            .role(Role::Group)
+            .aria_label(self.tr("My Icons"))
+            .aria_description("Scroll to browse. Use Page Up, Page Down, Home or End to move through saved icons.")
+            .track_focus(&focus)
+            .tab_index(0)
+            .w_full().flex_1().min_h(px(saved_grid::ROW_STRIDE))
+            .overflow_hidden()
+            .border_1().border_color(gpui::transparent_black())
+            .focus_visible(move |s| s.border_color(rgb(t.focus)))
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let base = scroll.0.borrow().base_handle.clone();
+                let Some(target) = saved_grid::key_target(
+                    event.keystroke.key.as_str(),
+                    -f32::from(base.offset().y),
+                    f32::from(base.bounds().size.height),
+                    item_count.div_ceil(columns),
+                ) else { return };
+                // A previously focused card may be recycled when moving far.
+                focus.focus(window, cx);
+                scroll.scroll_to_item_strict(target, gpui::ScrollStrategy::Top);
+                window.refresh();
+                cx.stop_propagation();
+            })
+            .child(list);
         let selected_pack_icon = if self.library_admin.selecting {
             None
         } else {
@@ -254,13 +167,14 @@ impl Studio {
         } else {
             "Import folder…"
         };
-        let total_label = if items.len() == 1 {
+        let total_label = if item_count == 1 {
             "1 icon".to_owned()
         } else {
-            format!("{} icons", items.len())
+            format!("{item_count} icons")
         };
         column()
-            .flex_none()
+            .flex_grow(1.)
+            .flex_shrink_0()
             .gap(px(12.))
             .p(px(20.))
             .child(
@@ -309,7 +223,7 @@ impl Studio {
             )
             .child(self.search.clone())
             .child(filters)
-            .child(self.library_controls(cx, visible_ids, all_ids))
+            .child(self.library_controls(cx, columns, all_ids))
             .when_some(selected_pack_icon, |el, (idx, icon)| {
                 el.child(
                     row()
@@ -334,7 +248,7 @@ impl Studio {
                 )
             })
             .child(self.divider())
-            .when(items.is_empty(), |el| {
+            .when(item_count == 0, |el| {
                 el.child(
                     column()
                         .flex_none()
@@ -362,31 +276,172 @@ impl Studio {
                         )),
                 )
             })
-            .when(pages > 1, |el| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .justify_between()
-                        .child(self.button(
-                            cx,
-                            "prev",
-                            self.tr("Previous"),
-                            Cmd::LibraryPage(page.saturating_sub(1)),
-                            Style::Normal,
-                            page > 0,
-                        ))
-                        .child(self.hint(format!("Page {} of {pages}", page + 1)))
-                        .child(self.button(
-                            cx,
-                            "next",
-                            self.tr("Next"),
-                            Cmd::LibraryPage(page + 1),
-                            Style::Normal,
-                            page + 1 < pages,
-                        )),
-                )
+            .when(item_count > 0, |el| el.child(grid))
+    }
+
+    fn library_card(&self, i: usize, icon: &LibraryIconView, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let selected = if self.library_admin.selecting {
+            self.library_admin.selected.contains(&icon.id)
+        } else {
+            matches!(&self.choice, Choice::Saved { id, .. } if id == &icon.id)
+        };
+        let pic = self.library.previews.get(&i).cloned().flatten();
+        let title = if icon.file_exists {
+            icon.display_name.clone()
+        } else {
+            format!("{} · missing file", icon.display_name)
+        };
+        let top_left = if self.library_admin.selecting {
+            self.action(
+                cx,
+                ("select-box", i),
+                if selected {
+                    format!("Deselect {title}")
+                } else {
+                    format!("Select {title}")
+                },
+                Cmd::ChooseIcon(i),
+                true,
+            )
+            .size(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(if selected { t.primary } else { t.hover }))
+            .bg(rgb(if selected { t.primary } else { t.panel }))
+            .aria_selected(selected)
+            .when(selected, |el| {
+                el.child(glyph(Glyph::Check, t.primary_text, 14.))
             })
-            .when(!items.is_empty(), |el| el.child(grid))
+            .into_any_element()
+        } else if icon.design_json.is_some() {
+            self.button(
+                cx,
+                ("edit", i),
+                if icon.source_type == "gallery_builtin" {
+                    "View"
+                } else {
+                    "Edit"
+                },
+                Cmd::EditIcon(i),
+                Style::Normal,
+                icon.file_exists,
+            )
+            .h(px(24.))
+            .px(px(7.))
+            .text_size(px(11.))
+            .aria_label(if icon.source_type == "gallery_builtin" {
+                "View artwork"
+            } else {
+                "Edit design"
+            })
+            .into_any_element()
+        } else {
+            div().w(px(20.)).h(px(24.)).flex_none().into_any_element()
+        };
+        let star_color = if icon.is_favorite {
+            if t.dark { 0xfbbf24 } else { 0xd97706 }
+        } else {
+            t.dim
+        };
+        let star_bg = if t.dark { 0x3a2f15 } else { 0xfef3c7 };
+        let star_border = if t.dark { 0x7c5c19 } else { 0xf59e0b };
+        let star = self
+            .action(
+                cx,
+                ("favorite", i),
+                if icon.is_favorite {
+                    "Remove favorite"
+                } else {
+                    "Add favorite"
+                },
+                Cmd::Favorite(icon.id.clone(), !icon.is_favorite),
+                true,
+            )
+            .size(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .aria_selected(icon.is_favorite)
+            .when(icon.is_favorite, |el| {
+                el.bg(rgb(star_bg)).border_color(rgb(star_border))
+            })
+            .child(glyph(
+                if icon.is_favorite {
+                    Glyph::StarFilled
+                } else {
+                    Glyph::Star
+                },
+                star_color,
+                15.,
+            ));
+        let card_select = self
+            .action(
+                cx,
+                ("item", i),
+                if self.library_admin.selecting {
+                    format!("Select {title}")
+                } else {
+                    title.clone()
+                },
+                Cmd::ChooseIcon(i),
+                icon.file_exists || self.library_admin.selecting,
+            )
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .px(px(4.))
+            .py(px(2.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .border_0()
+            .aria_selected(selected)
+            .when_some(pic, |el, p| el.child(img(p).size(px(72.)).flex_none()))
+            .when(!icon.file_exists, |el| {
+                el.child(glyph(Glyph::Photo, t.dim, 40.))
+            })
+            .child(
+                label(title)
+                    .text_size(px(12.5))
+                    .line_height(px(16.))
+                    .w_full()
+                    .h(px(32.))
+                    .text_center()
+                    .line_clamp(2),
+            );
+        column()
+            .flex_none()
+            .w(px(saved_grid::CARD_WIDTH))
+            .h(px(saved_grid::CARD_HEIGHT))
+            .p(px(7.))
+            .gap(px(2.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(if selected { t.accent } else { t.edge }))
+            .bg(rgb(if selected { t.tint } else { t.surface }))
+            .child(
+                row()
+                    .flex_none()
+                    .w_full()
+                    .h(px(24.))
+                    .justify_between()
+                    .gap(px(2.))
+                    .child(top_left)
+                    .when(!self.library_admin.selecting, |el| {
+                        el.child(self.saved_icon_actions_button(cx, &icon.id, &icon.display_name))
+                    })
+                    .child(star),
+            )
+            .child(card_select)
     }
 
     pub(super) fn history_view(&self, cx: &Context<Self>) -> Div {
