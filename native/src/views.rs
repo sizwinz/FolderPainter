@@ -14,6 +14,7 @@ mod browse;
 mod community_gallery;
 mod folder_list;
 mod gallery_grid;
+mod grid_scrollbar;
 pub(crate) mod history_conflict;
 mod history_icons;
 mod inspector;
@@ -487,6 +488,10 @@ impl Render for Studio {
         let symbol_scroll = self.page == Page::Packs
             && self.symbols.section == symbols::Section::Symbols
             && self.pack_hub.overview();
+        // A virtual grid owns its scroll offset. The workspace and all controls
+        // above it stay still, including at the ends of a wheel gesture.
+        let pinned_grid =
+            symbol_scroll || (self.page == Page::Library && self.library_admin.review.is_none());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
@@ -513,9 +518,9 @@ impl Render for Studio {
             body = body.child(
                 column()
                     .id(format!("compact-{panel_key}"))
-                    .when(symbol_scroll, |el| el.track_scroll(&self.symbols.scroll))
                     .size_full()
-                    .overflow_y_scroll()
+                    .when(pinned_grid, |el| el.overflow_hidden())
+                    .when(!pinned_grid, |el| el.overflow_y_scroll())
                     .pb(px(12.))
                     .when(painting || browsing, |el| el.child(self.compact_stage(cx)))
                     .child(panel(self.page)),
@@ -535,10 +540,10 @@ impl Render for Studio {
                 .child(
                     column()
                         .id(format!("list-{panel_key}"))
-                        .when(symbol_scroll, |el| el.track_scroll(&self.symbols.scroll))
                         .flex_1()
                         .h_full()
-                        .overflow_y_scroll()
+                        .when(pinned_grid, |el| el.overflow_hidden())
+                        .when(!pinned_grid, |el| el.overflow_y_scroll())
                         .ml(px(15.))
                         .bg(rgb(t.panel))
                         .rounded_t(px(15.))

@@ -132,7 +132,7 @@ impl Studio {
             .aria_description("Scroll to browse. Use Page Up, Page Down, Home or End to move through saved icons.")
             .track_focus(&focus)
             .tab_index(0)
-            .w_full().flex_1().min_h(px(saved_grid::ROW_STRIDE))
+            .flex_1().min_w_0().min_h_0().h_full()
             .overflow_hidden()
             .border_1().border_color(gpui::transparent_black())
             .focus_visible(move |s| s.border_color(rgb(t.focus)))
@@ -172,11 +172,11 @@ impl Studio {
         } else {
             format!("{item_count} icons")
         };
-        column()
-            .flex_grow(1.)
-            .flex_shrink_0()
-            .gap(px(12.))
-            .p(px(20.))
+        let controls = column()
+            .id("saved-icon-controls")
+            .flex_none()
+            .max_h(gpui::relative(0.64))
+            .overflow_y_scroll()
             .child(
                 row()
                     .flex_none()
@@ -246,7 +246,13 @@ impl Studio {
                             true,
                         )),
                 )
-            })
+            });
+        column()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(20.))
+            .child(controls)
             .child(self.divider())
             .when(item_count == 0, |el| {
                 el.child(
@@ -276,7 +282,15 @@ impl Studio {
                         )),
                 )
             })
-            .when(item_count > 0, |el| el.child(grid))
+            .when(item_count > 0, |el| {
+                let handle = lib.scroll.0.borrow().base_handle.clone();
+                el.child(grid_scrollbar::viewport(
+                    grid,
+                    handle,
+                    "saved-icons-scrollbar",
+                    t,
+                ))
+            })
     }
 
     fn library_card(&self, i: usize, icon: &LibraryIconView, cx: &Context<Self>) -> Div {
@@ -292,95 +306,38 @@ impl Studio {
         } else {
             format!("{} · missing file", icon.display_name)
         };
-        let top_left = if self.library_admin.selecting {
-            self.action(
-                cx,
-                ("select-box", i),
-                if selected {
-                    format!("Deselect {title}")
-                } else {
-                    format!("Select {title}")
-                },
-                Cmd::ChooseIcon(i),
-                true,
+        // Card actions and thumbnail are siblings, so renaming or starring never
+        // selects the icon or applies anything to a painted folder.
+        let toolbar = if self.library_admin.selecting {
+            row().child(
+                self.action(
+                    cx,
+                    ("select-box", i),
+                    if selected {
+                        format!("Deselect {title}")
+                    } else {
+                        format!("Select {title}")
+                    },
+                    Cmd::ChooseIcon(i),
+                    true,
+                )
+                .size(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(if selected { t.primary } else { t.hover }))
+                .bg(rgb(if selected { t.primary } else { t.panel }))
+                .aria_selected(selected)
+                .when(selected, |el| {
+                    el.child(glyph(Glyph::Check, t.primary_text, 14.))
+                }),
             )
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(if selected { t.primary } else { t.hover }))
-            .bg(rgb(if selected { t.primary } else { t.panel }))
-            .aria_selected(selected)
-            .when(selected, |el| {
-                el.child(glyph(Glyph::Check, t.primary_text, 14.))
-            })
-            .into_any_element()
-        } else if icon.design_json.is_some() {
-            self.button(
-                cx,
-                ("edit", i),
-                if icon.source_type == "gallery_builtin" {
-                    "View"
-                } else {
-                    "Edit"
-                },
-                Cmd::EditIcon(i),
-                Style::Normal,
-                icon.file_exists,
-            )
-            .h(px(24.))
-            .px(px(7.))
-            .text_size(px(11.))
-            .aria_label(if icon.source_type == "gallery_builtin" {
-                "View artwork"
-            } else {
-                "Edit design"
-            })
-            .into_any_element()
         } else {
-            div().w(px(20.)).h(px(24.)).flex_none().into_any_element()
+            self.saved_icon_quick_actions(cx, icon)
         };
-        let star_color = if icon.is_favorite {
-            if t.dark { 0xfbbf24 } else { 0xd97706 }
-        } else {
-            t.dim
-        };
-        let star_bg = if t.dark { 0x3a2f15 } else { 0xfef3c7 };
-        let star_border = if t.dark { 0x7c5c19 } else { 0xf59e0b };
-        let star = self
-            .action(
-                cx,
-                ("favorite", i),
-                if icon.is_favorite {
-                    "Remove favorite"
-                } else {
-                    "Add favorite"
-                },
-                Cmd::Favorite(icon.id.clone(), !icon.is_favorite),
-                true,
-            )
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .aria_selected(icon.is_favorite)
-            .when(icon.is_favorite, |el| {
-                el.bg(rgb(star_bg)).border_color(rgb(star_border))
-            })
-            .child(glyph(
-                if icon.is_favorite {
-                    Glyph::StarFilled
-                } else {
-                    Glyph::Star
-                },
-                star_color,
-                15.,
-            ));
         let card_select = self
             .action(
                 cx,
@@ -402,7 +359,7 @@ impl Studio {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .border_0()
             .aria_selected(selected)
             .when_some(pic, |el, p| el.child(img(p).size(px(72.)).flex_none()))
@@ -428,19 +385,7 @@ impl Studio {
             .border_1()
             .border_color(rgb(if selected { t.accent } else { t.edge }))
             .bg(rgb(if selected { t.tint } else { t.surface }))
-            .child(
-                row()
-                    .flex_none()
-                    .w_full()
-                    .h(px(24.))
-                    .justify_between()
-                    .gap(px(2.))
-                    .child(top_left)
-                    .when(!self.library_admin.selecting, |el| {
-                        el.child(self.saved_icon_actions_button(cx, &icon.id, &icon.display_name))
-                    })
-                    .child(star),
-            )
+            .child(toolbar.flex_none().w_full().h(px(28.)))
             .child(card_select)
     }
 

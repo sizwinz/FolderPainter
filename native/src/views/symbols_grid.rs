@@ -92,6 +92,7 @@ impl Studio {
                 }),
             );
         let header = row()
+            .flex_none()
             .flex_wrap()
             .gap(px(10.))
             .justify_between()
@@ -103,7 +104,10 @@ impl Studio {
             Page::Community => self.community_view(cx),
             Page::Gallery => self.gallery_view(cx),
             _ => column()
-                .flex_none()
+                .when(section == Section::Symbols, |e| {
+                    e.flex_1().min_h_0().overflow_hidden()
+                })
+                .when(section != Section::Symbols, |e| e.flex_none())
                 .gap(px(12.))
                 .p(px(19.))
                 .child(match section {
@@ -112,7 +116,12 @@ impl Studio {
                     Section::Notices => self.catalog_notices(cx),
                 }),
         };
-        column().flex_none().child(header).child(content)
+        let pinned = self.page == Page::Packs && section == Section::Symbols;
+        column()
+            .when(pinned, |e| e.flex_1().min_h_0().overflow_hidden())
+            .when(!pinned, |e| e.flex_none())
+            .child(header)
+            .child(content)
     }
     fn catalog_notices(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -254,27 +263,34 @@ impl Studio {
     fn symbol_browser(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let s = &self.symbols;
-        let mut body = column().gap(px(11.)).flex_none().child(
-            row()
-                .gap(px(8.))
-                .child(div().flex_1().min_w_0().child(self.symbol_query.clone()))
-                .child(
-                    self.button(
-                        cx,
-                        "categories",
-                        s.category.as_deref().unwrap_or("Categories"),
-                        Cmd::SymbolFilters,
-                        if s.expanded || s.category.is_some() {
-                            Style::Active
-                        } else {
-                            Style::Normal
-                        },
-                        !s.categories.is_empty(),
-                    )
-                    .h(px(38.))
-                    .child(glyph(Glyph::Chevron, t.dim, 14.)),
-                ),
-        );
+        let shell = column().gap(px(11.)).flex_1().min_h_0().overflow_hidden();
+        let mut controls = column()
+            .id("symbol-grid-controls")
+            .flex_none()
+            .max_h(gpui::relative(0.60))
+            .overflow_y_scroll()
+            .gap(px(11.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(self.symbol_query.clone()))
+                    .child(
+                        self.button(
+                            cx,
+                            "categories",
+                            s.category.as_deref().unwrap_or("Categories"),
+                            Cmd::SymbolFilters,
+                            if s.expanded || s.category.is_some() {
+                                Style::Active
+                            } else {
+                                Style::Normal
+                            },
+                            !s.categories.is_empty(),
+                        )
+                        .h(px(38.))
+                        .child(glyph(Glyph::Chevron, t.dim, 14.)),
+                    ),
+            );
         if s.expanded {
             let mut choices = row().flex_wrap().gap(px(4.));
             for (i, category) in std::iter::once(None)
@@ -294,16 +310,18 @@ impl Studio {
                     .aria_selected(active),
                 );
             }
-            body = body.child(choices);
+            controls = controls.child(choices);
         }
         if let Choice::Symbol(selected) = &self.choice {
-            body = body.child(self.symbol_options(cx, selected));
+            controls = controls.child(self.symbol_options(cx, selected));
         }
         if s.task.is_some() && s.total == 0 {
-            return body.child(self.hint("Finding offline symbols…").py(px(21.)));
+            return shell
+                .child(controls)
+                .child(self.hint("Finding offline symbols…").py(px(21.)));
         }
         if let Some(err) = &s.error {
-            body = body.child(
+            controls = controls.child(
                 row()
                     .flex_wrap()
                     .child(self.hint(err).text_color(rgb(t.warning)))
@@ -317,11 +335,11 @@ impl Studio {
                     )),
             );
             if s.total == 0 {
-                return body;
+                return shell.child(controls);
             }
         }
         if s.total == 0 {
-            return body.child(
+            return shell.child(controls).child(
                 column()
                     .py(px(26.))
                     .items_center()
@@ -336,7 +354,7 @@ impl Studio {
                     )),
             );
         }
-        body = body.child(self.hint(format!("{} · Offline", s.total)));
+        controls = controls.child(self.hint(format!("{} · Offline", s.total)));
         let total = s.total;
         let revision = s.revision;
         let columns = usize::from(s.grid.columns);
@@ -404,7 +422,7 @@ impl Studio {
             }));
         let view = cx.weak_entity();
         // The measurable child spans the entire result set, even while chunks
-        // are loading. Native wheel inertia and the outer pane's scroll bounds
+        // are loading. Native wheel inertia and the inner grid's scroll bounds
         // therefore never depend on a network call, raster speed, or page size.
         let spacer = div()
             .relative()
@@ -412,62 +430,75 @@ impl Studio {
             .h(px(total.div_ceil(columns) as f32 * ROW_PITCH - SYMBOL_GAP))
             .child(tiles);
         let scroll = s.scroll.clone();
-        body.child(
-            div()
-                .flex_none()
-                .w_full()
-                .on_children_prepainted(move |bounds, window, cx| {
-                    let Some(grid) = bounds.first() else {
-                        return;
-                    };
-                    let clip = window.content_mask().bounds;
-                    let range = visible_symbols(
-                        f32::from(clip.top() - grid.top()),
-                        f32::from(clip.bottom() - grid.top()),
-                        columns,
-                        total,
-                    );
-                    if !view
-                        .read_with(cx, |this, _| {
-                            this.symbols.revision == revision && this.symbols.window != range
-                        })
-                        .unwrap_or(false)
-                    {
-                        return;
-                    }
-                    let view = view.clone();
-                    cx.defer(move |cx| {
-                        view.update(cx, |this, cx| {
-                            this.update_symbol_window(revision, range, cx)
-                        })
-                        .ok();
-                    });
-                })
-                .id("offline-symbol-grid")
-                .role(Role::List)
-                .focusable()
-                .tab_index(0)
-                .aria_label("Offline symbols")
-                .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let mut position = scroll.offset();
-                    let limit = -scroll.max_offset().y;
-                    let step = (scroll.bounds().size.height - px(ROW_PITCH)).max(px(ROW_PITCH));
-                    position.y = match event.keystroke.key.as_str() {
-                        "pageup" => (position.y + step).min(px(0.)),
-                        "pagedown" => (position.y - step).max(limit),
-                        "home" => px(0.),
-                        "end" => limit,
-                        _ => return,
-                    };
-                    scroll.set_offset(position);
-                    cx.notify();
-                    cx.stop_propagation();
-                }))
-                .child(spacer),
-        )
+        // A tracked GPUI div does not pass child bounds to this callback.
+        // Measure on an untracked child *inside* the clipped scroll viewport.
+        let measured_grid = div()
+            .flex_none()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(grid) = bounds.first() else {
+                    return;
+                };
+                let clip = window.content_mask().bounds;
+                let range = visible_symbols(
+                    f32::from(clip.top() - grid.top()),
+                    f32::from(clip.bottom() - grid.top()),
+                    columns,
+                    total,
+                );
+                if !view
+                    .read_with(cx, |this, _| {
+                        this.symbols.revision == revision && this.symbols.window != range
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    view.update(cx, |this, cx| {
+                        this.update_symbol_window(revision, range, cx)
+                    })
+                    .ok();
+                });
+            })
+            .child(spacer);
+        let grid = div()
+            .id("offline-symbol-grid")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&s.scroll)
+            .role(Role::List)
+            .focusable()
+            .tab_index(0)
+            .aria_label("Offline symbols")
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let mut position = scroll.offset();
+                let limit = -scroll.max_offset().y;
+                let step = (scroll.bounds().size.height - px(ROW_PITCH)).max(px(ROW_PITCH));
+                position.y = match event.keystroke.key.as_str() {
+                    "pageup" => (position.y + step).min(px(0.)),
+                    "pagedown" => (position.y - step).max(limit),
+                    "home" => px(0.),
+                    "end" => limit,
+                    _ => return,
+                };
+                scroll.set_offset(position);
+                cx.notify();
+                cx.stop_propagation();
+            }))
+            .child(measured_grid);
+        shell.child(controls).child(grid_scrollbar::viewport(
+            grid,
+            s.scroll.clone(),
+            "offline-symbols-scrollbar",
+            t,
+        ))
     }
 
     fn symbol_options(&self, cx: &Context<Self>, selected: &Symbol) -> Div {

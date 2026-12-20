@@ -15,7 +15,7 @@ pub(super) fn columns(width: f32, height: f32) -> usize {
         // panel borders/padding, and the right-hand preview.
         width - 141. - crate::layout::browse_preview_width(width)
     };
-    (((pane + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1)
+    (((pane - crate::layout::SCROLLBAR_WIDTH + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1)
 }
 
 pub(super) fn row_span(row: usize, columns: usize, count: usize) -> Range<usize> {

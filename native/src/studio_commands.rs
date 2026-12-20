@@ -231,12 +231,11 @@ impl Studio {
                 }
             }
             Cmd::Save => self.save(cx),
-            Cmd::EditIcon(i) => {
-                if let Some(icon) = self
-                    .library
-                    .icons
-                    .get(i)
-                    .filter(|icon| icon.design_json.is_some())
+            Cmd::EditIcon(id) => {
+                if let Some(icon) =
+                    self.library.icons.iter().find(|icon| {
+                        icon.id == id && icon.file_exists && icon.design_json.is_some()
+                    })
                 {
                     self.edit(
                         String::new(),
@@ -261,7 +260,6 @@ impl Studio {
                         cx,
                         move |b| b.set_favorite(&id, favorite),
                         move |this, _, cx| {
-                            this.library_admin.review = None;
                             if let Some(icon) = this
                                 .library
                                 .icons
@@ -277,8 +275,7 @@ impl Studio {
                     );
                 }
             }
-            Cmd::OpenIconActions(id) => self.open_icon_actions(&id),
-            Cmd::CardLibraryEdit(action) => self.start_card_library_edit(action, window, cx),
+            Cmd::RenameSavedIcon(id) => self.rename_saved_icon(&id, window, cx),
             Cmd::Filter(f) => {
                 self.library_admin.selected.clear();
                 self.library_admin.review = None;

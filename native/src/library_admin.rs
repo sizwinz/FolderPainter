@@ -16,19 +16,7 @@ pub(super) enum Begin {
     ForgetIcons,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CardEdit {
-    Rename,
-    RemoveMembership,
-    Forget,
-}
-
 pub(super) enum Form {
-    IconActions {
-        icon: IconStamp,
-        favorite: bool,
-        collection: Option<CollectionStamp>,
-    },
     Name {
         title: &'static str,
         item: NameItem,
@@ -91,65 +79,13 @@ impl LibraryAdmin {
 }
 
 impl Studio {
-    pub(super) fn open_icon_actions(&mut self, id: &str) {
+    pub(super) fn rename_saved_icon(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Library || self.library_admin.selecting {
             return;
         }
-        let Some(icon) = self.library.icons.iter().find(|icon| icon.id == id) else {
-            return;
-        };
-        let collection = self
-            .chosen_collection()
-            .filter(|c| icon.collection_ids.contains(&c.id));
-        self.library_admin.review = Some(Form::IconActions {
-            icon: IconStamp::from(icon),
-            favorite: icon.is_favorite,
-            collection,
-        });
-    }
-
-    pub(super) fn start_card_library_edit(
-        &mut self,
-        action: CardEdit,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Form::IconActions {
-            icon, collection, ..
-        }) = self.library_admin.review.as_ref()
-        else {
-            return;
-        };
-        let icon = icon.clone();
-        match action {
-            CardEdit::Rename => self.name_library_item(NameItem::Icon(icon), w, cx),
-            CardEdit::RemoveMembership => {
-                let Some(from) = collection.clone() else {
-                    return;
-                };
-                self.library_admin.review = Some(Form::Confirm {
-                    title: format!(
-                        "{} · {} · {}",
-                        self.tr("Remove from this collection…"),
-                        from.name,
-                        icon.name
-                    ),
-                    summary: self
-                        .tr("The icon stays in My Icons and in its other collections.")
-                        .into(),
-                    edit: Box::new(Edit::Remove {
-                        icons: vec![icon],
-                        from,
-                    }),
-                });
-            }
-            CardEdit::Forget => {
-                self.library_admin.review = Some(Form::Confirm {
-                    title: i18n::format_translation(self.language(), "Confirm delete {name}", &[("name", &icon.name)]),
-                    summary: self.tr("This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.").into(),
-                    edit: Box::new(Edit::Forget(vec![icon])),
-                });
-            }
+        if let Some(icon) = self.library.icons.iter().find(|icon| icon.id == id) {
+            // Pin the identity and expected metadata, not the virtual row's index.
+            self.name_library_item(NameItem::Icon(IconStamp::from(icon)), w, cx);
         }
     }
 
@@ -348,7 +284,6 @@ impl Studio {
 
     pub(super) fn reviewed_library_edit(&self, cx: &Context<Self>) -> Option<Edit> {
         match self.library_admin.review.as_ref()? {
-            Form::IconActions { .. } => None,
             Form::Name {
                 name,
                 description,

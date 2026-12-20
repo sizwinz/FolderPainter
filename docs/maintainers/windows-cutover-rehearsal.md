@@ -24,9 +24,12 @@
 
 ## Library browsing regression check
 
-- **My Icons:** In a disposable profile with more than 24 saved icons, scroll down and back up with the mouse wheel without paging. Search for an icon that was below the first screen, switch between All, Favorites, and a collection, then resize the window. Check that icons do not disappear or repeat and that filters take you to the start of the new results.
-- **Symbols:** In Icons & Packs → Symbols, choose Files & Folders and scroll beyond the first 128 results without paging. Resize, change categories, and select a symbol beyond the first screen. Check that the selected symbol still gives the correct preview.
-- **Saved icon actions:** Rename a custom design and confirm the name survives reopening the app. Unfavorite a design and verify it is still in All. Cancel deletion once, then confirm it on a disposable design. Confirm the intended saved entry is removed and that any folder already painted with it keeps its icon.
+Use a disposable profile with enough icons to overflow the grid. Check at normal and compact window sizes.
+
+- **My Icons:** With more than 24 saved icons, wheel over the grid, then drag its visible scrollbar thumb to the bottom and back. Only the icons move; the title, search, filters and Organize controls stay in place. Search for an icon from the last screen. Switch between All, Favorites and a collection; the new results start at the top without missing or repeated icons.
+- **Icons & Packs → Symbols:** Choose Files & Folders, scroll beyond the first 128 results with the wheel and scrollbar, and select a symbol from a later row. The search and category controls stay put, and the preview matches the selected symbol. Resize, change categories, then try Home, End and Page Down in the grid.
+- **Saved icon cards:** Outside Organize, each card has just a pencil (Rename) and a star (Favorite). Select one icon, then use the star on a different icon: only its favorite state should change, not the preview. Tab to the star and press Space once; it should toggle once. Rename with the pencil, first canceling, then saving; reopen My Icons and verify the saved name. Click a saved custom design's thumbnail and use **Edit design** in the selected-item toolbar to reopen it.
+- **Removal is separate:** In Organize, select a disposable saved design. Remove it **from a collection** and verify it remains in All. Then try **Remove from My Icons**, cancel once, and confirm. Only the saved entry should disappear; a folder already painted with it should keep its icon.
 
 ## Installed, portable and recovery: prerequisites
 
