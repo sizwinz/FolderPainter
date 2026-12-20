@@ -79,6 +79,16 @@ impl LibraryAdmin {
 }
 
 impl Studio {
+    pub(super) fn rename_saved_icon(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Library || self.library_admin.selecting {
+            return;
+        }
+        if let Some(icon) = self.library.icons.iter().find(|icon| icon.id == id) {
+            // Pin the identity and expected metadata, not the virtual row's index.
+            self.name_library_item(NameItem::Icon(IconStamp::from(icon)), w, cx);
+        }
+    }
+
     fn chosen_library_icons(&self) -> Vec<IconStamp> {
         self.library
             .icons
@@ -139,7 +149,7 @@ impl Studio {
                 c.name.as_str(),
                 Some(c.description.as_deref().unwrap_or_default()),
             ),
-            NameItem::Icon(icon) => ("Rename icon", icon.name.as_str(), None),
+            NameItem::Icon(icon) => ("Rename", icon.name.as_str(), None),
         };
         let name = cx.new(|cx| {
             let mut f = TextInput::new("Name", cur, cx);
@@ -325,6 +335,10 @@ impl Studio {
         }
     }
     pub(super) fn commit_library_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        let renamed = match &edit {
+            Edit::RenameIcon(icon, name) => Some((icon.id.clone(), name.clone())),
+            _ => None,
+        };
         let deleting = if let Edit::Forget(items) = &edit {
             items
                 .iter()
@@ -345,6 +359,16 @@ impl Studio {
             move |this, outcome, cx| {
                 this.library_admin.review = None;
                 this.library_admin.selected.clear();
+                if let (
+                    Some((id, updated)),
+                    Choice::Saved {
+                        id: active, name, ..
+                    },
+                ) = (renamed, &mut this.choice)
+                    && &id == active
+                {
+                    *name = updated;
+                }
                 if deleting {
                     this.choice = Choice::Color(this.committed_color());
                     this.refresh_preview(cx);

@@ -1,11 +1,76 @@
 use super::*;
 use crate::library_admin::{Begin, Form};
 
+// This is the complete normal-mode card toolbar. Commands carry the icon ID,
+// never the visible row's index or the previous selection.
+fn saved_card_actions(id: &str, favorite: bool) -> [(&'static str, &'static str, Glyph, Cmd); 2] {
+    [
+        (
+            "rename",
+            "Rename",
+            Glyph::Pencil,
+            Cmd::RenameSavedIcon(id.to_owned()),
+        ),
+        (
+            "favorite",
+            if favorite { "Unfavorite" } else { "Favorite" },
+            if favorite {
+                Glyph::StarFilled
+            } else {
+                Glyph::Star
+            },
+            Cmd::Favorite(id.to_owned(), !favorite),
+        ),
+    ]
+}
+
 impl Studio {
+    /// Two quiet, always-visible targets. The stable IDs survive filtering and
+    /// virtual-row reuse, and the tooltip names the action before activation.
+    pub(super) fn saved_icon_quick_actions(
+        &self,
+        cx: &Context<Self>,
+        icon: &LibraryIconView,
+    ) -> Div {
+        let t = self.theme;
+        let favorite = icon.is_favorite;
+        row()
+            .justify_end()
+            .gap(px(2.))
+            .children(
+                saved_card_actions(&icon.id, favorite).map(|(key, verb, glyph_id, cmd)| {
+                    let tip = format!("{}: {}", self.tr(verb), icon.display_name);
+                    let is_star = matches!(cmd, Cmd::Favorite(..));
+                    self.action(
+                        cx,
+                        format!("saved-{key}-{}", icon.id),
+                        tip.clone(),
+                        cmd,
+                        true,
+                    )
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .when(is_star, |el| el.aria_toggled(favorite.into()))
+                    // GPUI synthesizes a click on Enter/Space release for a focused
+                    // action. No second key handler: a star should toggle exactly once.
+                    .tooltip(super::symbols_grid::caption(tip, t))
+                    .child(glyph(
+                        glyph_id,
+                        if is_star && favorite { t.accent } else { t.dim },
+                        16.,
+                    ))
+                }),
+            )
+    }
+
     pub(super) fn library_controls(
         &self,
         cx: &Context<Self>,
-        visible_ids: Vec<String>,
+        columns: usize,
         all_ids: Vec<String>,
     ) -> Div {
         let a = &self.library_admin;
@@ -25,7 +90,21 @@ impl Studio {
                     |icon| matches!(&self.choice, Choice::Saved { id, .. } if id == &icon.id),
                 ),
                 |el, icon| {
-                    el.child(self.button(
+                    el.when(!a.selecting && icon.design_json.is_some(), |el| {
+                        el.child(self.button(
+                            cx,
+                            "edit-selected-design",
+                            self.tr(if icon.source_type == "gallery_builtin" {
+                                "View artwork"
+                            } else {
+                                "Edit design"
+                            }),
+                            Cmd::EditIcon(icon.id.clone()),
+                            Style::Normal,
+                            icon.file_exists,
+                        ))
+                    })
+                    .child(self.button(
                         cx,
                         "export-selected-icon",
                         "Export selected…",
@@ -133,9 +212,6 @@ impl Studio {
                 ));
         }
 
-        let has_multiple_pages = all_ids.len() > visible_ids.len();
-        let all_visible_selected =
-            !visible_ids.is_empty() && visible_ids.iter().all(|id| a.selected.contains(id));
         let mut panel = column()
             .flex_none()
             .w_full()
@@ -173,19 +249,17 @@ impl Studio {
                             .flex_none()
                             .flex_wrap()
                             .gap(px(6.))
-                            .when(has_multiple_pages, |el| {
-                                el.child(
-                                    self.button(
-                                        cx,
-                                        "library-select-page",
-                                        "Select page",
-                                        Cmd::SelectLibraryIds(visible_ids),
-                                        Style::Normal,
-                                        !all_visible_selected,
-                                    )
-                                    .h(px(32.)),
+                            .child(
+                                self.button(
+                                    cx,
+                                    "library-select-visible",
+                                    "Select visible",
+                                    Cmd::SelectVisibleLibraryIds(all_ids.clone(), columns),
+                                    Style::Normal,
+                                    !all_ids.is_empty() && n < 250,
                                 )
-                            })
+                                .h(px(32.)),
+                            )
                             .child(
                                 self.button(
                                     cx,
@@ -279,7 +353,7 @@ impl Studio {
                 ..
             } => {
                 body = body
-                    .child(heading(*title))
+                    .child(heading(self.tr(title)))
                     .child(
                         column()
                             .gap(px(5.))
@@ -303,7 +377,7 @@ impl Studio {
                 destination,
             } => {
                 body = body
-                    .child(heading(*title))
+                    .child(heading(self.tr(title)))
                     .child(self.hint(format!(
                         "{} selected. Folder icons and original files stay unchanged.",
                         icons.len()
@@ -368,5 +442,27 @@ impl Studio {
                     )),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod saved_card_tests {
+    use super::*;
+
+    #[test]
+    fn quick_actions_rename_or_toggle_the_clicked_icon_without_selecting_it() {
+        for (favorite, verb, mark) in [
+            (false, "Favorite", Glyph::Star),
+            (true, "Unfavorite", Glyph::StarFilled),
+        ] {
+            let [(_, rename, pencil, target), (_, toggle, star, change)] =
+                saved_card_actions("saved-id-not-row-number", favorite);
+            assert_eq!((rename, pencil), ("Rename", Glyph::Pencil));
+            assert!(matches!(target, Cmd::RenameSavedIcon(id) if id == "saved-id-not-row-number"));
+            assert_eq!((toggle, star), (verb, mark));
+            assert!(
+                matches!(change, Cmd::Favorite(id, value) if id == "saved-id-not-row-number" && value != favorite)
+            );
+        }
     }
 }

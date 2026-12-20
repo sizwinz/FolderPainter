@@ -306,4 +306,57 @@ mod tests {
         assert!(b.library_icon(&ico.id).is_err());
         assert_eq!(std::fs::read(&ico.file_path).unwrap(), before);
     }
+    #[test]
+    fn saved_icon_action_scopes_preserve_painted_folder_and_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        let b = NativeBridge::open_with_paths(AppPaths::with_roots(
+            temp.path().join("data"),
+            temp.path().join("legacy"),
+        ))
+        .unwrap();
+        let folder = temp.path().join("painted");
+        std::fs::create_dir(&folder).unwrap();
+        let icon = b.save_design(&Default::default()).unwrap();
+        let stamp = IconStamp::from(&icon);
+        for name in ["Games", "Projects"] {
+            b.organize_library(Edit::CreateCollection(name.into(), String::new()))
+                .unwrap();
+        }
+        for c in b.collections().unwrap() {
+            b.organize_library(Edit::Add {
+                icons: vec![stamp.clone()],
+                to: CollectionStamp::from(&c),
+            })
+            .unwrap();
+        }
+        let op = b.apply_library(&folder, &icon.id, false, true).unwrap();
+        assert_eq!(op.status, "completed");
+        let ini = std::fs::read(folder.join("desktop.ini")).unwrap();
+        let file = std::fs::read(&icon.file_path).unwrap();
+        b.set_favorite(&icon.id, true).unwrap();
+        b.set_favorite(&icon.id, false).unwrap();
+        let live = b.library_icon(&icon.id).unwrap();
+        assert!(!live.is_favorite);
+        assert_eq!(live.collection_ids.len(), 2);
+        let collections = b.collections().unwrap();
+        b.organize_library(Edit::Remove {
+            icons: vec![stamp.clone()],
+            from: CollectionStamp::from(&collections[0]),
+        })
+        .unwrap();
+        assert_eq!(
+            b.library_icon(&icon.id).unwrap().collection_ids,
+            vec![collections[1].id.clone()]
+        );
+        b.organize_library(Edit::RenameIcon(stamp, "Personal design".into()))
+            .unwrap();
+        let renamed = b.library_icon(&icon.id).unwrap();
+        assert_eq!(renamed.display_name, "Personal design");
+        b.organize_library(Edit::Forget(vec![IconStamp::from(&renamed)]))
+            .unwrap();
+        assert!(b.library_icon(&icon.id).is_err());
+        assert_eq!(std::fs::read(folder.join("desktop.ini")).unwrap(), ini);
+        assert_eq!(std::fs::read(icon.file_path).unwrap(), file);
+        assert_eq!(b.undo(Some(&op.operation_id)).unwrap().status, "completed");
+    }
 }

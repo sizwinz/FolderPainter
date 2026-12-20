@@ -25,6 +25,7 @@ pub enum Glyph {
     Photo,
     Sticker,
     Label,
+    Pencil,
     Star,
     StarFilled,
     Chevron,
@@ -76,6 +77,9 @@ impl Glyph {
                 r#"<path d="M12.8 20.4h-1.6a8.4 8.4 0 0 1 0-16.8h1.6a7.6 7.6 0 0 1 7.6 7.6v1.6l-7.6 7.6Zm0 0v-4.9a2.7 2.7 0 0 1 2.7-2.7h4.9M8.1 12.9c.7 1 1.6 1.5 2.7 1.6m-2.7-5h.1m4.6 0h.1"/>"#
             }
             Self::Label => r#"<path d="M5.5 6.3V4.9h13v1.4M12 5v14.1m-3.4 0h6.8"/>"#,
+            Self::Pencil => {
+                r#"<path d="m4.2 19.8 1-4.9 10.9-10.8a1.7 1.7 0 0 1 2.4 0l1.4 1.4a1.7 1.7 0 0 1 0 2.4L9 18.7l-4.8 1.1Zm10-13.7 3.8 3.8"/>"#
+            }
             Self::Star | Self::StarFilled => {
                 r#"<path d="m12 3.9 2.5 5 5.6.8-4.1 3.9 1 5.7-5-2.7-5 2.7 1-5.7-4.1-3.9 5.6-.8L12 3.9Z"/>"#
             }
@@ -164,6 +168,7 @@ mod tests {
             Glyph::Photo,
             Glyph::Sticker,
             Glyph::Label,
+            Glyph::Pencil,
             Glyph::Star,
             Glyph::StarFilled,
             Glyph::Chevron,

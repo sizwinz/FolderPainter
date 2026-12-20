@@ -109,6 +109,7 @@ impl Studio {
                 }
             }
 
+            Cmd::ToggleGridDetails => self.compact_grid_details = !self.compact_grid_details,
             Cmd::ToggleLargeCanvas => self.large_canvas = !self.large_canvas,
             Cmd::UndoPlacement => self.placement_undo(cx),
             Cmd::UndoRemove => self.undo_remove(cx),
@@ -231,12 +232,11 @@ impl Studio {
                 }
             }
             Cmd::Save => self.save(cx),
-            Cmd::EditIcon(i) => {
-                if let Some(icon) = self
-                    .library
-                    .icons
-                    .get(i)
-                    .filter(|icon| icon.design_json.is_some())
+            Cmd::EditIcon(id) => {
+                if let Some(icon) =
+                    self.library.icons.iter().find(|icon| {
+                        icon.id == id && icon.file_exists && icon.design_json.is_some()
+                    })
                 {
                     self.edit(
                         String::new(),
@@ -251,17 +251,22 @@ impl Studio {
                     self.edit(raw, None, window, cx);
                 }
             }
-            Cmd::Favorite(i) => {
-                if let Some(icon) = self.library.icons.get(i) {
-                    let id = icon.id.clone();
-                    let favorite = !icon.is_favorite;
+            Cmd::Favorite(id, favorite) => {
+                if self.page == Page::Library && self.library.icons.iter().any(|icon| icon.id == id)
+                {
+                    let reviewed_id = id.clone();
                     self.run(
                         "Updating favorites…",
                         false,
                         cx,
                         move |b| b.set_favorite(&id, favorite),
                         move |this, _, cx| {
-                            if let Some(icon) = this.library.icons.get_mut(i) {
+                            if let Some(icon) = this
+                                .library
+                                .icons
+                                .iter_mut()
+                                .find(|icon| icon.id == reviewed_id)
+                            {
                                 icon.is_favorite = favorite;
                             }
                             if this.library.filter == Filter::Favorites {
@@ -271,6 +276,7 @@ impl Studio {
                     );
                 }
             }
+            Cmd::RenameSavedIcon(id) => self.rename_saved_icon(&id, window, cx),
             Cmd::Filter(f) => {
                 self.library_admin.selected.clear();
                 self.library_admin.review = None;
@@ -297,7 +303,16 @@ impl Studio {
                 }
             }
             Cmd::CancelLibraryReview => self.library_admin.review = None,
-            Cmd::LibraryPage(n) => self.library.page = n,
+            Cmd::SelectVisibleLibraryIds(ids, columns) => {
+                let scroll = self.library.scroll.0.borrow().base_handle.clone();
+                let range = saved_grid::visible_span(
+                    -f32::from(scroll.offset().y),
+                    f32::from(scroll.bounds().size.height),
+                    columns,
+                    ids.len(),
+                );
+                self.select_library_ids(ids[range].to_vec(), cx);
+            }
             Cmd::Section(section) => self.show_section(section, cx),
             Cmd::Community(action) => self.command_community(action, window, cx),
             #[cfg(feature = "personal-community-testing")]
@@ -384,16 +399,16 @@ impl Studio {
             Cmd::SymbolCategory(category) => {
                 self.symbols.category = category;
                 self.symbols.expanded = false;
-                self.search_symbols(0, false, cx);
+                self.search_symbols(false, cx);
             }
             Cmd::ResetSymbols => {
                 self.symbol_query
                     .update(cx, |field, cx| field.set_value("", cx));
                 self.symbols.category = None;
                 self.symbols.expanded = false;
-                self.search_symbols(0, false, cx);
+                self.search_symbols(false, cx);
             }
-            Cmd::SymbolOffset(n) => self.search_symbols(n, false, cx),
+            Cmd::RetrySymbols => self.search_symbols(false, cx),
             Cmd::SelectSymbol(id) => self.choose_symbol(&id, cx),
             Cmd::SymbolInk(ink) => {
                 if let Choice::Symbol(s) = &mut self.choice
@@ -645,6 +660,12 @@ impl Studio {
                     _ => Modal::Notice(self.notice.text().to_owned()),
                 };
                 self.open_modal(modal, window, cx)
+            }
+            Cmd::CancelReview
+                if self.page == Page::Library && self.library_admin.review.is_some() =>
+            {
+                self.library_admin.review = None;
+                self.focus.focus(window, cx);
             }
             Cmd::CancelReview if self.page == Page::Settings && self.lang_menu_open => {
                 self.lang_menu_open = false;

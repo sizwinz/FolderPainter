@@ -1,5 +1,6 @@
 //! Shared, logical-DPI workspace geometry. The catalog uses the same split
 //! as the rendered workspace instead of assuming a fixed number of rows.
+pub(super) const SCROLLBAR_WIDTH: f32 = 16.;
 pub(super) const SYMBOL_GAP: f32 = 6.;
 pub(super) const SYMBOL_HEIGHT: f32 = 66.;
 pub(super) const SYMBOL_LIMIT: usize = 128;
@@ -28,7 +29,9 @@ impl SymbolGrid {
             width - 143. - browse_preview_width(width)
         };
         let columns =
-            (((content_width + SYMBOL_GAP) / (88. + SYMBOL_GAP)).floor() as usize).clamp(1, 16);
+            (((content_width - SCROLLBAR_WIDTH + SYMBOL_GAP) / (88. + SYMBOL_GAP)).floor()
+                as usize)
+                .clamp(1, 16);
         // The compact comparison strip uses some of the same vertical space.
         // Both layouts retain a short scroll path for expanded search controls.
         let room = height - if compact { 278. } else { 264. };

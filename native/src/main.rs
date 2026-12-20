@@ -32,6 +32,7 @@ mod placement_ctl;
 mod preferences;
 mod preview;
 mod sample;
+mod saved_grid;
 mod sticker_tools;
 mod studio_commands;
 mod studio_types;
@@ -87,6 +88,7 @@ struct Studio {
     menu_editor: menu_editor::MenuEditor,
     profile: Option<launch_ui::Profile>,
     focus: FocusHandle,
+    library_grid_focus: FocusHandle,
     modal: Option<Modal>,
     cancel_focus: FocusHandle,
     confirm_focus: FocusHandle,
@@ -110,6 +112,7 @@ struct Studio {
     layer_assets: LayerAssets,
     removed_layer: Option<sticker_tools::RemovedLayer>,
     large_canvas: bool,
+    compact_grid_details: bool,
     placement_edit: Option<Channel>,
     placement_field: Entity<TextInput>,
     showing_before: bool,
@@ -237,7 +240,7 @@ impl Studio {
         let symbol_query = cx.new(|cx| TextInput::new("Search symbols, e.g. camera", "", cx));
         cx.subscribe(&symbol_query, |this, _, event: &InputEvent, cx| {
             if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols {
-                this.search_symbols(0, matches!(event, InputEvent::Changed), cx);
+                this.search_symbols(matches!(event, InputEvent::Changed), cx);
             }
         })
         .detach();
@@ -254,7 +257,9 @@ impl Studio {
         })
         .detach();
         cx.subscribe(&search, |this, _, _: &InputEvent, cx| {
-            this.library.page = 0;
+            this.library
+                .scroll
+                .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
             cx.notify();
         })
         .detach();
@@ -277,6 +282,7 @@ impl Studio {
         let mut this = Self {
             profile,
             focus,
+            library_grid_focus: cx.focus_handle(),
             modal: None,
             cancel_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
@@ -305,6 +311,7 @@ impl Studio {
             layer_assets: LayerAssets::default(),
             removed_layer: None,
             large_canvas: false,
+            compact_grid_details: false,
             placement_edit: None,
             placement_field,
             showing_before: false,
@@ -1464,12 +1471,18 @@ impl Studio {
                 Ok((items, b.collections()?, mask))
             },
             move |this, (items, collections, starter_mask), _| {
+                let scroll = if this.library.filter == filter {
+                    this.library.scroll.clone()
+                } else {
+                    gpui::UniformListScrollHandle::new()
+                };
                 this.library = Library {
                     icons: items,
                     starter_mask,
                     collections,
                     filter,
-                    page: 0,
+                    scroll,
+                    previews: Default::default(),
                 };
                 this.page = Page::Library;
             },

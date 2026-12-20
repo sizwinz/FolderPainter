@@ -14,6 +14,7 @@ mod browse;
 mod community_gallery;
 mod folder_list;
 mod gallery_grid;
+mod grid_scrollbar;
 pub(crate) mod history_conflict;
 mod history_icons;
 mod inspector;
@@ -138,13 +139,13 @@ fn dot(color: u32) -> Div {
 }
 
 impl Studio {
-    fn language(&self) -> i18n::AppLanguage {
+    pub(super) fn language(&self) -> i18n::AppLanguage {
         i18n::normalize_language(Some(&self.settings.language))
     }
 
     /// Only call for UI copy. File names, provider credits and saved user
     /// labels must remain unchanged even if they happen to be dictionary keys.
-    fn tr(&self, key: &'static str) -> &'static str {
+    pub(super) fn tr(&self, key: &'static str) -> &'static str {
         i18n::translate(self.language(), key)
     }
 
@@ -440,7 +441,7 @@ impl Render for Studio {
                 view.update(cx, |this, cx| {
                     if this.page == Page::Packs && this.symbols.section == symbols::Section::Symbols
                     {
-                        this.search_symbols(this.symbols.offset, false, cx);
+                        this.search_symbols(false, cx);
                     }
                 })
                 .ok();
@@ -484,6 +485,13 @@ impl Render for Studio {
         let browsing = matches!(self.page, Page::Gallery | Page::Community)
             || (self.page == Page::Library && self.library_admin.review.is_none())
             || (self.page == Page::Packs && self.pack_hub.overview());
+        let symbol_scroll = self.page == Page::Packs
+            && self.symbols.section == symbols::Section::Symbols
+            && self.pack_hub.overview();
+        // A virtual grid owns its scroll offset. The workspace and all controls
+        // above it stay still, including at the ends of a wheel gesture.
+        let pinned_grid =
+            symbol_scroll || (self.page == Page::Library && self.library_admin.review.is_none());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
@@ -491,8 +499,10 @@ impl Render for Studio {
         };
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
-            Page::Library => self.library_view(cx),
-            Page::Community | Page::Gallery | Page::Packs => self.collections_view(cx),
+            Page::Library => self.library_view(width, height, cx),
+            Page::Community | Page::Gallery | Page::Packs => {
+                self.collections_view(compact && height < 600., cx)
+            }
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -511,9 +521,16 @@ impl Render for Studio {
                 column()
                     .id(format!("compact-{panel_key}"))
                     .size_full()
-                    .overflow_y_scroll()
+                    .when(pinned_grid, |el| el.overflow_hidden())
+                    .when(!pinned_grid, |el| el.overflow_y_scroll())
                     .pb(px(12.))
-                    .when(painting || browsing, |el| el.child(self.compact_stage(cx)))
+                    .when(painting || browsing, |el| {
+                        if pinned_grid && height < 600. {
+                            el.child(self.short_grid_preview(cx))
+                        } else {
+                            el.child(self.compact_stage(cx))
+                        }
+                    })
                     .child(panel(self.page)),
             );
         } else if painting {
@@ -533,7 +550,8 @@ impl Render for Studio {
                         .id(format!("list-{panel_key}"))
                         .flex_1()
                         .h_full()
-                        .overflow_y_scroll()
+                        .when(pinned_grid, |el| el.overflow_hidden())
+                        .when(!pinned_grid, |el| el.overflow_y_scroll())
                         .ml(px(15.))
                         .bg(rgb(t.panel))
                         .rounded_t(px(15.))

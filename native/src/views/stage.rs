@@ -676,6 +676,52 @@ impl Studio {
             )
             .child(self.primary_action(cx))
     }
+    // Leave room for real results at our 540×430 minimum. The full target
+    // scope and sample controls remain available without displacing the grid.
+    pub(super) fn short_grid_preview(&self, cx: &Context<Self>) -> Div {
+        let mut header = row().flex_none().px(px(14.)).gap(px(8.));
+        if let Some(pic) = &self.preview {
+            header = header.child(img(pic.clone()).size(px(36.)).flex_none());
+        }
+        let details = self.compact_grid_details;
+        let t = self.theme;
+        column()
+            .flex_none()
+            .gap(px(4.))
+            .child(
+                header
+                    .child(label(self.target_name()).flex_1().min_w_0().truncate())
+                    .child(
+                        self.button(
+                            cx,
+                            "grid-preview-details",
+                            self.tr("Details"),
+                            Cmd::ToggleGridDetails,
+                            if details { Style::Active } else { Style::Ghost },
+                            true,
+                        )
+                        .aria_selected(details)
+                        .child(glyph(Glyph::Chevron, t.dim, 12.)),
+                    )
+                    .child(self.primary_action(cx)),
+            )
+            .when(details, |el| {
+                let controls = if let Some(target) = &self.target {
+                    self.scope_controls(cx, target)
+                } else {
+                    self.sample_tools(cx)
+                };
+                el.child(
+                    div()
+                        .id("short-grid-preview-details")
+                        .max_h(px(74.))
+                        .overflow_y_scroll()
+                        .px(px(14.))
+                        .child(controls),
+                )
+            })
+    }
+
     pub(super) fn compact_stage(&self, cx: &Context<Self>) -> Div {
         if matches!(self.page, Page::Gallery | Page::Community) {
             return self.compact_gallery_stage(cx);

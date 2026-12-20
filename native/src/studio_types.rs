@@ -65,11 +65,12 @@ pub(super) enum Cmd {
     CommitBadgeColor,
     Save,
     ChooseIcon(usize),
-    EditIcon(usize),
+    EditIcon(String),
     EditCurrent,
-    Favorite(usize),
+    Favorite(String, bool),
+    RenameSavedIcon(String),
     Filter(Filter),
-    LibraryPage(usize),
+    SelectVisibleLibraryIds(Vec<String>, usize),
     ToggleLibraryOrganize,
     SelectLibraryIds(Vec<String>),
     ClearLibrarySelection,
@@ -88,7 +89,7 @@ pub(super) enum Cmd {
     SymbolFilters,
     SymbolCategory(Option<String>),
     ResetSymbols,
-    SymbolOffset(usize),
+    RetrySymbols,
     SelectSymbol(String),
     SymbolInk(u32),
     Install(String),
@@ -116,6 +117,7 @@ pub(super) enum Cmd {
     FocusLabel,
     ToggleEmojiPicker,
     ToggleLargeCanvas,
+    ToggleGridDetails,
     UndoPlacement,
     ResetPlacement,
     EditPlacement(Channel),
@@ -158,7 +160,8 @@ pub(super) struct Library {
     pub(super) starter_mask: saved_workspace::StarterMask,
     pub(super) collections: Vec<LibraryCollection>,
     pub(super) filter: Filter,
-    pub(super) page: usize,
+    pub(super) scroll: gpui::UniformListScrollHandle,
+    pub(super) previews: std::collections::HashMap<usize, Option<Picture>>,
 }
 #[derive(Default)]
 pub(super) struct Packs {
@@ -169,7 +172,6 @@ pub(super) struct Packs {
 pub(super) fn from_url(s: &str) -> Option<Picture> {
     NativeBridge::decode_preview(s).ok().map(picture)
 }
-pub(super) const PAGE_SIZE: usize = 24;
 
 #[derive(Clone, Copy)]
 pub(super) struct SliderDrag {

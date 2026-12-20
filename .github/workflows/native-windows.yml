@@ -65,9 +65,9 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
       CARGO_TARGET_DIR: ${{ github.workspace }}\native\target
       CARGO_INCREMENTAL: '0'
-      # One unsigned rewrite artifact; the two legacy sources are opt-in
-      # and isolated from installed profiles. Upstream artwork is not bundled.
-      NATIVE_PREVIEW_FEATURES: ${{ github.ref == 'refs/heads/rewrite/gpui' && '--features personal-community-testing' || '' }}
+      # PRs and branch builds must test and package the same opt-in providers.
+      # Upstream artwork is not bundled.
+      NATIVE_PREVIEW_FEATURES: '--features personal-community-testing'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

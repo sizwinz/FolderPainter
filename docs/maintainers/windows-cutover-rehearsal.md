@@ -22,6 +22,15 @@
 | P2 — Gallery | Enable the available personal sources in the **preview**, then open Icons & Packs → Community. Browse Sameera, Folder11 and Minecraft11. Scroll; apply one to a test folder **without** saving it. Go offline and reopen previously loaded artwork. | Visible thumbnails load without clicking each tile; cached art remains usable offline. My Icons doesn't show starter art as user saves. This does not grant distribution rights or establish which sources may ship in a public installer. |
 | P3 — Explorer icon and history | Create a test folder with a space and a Unicode character. Keep an unrelated test file inside it. Apply, inspect in Explorer, Undo, Redo, Restore Default. Reopen History and the folder after restarting the app. | Icon and before/after History agree, unrelated contents survive, and the final icon matches the expected state. This validates a manually opened folder, **not** context-menu registration. |
 
+## Library browsing regression check
+
+Use a disposable profile with enough icons to overflow the grid. Check at normal and compact window sizes.
+
+- **My Icons:** With more than 24 saved icons, wheel over the grid, then drag its visible scrollbar thumb to the bottom and back. Only the icons move; the title, search, filters and Organize controls stay in place. Search for an icon from the last screen. Switch between All, Favorites and a collection; the new results start at the top without missing or repeated icons.
+- **Icons & Packs → Symbols:** Choose Files & Folders, scroll beyond the first 128 results with the wheel and scrollbar, and select a symbol from a later row. The search and category controls stay put, and the preview matches the selected symbol. Resize, change categories, then try Home, End and Page Down in the grid.
+- **Saved icon cards:** Outside Organize, each card has just a pencil (Rename) and a star (Favorite). Select one icon, then use the star on a different icon: only its favorite state should change, not the preview. Tab to the star and press Space once; it should toggle once. Rename with the pencil, first canceling, then saving; reopen My Icons and verify the saved name. Click a saved custom design's thumbnail and use **Edit design** in the selected-item toolbar to reopen it.
+- **Removal is separate:** In Organize, select a disposable saved design. Remove it **from a collection** and verify it remains in All. Then try **Remove from My Icons**, cancel once, and confirm. Only the saved entry should disappear; a folder already painted with it should keep its icon.
+
 ## Installed, portable and recovery: prerequisites
 
 - Create a clean VM snapshot; disable shared writable host folders. Seed a v0.4.1 fixture with an editable design, a pin, a setting, a history entry and a painted non-ASCII folder containing an unrelated file. Note any WebView-only template separately. Close all related processes. Make a cold backup of the profile, managed assets **and test folder state** (these include changes outside the profile), plus a pre-upgrade VM snapshot. Keep an untouched copy. See [cold-profile details](native-profile-upgrade-rehearsal.md).

@@ -6,6 +6,23 @@
 use super::ContextMenuSettings;
 use crate::storage::{db::StorageStore, paths::AppPaths};
 
+/// Execute a mutation with best-effort recovery, preserving both errors.
+#[cfg(any(windows, test))]
+fn explorer_transaction<T>(
+    apply: impl FnOnce() -> Result<T, String>,
+    restore: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    match apply() {
+        Ok(value) => Ok(value),
+        Err(primary) => match restore() {
+            Ok(()) => Err(primary),
+            Err(recovery) => Err(format!(
+                "{primary} Explorer rollback also failed: {recovery}"
+            )),
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassicSurface {
     Absent,

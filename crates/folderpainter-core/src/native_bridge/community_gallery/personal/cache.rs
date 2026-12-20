@@ -7,16 +7,32 @@ use super::{
 use crate::storage::db::StorageStore;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
 // Content-addressed by pinned Git blob SHA so large catalogs (1,720+ icons)
 // do not thrash a tiny direct-mapped slot table.
 const STRIPE_COUNT: usize = 64;
 const MAX_CACHED_BLOBS: usize = 2_048;
-const SLOT_BYTES: u64 = MAX_ICO;
+const LEGACY_SLOT_COUNT: usize = 128;
+const LEGACY_SLOT_BYTES: u64 = 512 * 1024;
+const MAX_BLOB_BYTES: u64 = 128 * 1024 * 1024;
+const TRIM_INTERVAL: usize = 16;
+
+// Track each cache directory independently. A first write also repairs an
+// oversized cache left by an older version or an interrupted session.
+static CACHE_WRITES: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn trim_due(writes: &mut usize) -> bool {
+    let due = *writes == 0;
+    *writes = (*writes + 1) % TRIM_INTERVAL;
+    due
+}
 
 // Deserialization must NOT be exposed for the public PersonalItem token;
 // only the pinned network parser and the verified private cache construct it.
@@ -185,15 +201,20 @@ fn icon_path(store: &StorageStore, item: &PersonalItem) -> Result<PathBuf, Strin
     Ok(root(store, item.provider)?.join(format!("blob-{}.ico", item.git_blob)))
 }
 
-fn trim_blob_cache(dir: &Path) {
+fn trim_blob_cache(dir: &Path, byte_limit: u64, count_limit: usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut blobs = Vec::new();
+    let mut bytes = 0u64;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with("blob-") || !name.ends_with(".ico") {
+        if !name
+            .strip_prefix("blob-")
+            .and_then(|n| n.strip_suffix(".ico"))
+            .is_some_and(hex40)
+        {
             continue;
         }
         let path = entry.path();
@@ -202,25 +223,46 @@ fn trim_blob_cache(dir: &Path) {
             && !is_reparse_point_or_symlink(&path)
         {
             let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            blobs.push((modified, path));
+            bytes = bytes.saturating_add(meta.len());
+            blobs.push((modified, path, meta.len()));
         }
     }
-    if blobs.len() <= MAX_CACHED_BLOBS {
+    let mut count = blobs.len();
+    if count <= count_limit && bytes <= byte_limit {
         return;
     }
-    blobs.sort_by_key(|(modified, _)| *modified);
-    let excess = blobs.len() - MAX_CACHED_BLOBS;
-    for (_, path) in blobs.into_iter().take(excess) {
-        let _ = fs::remove_file(path);
+    blobs.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    for (_, path, len) in blobs {
+        if count <= count_limit && bytes <= byte_limit {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            count -= 1;
+            bytes = bytes.saturating_sub(len);
+        }
     }
 }
 
-pub(super) fn read_icon(store: &StorageStore, item: &PersonalItem) -> Option<Vec<u8>> {
-    if item.size > SLOT_BYTES {
-        return None;
-    }
-    let bytes = read_file(&icon_path(store, item).ok()?, item.size)?;
+fn read_pinned_icon(path: &Path, item: &PersonalItem) -> Option<Vec<u8>> {
+    let bytes = read_file(path, item.size)?;
     (bytes.len() as u64 == item.size && git_blob_sha(&bytes) == item.git_blob).then_some(bytes)
+}
+
+fn read_cached_icon(path: &Path, item: &PersonalItem) -> Option<Vec<u8>> {
+    read_pinned_icon(path, item).or_else(|| {
+        // v0.5.0 direct-mapped slots could contain a different icon. Never
+        // return a slot hit unless both its length and pinned blob match.
+        if item.size > LEGACY_SLOT_BYTES {
+            return None;
+        }
+        let prefix = usize::from_str_radix(item.git_blob.get(..2)?, 16).ok()?;
+        let legacy = path.with_file_name(format!("visible-{:03}.ico", prefix % LEGACY_SLOT_COUNT));
+        read_pinned_icon(&legacy, item)
+    })
+}
+
+pub(super) fn read_icon(store: &StorageStore, item: &PersonalItem) -> Option<Vec<u8>> {
+    read_cached_icon(&icon_path(store, item).ok()?, item)
 }
 
 pub(super) fn write_icon(
@@ -229,9 +271,6 @@ pub(super) fn write_icon(
     bytes: &[u8],
     permitted: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    if item.size > SLOT_BYTES {
-        return Ok(());
-    }
     let path = icon_path(store, item)?;
     // Protect against a byte-identical import alias before publishing raw bytes
     // under the cache path. No library or pack row is created.
@@ -239,7 +278,79 @@ pub(super) fn write_icon(
     permitted()?;
     publish(&path, bytes, permitted)?;
     if let Some(parent) = path.parent() {
-        trim_blob_cache(parent);
+        let mut counters = CACHE_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+        if trim_due(counters.entry(parent.to_path_buf()).or_default()) {
+            // Leave room for the next batch (at most MAX_ICO per write),
+            // so scans stay infrequent without losing the byte limit.
+            trim_blob_cache(
+                parent,
+                MAX_BLOB_BYTES - (TRIM_INTERVAL as u64 - 1) * MAX_ICO,
+                MAX_CACHED_BLOBS - (TRIM_INTERVAL - 1),
+            );
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_cache_returns_only_the_exact_pinned_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"test pin";
+        let item = PersonalItem {
+            provider: Provider::Folder11,
+            path: "test.ico".into(),
+            name: "Test".into(),
+            category: "Test".into(),
+            author: "Test".into(),
+            tags: Vec::new(),
+            size: bytes.len() as u64,
+            git_blob: git_blob_sha(bytes),
+        };
+        let path = dir.path().join(format!("blob-{}.ico", item.git_blob));
+        let prefix = usize::from_str_radix(&item.git_blob[..2], 16).unwrap();
+        let old = dir
+            .path()
+            .join(format!("visible-{:03}.ico", prefix % LEGACY_SLOT_COUNT));
+        fs::write(&old, b"wrongpin").unwrap();
+        assert!(read_cached_icon(&path, &item).is_none());
+        fs::write(&old, bytes).unwrap();
+        assert_eq!(
+            read_cached_icon(&path, &item).as_deref(),
+            Some(bytes.as_slice())
+        );
+        fs::write(&path, b"wrongpin").unwrap();
+        assert_eq!(
+            read_cached_icon(&path, &item).as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
+
+    #[test]
+    fn cache_trims_by_bytes_and_count_without_touching_legacy_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..3 {
+            fs::write(dir.path().join(format!("blob-{n:040x}.ico")), [0u8; 16]).unwrap();
+        }
+        let legacy = dir.path().join("visible-001.ico");
+        fs::write(&legacy, [0u8; 16]).unwrap();
+        trim_blob_cache(dir.path(), 20, 10);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        trim_blob_cache(dir.path(), 100, 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn scans_on_first_write_and_once_per_batch_afterwards() {
+        let mut writes = 0;
+        assert!(trim_due(&mut writes));
+        for _ in 1..TRIM_INTERVAL {
+            assert!(!trim_due(&mut writes));
+        }
+        assert!(trim_due(&mut writes));
+    }
 }

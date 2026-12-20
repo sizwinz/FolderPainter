@@ -2,7 +2,32 @@
 //! unparsed until Symbols is opened. The UI never builds the entire grid.
 use super::*;
 
-use crate::layout::SymbolGrid;
+use crate::layout::{SYMBOL_GAP, SYMBOL_HEIGHT, SymbolGrid};
+use std::{collections::BTreeMap, ops::Range};
+
+/// Render only enough rows for the scroll pane. Raster work stays in bounded
+/// chunks (the catalog API limits each request to 128 entries).
+const CHUNK: usize = 48;
+pub(super) const ROW_PITCH: f32 = SYMBOL_HEIGHT + SYMBOL_GAP;
+
+pub(super) fn visible_symbols(top: f32, bottom: f32, columns: usize, total: usize) -> Range<usize> {
+    let height = total.div_ceil(columns) as f32 * ROW_PITCH;
+    if bottom <= 0. || top >= height || bottom <= top {
+        return 0..0;
+    }
+    // Keep two spare rows on either side so small wheel deltas remain smooth.
+    let first = ((top.max(0.) / ROW_PITCH).floor() as usize).saturating_sub(2);
+    let end = (bottom.min(height) / ROW_PITCH).ceil() as usize + 2;
+    first.saturating_mul(columns).min(total)..end.saturating_mul(columns).min(total)
+}
+
+fn required_chunks(window: &Range<usize>) -> Range<usize> {
+    if window.is_empty() {
+        return 0..0;
+    }
+    window.start / CHUNK..window.end.div_ceil(CHUNK)
+}
+
 pub(super) const LIGHT_INK: u32 = 0xffffff;
 pub(super) const DARK_INK: u32 = 0x16222d;
 
@@ -17,26 +42,25 @@ pub(super) enum Section {
 #[derive(Default)]
 pub(super) struct Symbols {
     pub section: Section,
-    pub offset: usize,
+    pub revision: u64,
+    pub scroll: gpui::ScrollHandle,
+    pub window: Range<usize>,
     pub grid: SymbolGrid,
     pub total: usize,
     pub category: Option<String>,
     pub categories: Vec<String>,
     pub expanded: bool,
-    pub tiles: Vec<(catalog::Icon, Picture)>,
+    chunks: BTreeMap<usize, Vec<(catalog::Icon, Picture)>>,
     pub task: Option<Task<()>>,
     pub error: Option<String>,
     query: Option<Query>,
-    loaded_limit: usize,
-    pending_limit: usize,
-    generation: u64,
+    counted: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Query {
     text: String,
     category: Option<String>,
-    offset: usize,
     ink: u32,
 }
 
@@ -48,8 +72,21 @@ impl Symbols {
         }
     }
 
-    pub(super) fn visible_tiles(&self) -> &[(catalog::Icon, Picture)] {
-        &self.tiles[..self.tiles.len().min(self.grid.capacity)]
+    pub(super) fn tile(&self, index: usize) -> Option<&(catalog::Icon, Picture)> {
+        self.chunks.get(&(index / CHUNK))?.get(index % CHUNK)
+    }
+
+    fn next_chunk(&self) -> Option<usize> {
+        if !self.counted {
+            return Some(0);
+        }
+        required_chunks(&self.window).find(|i| !self.chunks.contains_key(i))
+    }
+
+    fn change_window(&mut self, range: Range<usize>) {
+        let keep = required_chunks(&range);
+        self.chunks.retain(|index, _| keep.contains(index));
+        self.window = range;
     }
 }
 
@@ -96,7 +133,7 @@ impl Studio {
         self.symbols.section = section;
         self.symbols.task = None;
         match section {
-            Section::Symbols => self.search_symbols(self.symbols.offset, false, cx),
+            Section::Symbols => self.search_symbols(false, cx),
             Section::Packs => self.run(
                 "Loading offline packs…",
                 false,
@@ -125,50 +162,69 @@ impl Studio {
             return;
         }
         self.symbols.grid = grid;
-        if self.page == Page::Packs
-            && self.symbols.section == Section::Symbols
-            && self.pack_hub.overview()
-        {
-            self.search_symbols(self.symbols.offset, true, cx);
-        }
+        // The full-height scroll surface will measure the actual visible rows in
+        // the new column layout. No new catalog query is needed on resize.
         cx.notify();
     }
 
-    pub(super) fn search_symbols(&mut self, offset: usize, debounce: bool, cx: &mut Context<Self>) {
+    pub(super) fn search_symbols(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let query = Query {
             text: self.symbol_query.read(cx).value().trim().to_string(),
             category: self.symbols.category.clone(),
-            offset,
             ink: self.theme.ink,
         };
         let s = &mut self.symbols;
-        let limit = s.grid.capacity;
-        let same = s.query.as_ref() == Some(&query);
-        if same
-            && ((s.task.is_some() && s.pending_limit >= limit)
-                || (s.error.is_none() && s.loaded_limit >= limit))
+        if s.query.as_ref() != Some(&query) {
+            s.task = None;
+            s.revision = s.revision.wrapping_add(1);
+            let new_filter = s
+                .query
+                .as_ref()
+                .is_none_or(|q| q.text != query.text || q.category != query.category);
+            if new_filter {
+                s.scroll.set_offset(gpui::Point::default());
+                s.window = 0..s.grid.capacity;
+                s.total = 0;
+                s.counted = false;
+            }
+            s.chunks.clear();
+            s.query = Some(query);
+        }
+        s.error = None;
+        self.pump_symbols(debounce, cx);
+        cx.notify();
+    }
+
+    pub(super) fn update_symbol_window(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Packs
+            || self.symbols.section != Section::Symbols
+            || self.symbols.revision != revision
+            || self.symbols.window == range
         {
             return;
         }
-        if !same {
-            s.offset = offset;
-            s.total = 0;
-            s.loaded_limit = 0;
-            s.tiles.clear();
-        }
-        // On resize the first result and the already rendered prefix remain
-        // stable. Only fetch/render the additional tiles this window can show.
-        let retained = s.tiles.len().min(limit);
-        if retained >= limit {
-            s.error = None;
-            s.loaded_limit = s.loaded_limit.max(limit);
+        self.symbols.change_window(range);
+        self.pump_symbols(false, cx);
+        cx.notify();
+    }
+
+    fn pump_symbols(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        let s = &mut self.symbols;
+        if s.task.is_some() || s.error.is_some() {
             return;
         }
-        s.error = None;
-        s.query = Some(query.clone());
-        s.pending_limit = limit;
-        s.generation = s.generation.wrapping_add(1);
-        let generation = s.generation;
+        let Some(chunk) = s.next_chunk() else {
+            return;
+        };
+        let Some(query) = s.query.clone() else {
+            return;
+        };
+        let revision = s.revision;
         s.task = Some(cx.spawn(async move |this, cx| {
             if debounce {
                 cx.background_executor()
@@ -177,47 +233,50 @@ impl Studio {
             }
             let result = cx
                 .background_spawn(async move {
-                    let start = query
-                        .offset
-                        .checked_add(retained)
-                        .ok_or("This range is unavailable.")?;
                     ResultsPage::fetch(
                         &query.text,
                         query.category.as_deref(),
-                        start,
-                        limit - retained,
+                        chunk * CHUNK,
+                        CHUNK,
                         query.ink,
                     )
                 })
                 .await;
             this.update(cx, |this, cx| {
                 let s = &mut this.symbols;
-                if s.generation != generation {
+                if s.revision != revision {
                     return;
                 }
                 s.task = None;
-                s.pending_limit = 0;
                 match result {
-                    Ok(found) => {
-                        s.total = found.total;
-                        s.categories = found.categories;
-                        s.tiles.truncate(retained);
-                        s.tiles.extend(found.tiles);
-                        s.loaded_limit = limit;
+                    Ok(page) => {
+                        s.total = page.total;
+                        s.counted = true;
+                        s.window.end = s.window.end.min(s.total);
+                        s.categories = page.categories;
+                        if required_chunks(&s.window).contains(&chunk) {
+                            s.chunks.insert(chunk, page.tiles);
+                        }
+                        this.pump_symbols(false, cx);
                     }
-                    Err(message) => {
-                        s.error = Some(message);
+                    Err(err) => {
+                        s.error = Some(err);
                     }
                 }
                 cx.notify();
             })
             .ok();
         }));
-        cx.notify();
     }
 
     pub(super) fn choose_symbol(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some((icon, _)) = self.symbols.tiles.iter().find(|(i, _)| i.id == id) else {
+        let Some((icon, _)) = self
+            .symbols
+            .chunks
+            .values()
+            .flatten()
+            .find(|(i, _)| i.id == id)
+        else {
             return;
         };
         let ink = match &self.choice {
@@ -238,7 +297,6 @@ impl Studio {
         self.symbol_query
             .update(cx, |f, cx| f.set_value(&selection.icon.name, cx));
         self.symbols.category = None;
-        self.symbols.offset = 0;
         self.symbols.expanded = false;
         self.choice = Choice::Symbol(Box::new(selection));
         self.show_section(Section::Symbols, cx);
@@ -253,27 +311,47 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
-    fn only_the_visible_dense_range_is_rendered_with_a_stable_anchor() {
-        let dense = SymbolGrid::for_viewport(1920., 1032.);
-        let mut entries = ResultsPage::fetch("", None, 312, dense.capacity, LIGHT_INK).unwrap();
-        assert_eq!(entries.total, 8088);
-        assert_eq!(entries.tiles.len(), 117);
-        assert!(!entries.categories.is_empty());
-        let first = entries.tiles[0].0.id.clone();
-        let compact = SymbolGrid::for_viewport(700., 520.);
-        let mut symbols = Symbols::for_grid(dense);
-        symbols.offset = 312;
-        symbols.tiles.append(&mut entries.tiles);
-        symbols.grid = compact;
-        assert_eq!(symbols.offset, 312);
-        assert_eq!(symbols.visible_tiles()[0].0.id, first);
-        assert_eq!(symbols.visible_tiles().len(), compact.capacity);
-        assert!(symbols.visible_tiles().iter().all(
-            |(_, image)| matches!(image, Picture::Ready(render) if render.size(0).width.0 == 60)
-        ));
-        let next =
-            ResultsPage::fetch("", None, 312 + dense.capacity, dense.capacity, LIGHT_INK).unwrap();
-        assert_ne!(first, next.tiles[0].0.id);
+    fn virtual_window_covers_the_actual_pane_and_reaches_the_last_partial_row() {
+        assert_eq!(visible_symbols(0., 1152., 16, 8088), 0..288);
+        assert_eq!(
+            visible_symbols(504. * ROW_PITCH, 520. * ROW_PITCH, 16, 8088),
+            8032..8088
+        );
+        assert_eq!(visible_symbols(-200., -20., 5, 100), 0..0);
+        assert_eq!(visible_symbols(10_000., 10_700., 5, 100), 0..0);
+        assert_eq!(required_chunks(&(48..96)), 1..2);
+        assert_eq!(required_chunks(&(47..97)), 0..3);
+        assert_eq!(required_chunks(&(0..0)), 0..0);
+    }
+    #[test]
+    fn scrolling_discards_offscreen_rasters_and_fetches_only_missing_chunks() {
+        let mut s = Symbols::for_grid(SymbolGrid::default());
+        s.window = 0..96;
+        assert_eq!(s.next_chunk(), Some(0));
+        let page = ResultsPage::fetch("", None, 0, CHUNK, LIGHT_INK).unwrap();
+        s.counted = true;
+        s.total = page.total;
+        s.chunks.insert(0, page.tiles);
+        assert_eq!(s.total, 8088);
+        assert!(matches!(s.tile(0), Some((_, Picture::Ready(im))) if im.size(0).width.0 == 60));
+        assert_eq!(s.next_chunk(), Some(1));
+        s.change_window(8016..8088);
+        assert!(s.chunks.is_empty());
+        let mut reads = 0;
+        while let Some(chunk) = s.next_chunk() {
+            let page = ResultsPage::fetch("", None, chunk * CHUNK, CHUNK, LIGHT_INK).unwrap();
+            s.chunks.insert(chunk, page.tiles);
+            reads += 1;
+        }
+        assert_eq!(reads, 2);
+        assert!(s.tile(8087).is_some());
+        assert!(s.tile(8088).is_none());
+        s.change_window(8064..8088);
+        assert_eq!(s.chunks.len(), 1);
+        assert!(s.next_chunk().is_none());
+        s.change_window(0..0);
+        assert!(s.chunks.is_empty());
+        assert!(s.next_chunk().is_none());
         assert!(ResultsPage::fetch("", None, usize::MAX, 8, LIGHT_INK).is_err());
     }
     #[test]

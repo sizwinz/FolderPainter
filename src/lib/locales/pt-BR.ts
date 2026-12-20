@@ -915,4 +915,6 @@ export const ptBR: Record<string, string> = {
   "You are up to date.": "Você está na versão mais recente.",
   "Open Releases": "Abrir lançamentos",
   "Offline lock is enabled; refusing to check for updates.": "Bloqueio offline ativo; verificação recusada.",
+  "The icon stays in My Icons and in its other collections.": "O ícone continuará em Meus ícones e nas outras coleções.",
+  "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "A entrada salva será excluída de Meus ícones e de todas as coleções. O arquivo do ícone, as pastas personalizadas e o histórico não serão alterados.",
 };
