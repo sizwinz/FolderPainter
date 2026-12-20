@@ -34,7 +34,6 @@ impl Studio {
     ) -> Div {
         let t = self.theme;
         let favorite = icon.is_favorite;
-        let enabled = self.busy.is_none();
         row()
             .justify_end()
             .gap(px(2.))
@@ -46,8 +45,8 @@ impl Studio {
                         cx,
                         format!("saved-{key}-{}", icon.id),
                         tip.clone(),
-                        cmd.clone(),
-                        enabled,
+                        cmd,
+                        true,
                     )
                     .size(px(28.))
                     .flex_none()
@@ -58,7 +57,6 @@ impl Studio {
                     .when(is_star, |el| el.aria_toggled(favorite.into()))
                     // GPUI synthesizes a click on Enter/Space release for a focused
                     // action. No second key handler: a star should toggle exactly once.
-                    .when(enabled, |el| el.hover(move |s| s.bg(rgb(t.soft))))
                     .tooltip(super::symbols_grid::caption(tip, t))
                     .child(glyph(
                         glyph_id,

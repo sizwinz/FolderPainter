@@ -500,7 +500,9 @@ impl Render for Studio {
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
             Page::Library => self.library_view(width, height, cx),
-            Page::Community | Page::Gallery | Page::Packs => self.collections_view(cx),
+            Page::Community | Page::Gallery | Page::Packs => {
+                self.collections_view(compact && height < 600., cx)
+            }
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
@@ -522,7 +524,13 @@ impl Render for Studio {
                     .when(pinned_grid, |el| el.overflow_hidden())
                     .when(!pinned_grid, |el| el.overflow_y_scroll())
                     .pb(px(12.))
-                    .when(painting || browsing, |el| el.child(self.compact_stage(cx)))
+                    .when(painting || browsing, |el| {
+                        if pinned_grid && height < 600. {
+                            el.child(self.short_grid_preview(cx))
+                        } else {
+                            el.child(self.compact_stage(cx))
+                        }
+                    })
                     .child(panel(self.page)),
             );
         } else if painting {

@@ -20,6 +20,7 @@ impl Studio {
         } else {
             Vec::new()
         };
+        let short = crate::layout::compact(width, height) && height < 600.;
         let columns = saved_grid::columns(width, height);
         let item_count = items.len();
         let mut filters = row().flex_wrap().gap(px(5.));
@@ -175,7 +176,7 @@ impl Studio {
         let controls = column()
             .id("saved-icon-controls")
             .flex_none()
-            .max_h(gpui::relative(0.64))
+            .max_h(gpui::relative(if short { 0.45 } else { 0.64 }))
             .overflow_y_scroll()
             .child(
                 row()
@@ -251,7 +252,9 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .p(px(20.))
+            .px(px(20.))
+            .py(px(if short { 6. } else { 20. }))
+            .gap(px(if short { 4. } else { 12. }))
             .child(controls)
             .child(self.divider())
             .when(item_count == 0, |el| {

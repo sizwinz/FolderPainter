@@ -117,6 +117,7 @@ pub(super) enum Cmd {
     FocusLabel,
     ToggleEmojiPicker,
     ToggleLargeCanvas,
+    ToggleGridDetails,
     UndoPlacement,
     ResetPlacement,
     EditPlacement(Channel),

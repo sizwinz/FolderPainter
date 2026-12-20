@@ -109,6 +109,7 @@ impl Studio {
                 }
             }
 
+            Cmd::ToggleGridDetails => self.compact_grid_details = !self.compact_grid_details,
             Cmd::ToggleLargeCanvas => self.large_canvas = !self.large_canvas,
             Cmd::UndoPlacement => self.placement_undo(cx),
             Cmd::UndoRemove => self.undo_remove(cx),

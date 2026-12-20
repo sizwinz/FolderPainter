@@ -30,7 +30,7 @@ pub(super) fn caption(
 }
 
 impl Studio {
-    pub(super) fn collections_view(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn collections_view(&self, short: bool, cx: &Context<Self>) -> Div {
         if self.page == Page::Packs
             && let Some(review) = self.pack_workspace(cx)
         {
@@ -97,7 +97,13 @@ impl Studio {
             .gap(px(10.))
             .justify_between()
             .px(px(19.))
-            .pt(px(14.))
+            .pt(px(
+                if short && self.page == Page::Packs && section == Section::Symbols {
+                    4.
+                } else {
+                    14.
+                },
+            ))
             .child(heading(self.tr("Icons & Packs")))
             .child(tabs);
         let content = match self.page {
@@ -109,10 +115,15 @@ impl Studio {
                 })
                 .when(section != Section::Symbols, |e| e.flex_none())
                 .gap(px(12.))
-                .p(px(19.))
+                .px(px(19.))
+                .py(px(if short && section == Section::Symbols {
+                    4.
+                } else {
+                    19.
+                }))
                 .child(match section {
                     Section::Packs => self.packs_view(cx),
-                    Section::Symbols => self.symbol_browser(cx),
+                    Section::Symbols => self.symbol_browser(short, cx),
                     Section::Notices => self.catalog_notices(cx),
                 }),
         };
@@ -260,14 +271,18 @@ impl Studio {
         }
         list
     }
-    fn symbol_browser(&self, cx: &Context<Self>) -> Div {
+    fn symbol_browser(&self, short: bool, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let s = &self.symbols;
-        let shell = column().gap(px(11.)).flex_1().min_h_0().overflow_hidden();
+        let shell = column()
+            .gap(px(if short { 4. } else { 11. }))
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden();
         let mut controls = column()
             .id("symbol-grid-controls")
             .flex_none()
-            .max_h(gpui::relative(0.60))
+            .max_h(gpui::relative(if short { 0.42 } else { 0.60 }))
             .overflow_y_scroll()
             .gap(px(11.))
             .child(
