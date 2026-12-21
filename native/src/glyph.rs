@@ -20,6 +20,7 @@ pub enum Glyph {
     Check,
     Arrow,
     Save,
+    Download,
     Close,
     Trash,
     Photo,
@@ -66,6 +67,7 @@ impl Glyph {
             Self::Save => {
                 r#"<path d="M7.2 4.1h9.6c.9 0 1.6.7 1.6 1.6v13.9l-6.4-4.1-6.4 4.1V5.7c0-.9.7-1.6 1.6-1.6Z"/>"#
             }
+            Self::Download => r#"<path d="M12 4.5v10.5m0 0-4.2-4.2M12 15l4.2-4.2M4.8 18.8h14.4"/>"#,
             Self::Close => r#"<path d="m6.5 6.5 11 11m0-11-11 11"/>"#,
             Self::Trash => {
                 r#"<path d="M4.8 7.2h14.4M9 7.2V4.4h6v2.8m2.9 0-.8 11.1a1.7 1.7 0 0 1-1.7 1.6H8.6a1.7 1.7 0 0 1-1.7-1.6L6.1 7.2m4.3 3.5v5.6m3.2-5.6v5.6"/>"#
@@ -164,6 +166,7 @@ mod tests {
             Glyph::Check,
             Glyph::Arrow,
             Glyph::Save,
+            Glyph::Download,
             Glyph::Close,
             Glyph::Photo,
             Glyph::Sticker,

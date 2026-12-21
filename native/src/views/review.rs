@@ -106,9 +106,14 @@ pub(super) fn dialog(
     studio: &Studio,
     review: Review<'_>,
     compact: bool,
+    toggle: &FocusHandle,
     cancel: &FocusHandle,
     confirm: &FocusHandle,
 ) -> impl IntoElement {
+    let paint_portable = match review {
+        Review::Change(Change::Paint { portable, .. }) => Some(*portable),
+        _ => None,
+    };
     let (copy, title, eyebrow, verb, location_label) = match review {
         Review::Change(change) => (
             ReviewCopy::from_change(change),
@@ -170,6 +175,72 @@ pub(super) fn dialog(
                 ),
         )
         .child(facts)
+        .when_some(paint_portable, |el, is_portable| {
+            el.child(
+                div()
+                    .id("review-permanent-toggle")
+                    .role(Role::Switch)
+                    .aria_label("Make icon permanent (copy into folder)")
+                    .aria_toggled(is_portable.into())
+                    .focusable()
+                    .tab_index(0)
+                    .track_focus(toggle)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(theme.edge))
+                    .bg(rgb(theme.surface))
+                    .focus(move |style| style.shadow(vec![modal_focus_ring(theme)]))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.command(Cmd::ToggleReviewPermanent, window, cx);
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if !event.is_held
+                            && !event.keystroke.modifiers.modified()
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            this.command(Cmd::ToggleReviewPermanent, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        column()
+                            .gap(px(1.))
+                            .flex_1()
+                            .child(label("Make icon permanent").text_size(px(13.)))
+                            .child(
+                                studio
+                                    .hint("Copies the .ico into each folder so it survives moves.")
+                                    .text_size(px(12.)),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .w(px(38.))
+                            .h(px(22.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .when(is_portable, |e| e.justify_end())
+                            .bg(rgb(if is_portable {
+                                theme.primary
+                            } else {
+                                theme.hover
+                            }))
+                            .child(div().size(px(16.)).rounded_full().bg(rgb(if is_portable {
+                                theme.primary_text
+                            } else {
+                                0xffffff
+                            }))),
+                    ),
+            )
+        })
         .child(
             row()
                 .id("review-caution")
@@ -394,5 +465,20 @@ mod tests {
             assert_eq!(copy.facts[0], ("Alcance", scope.to_owned()));
             assert_eq!(copy.facts[2], ("Duplicados", policy.to_owned()));
         }
+    }
+
+    #[test]
+    fn default_permanent_icon_is_enabled_and_reflected_in_review_copy() {
+        let settings = LibrarySettings::default();
+        assert!(settings.default_copy_icon_to_folder);
+        let paint_portable = Change::Paint {
+            target: Box::new(Target::for_test(vec![std::path::PathBuf::from("C:\\Test")])),
+            choice: Choice::Color(NativeBridge::presets()[0].clone()),
+            portable: true,
+        };
+        let copy = ReviewCopy::from_change(&paint_portable);
+        assert!(copy.facts.iter().any(
+            |(k, v)| *k == "Icon storage" && v.contains("Copy the icon into each destination.")
+        ));
     }
 }

@@ -178,7 +178,7 @@ impl AboutAction {
                     cx.notify();
                     return;
                 }
-                let portable = studio.portable;
+                let portable = studio.is_portable_app();
                 studio.busy = Some(i18n::translate(lang, "Checking…"));
                 cx.notify();
                 let job = cx.background_spawn(async move { check_latest_update(false, portable) });
@@ -210,7 +210,7 @@ impl AboutAction {
                 let Some(update) = studio.available_update.clone() else {
                     return;
                 };
-                if studio.portable {
+                if studio.is_portable_app() {
                     cx.open_url(RELEASES_PAGE);
                     return;
                 }
@@ -265,7 +265,7 @@ impl Studio {
             return;
         }
         self.update_checked_startup = true;
-        let portable = self.portable;
+        let portable = self.is_portable_app();
         let job = cx.background_spawn(async move { check_latest_update(false, portable) });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(update)) = job.await {
@@ -318,18 +318,13 @@ impl Studio {
                     let text = update_label
                         .clone()
                         .unwrap_or_else(|| "Update now".to_owned());
-                    let accessible = if self.portable {
+                    let portable_app = self.is_portable_app();
+                    let accessible = if portable_app {
                         format!("{text} (opens Releases page)")
                     } else {
                         format!("{text} (downloads, verifies signature, and runs installer)")
                     };
-                    (
-                        "about-install-update",
-                        text,
-                        accessible,
-                        self.portable,
-                        true,
-                    )
+                    ("about-install-update", text, accessible, portable_app, true)
                 }
                 AboutAction::Releases => (
                     "about-releases",

@@ -228,6 +228,145 @@ pub struct DownloadReport {
     pub cancelled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflinePngStats {
+    pub path: PathBuf,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Sanitize a single directory or filename segment for Windows/POSIX safety.
+pub fn sanitize_segment(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let invalid = ch.is_control()
+            || matches!(
+                ch,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '.'
+            );
+        if invalid || ch.is_whitespace() {
+            if !last_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                last_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            last_space = false;
+        }
+    }
+    let trimmed = cleaned.trim().trim_matches('_').trim();
+    let truncated: String = trimmed.chars().take(64).collect();
+    let stem = truncated.trim();
+    if stem.is_empty() {
+        return "icon".to_string();
+    }
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    }
+}
+
+fn offline_png_path(store: &StorageStore, asset: Entry) -> Result<PathBuf, String> {
+    let dir = store
+        .paths
+        .offline_png_dir()
+        .join(sanitize_segment(asset.source.namespace))
+        .join(sanitize_segment(asset.group.title()));
+    check_local_directory(&dir)?;
+    Ok(dir.join(format!("{}.png", sanitize_segment(asset.name))))
+}
+
+fn write_asset_png(
+    store: &StorageStore,
+    asset: Entry,
+    ico_bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let path = offline_png_path(store, asset)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Offline PNG folder is unavailable.".to_string())?;
+    let (_, _, pixels) = validate_ico_container(ico_bytes)?;
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgba8(pixels)
+        .write_to(&mut io::Cursor::new(&mut encoded), image::ImageFormat::Png)
+        .map_err(|e| format!("Couldn't encode PNG: {e}"))?;
+    fs::create_dir_all(parent).map_err(|e| format!("Couldn't create offline PNG folder: {e}"))?;
+    check_local_directory(parent)?;
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && (!meta.is_file() || is_reparse_point_or_symlink(&path))
+    {
+        return Err("Offline PNG destination is a link or non-file.".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Couldn't stage offline PNG: {e}"))?;
+    temp.write_all(&encoded)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|e| format!("Couldn't write offline PNG: {e}"))?;
+    temp.persist(&path)
+        .map_err(|e| format!("Couldn't save offline PNG: {}", e.error))?;
+    Ok(path)
+}
+
+fn walk_png_stats(dir: &Path, depth: u8, files: &mut usize, bytes: &mut u64) -> Result<(), String> {
+    if depth == 0 {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Couldn't inspect offline PNG folder: {e}")),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_reparse_point_or_symlink(&path) {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_png_stats(&path, depth - 1, files, bytes)?;
+        } else if meta.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            *files = files.saturating_add(1);
+            *bytes = bytes.saturating_add(meta.len());
+        }
+    }
+    Ok(())
+}
+
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 70
@@ -880,8 +1019,18 @@ impl NativeBridge {
                 break;
             }
             match ensure_cached_with(self.store(), asset, true, automatic_reviewed, &fetch) {
-                Ok((_, true)) => report.downloaded += 1,
-                Ok((_, false)) => report.already_downloaded += 1,
+                Ok((bytes, true)) => {
+                    report.downloaded += 1;
+                    if let Err(err) = write_asset_png(self.store(), asset, &bytes) {
+                        report.failures.push(format!("{} (PNG): {err}", asset.name));
+                    }
+                }
+                Ok((bytes, false)) => {
+                    report.already_downloaded += 1;
+                    if let Err(err) = write_asset_png(self.store(), asset, &bytes) {
+                        report.failures.push(format!("{} (PNG): {err}", asset.name));
+                    }
+                }
                 Err(error) => report.failures.push(format!("{}: {error}", asset.name)),
             }
         }
@@ -891,6 +1040,32 @@ impl NativeBridge {
     pub fn save_community_icon(&self, id: &str) -> Result<LibraryIconView, String> {
         let _guard = self.lock()?;
         self.save_cached_community_icon(entry(id)?)
+    }
+
+    pub fn save_community_png(&self, id: &str) -> Result<PathBuf, String> {
+        let _guard = self.lock()?;
+        let asset = entry(id)?;
+        let (bytes, _) = ensure_cached_with(self.store(), asset, true, true, reviewed_github_bytes)
+            .map_err(|e| format!("{e} Cached icons can still be saved offline."))?;
+        write_asset_png(self.store(), asset, &bytes)
+    }
+
+    pub fn offline_png_stats(&self) -> Result<OfflinePngStats, String> {
+        let path = self.store().paths.offline_png_dir();
+        check_local_directory(&path)?;
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        walk_png_stats(&path, 4, &mut files, &mut bytes)?;
+        Ok(OfflinePngStats { path, files, bytes })
+    }
+
+    pub fn ensure_offline_png_dir(&self) -> Result<PathBuf, String> {
+        let path = self.store().paths.offline_png_dir();
+        check_local_directory(&path)?;
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Couldn't create offline PNG folder: {e}"))?;
+        check_local_directory(&path)?;
+        Ok(path)
     }
 
     fn save_cached_community_icon(&self, asset: Entry) -> Result<LibraryIconView, String> {
@@ -1356,5 +1531,23 @@ mod tests {
         });
         assert!(bad.unwrap_err().contains("link"));
         assert_eq!(fs::read(original).unwrap(), bytes);
+    }
+
+    #[test]
+    fn offline_png_export_sanitizes_names_and_reports_stats() {
+        let (_dir, bridge) = fixture();
+        let (mut asset, bytes) = synthetic(22, "con", "ICO/con.ico");
+        asset.name = "CON: ../Test?".into();
+        let path = write_asset_png(bridge.store(), asset, &bytes).unwrap();
+        assert!(path.starts_with(bridge.store().paths.offline_png_dir()));
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("png"));
+        let filename = path.file_stem().and_then(|n| n.to_str()).unwrap();
+        assert!(!filename.contains([':', '/', '\\', '?']));
+        assert!(!filename.contains(".."));
+        let stats = bridge.offline_png_stats().unwrap();
+        assert_eq!(stats.files, 1);
+        assert!(stats.bytes > 0);
+        assert_eq!(sanitize_segment("CON"), "_CON");
+        assert_eq!(sanitize_segment("Work & Study"), "Work & Study");
     }
 }

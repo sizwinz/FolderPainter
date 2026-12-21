@@ -788,7 +788,14 @@ impl Studio {
                             design.name
                         )))
                     })
-                    .child(
+                    .child({
+                        let disabled_tip = if self.bridge.is_none() {
+                            Some("Open a library to save icons.")
+                        } else if !ready {
+                            Some("Finish loading the preview or exit placement editing to save.")
+                        } else {
+                            None
+                        };
                         row()
                             .flex_wrap()
                             .when(origin.is_some(), |el| {
@@ -801,6 +808,12 @@ impl Studio {
                                         Style::Normal,
                                         ready,
                                     )
+                                    .when_some(disabled_tip, |b, tip| {
+                                        b.tooltip(super::symbols_grid::caption(
+                                            tip.into(),
+                                            self.theme,
+                                        ))
+                                    })
                                     .flex_1()
                                     .h(px(37.)),
                                 )
@@ -822,10 +835,13 @@ impl Studio {
                                     },
                                     ready,
                                 )
+                                .when_some(disabled_tip, |b, tip| {
+                                    b.tooltip(super::symbols_grid::caption(tip.into(), self.theme))
+                                })
                                 .flex_1()
                                 .h(px(37.)),
-                            ),
-                    )
+                            )
+                    })
             })
     }
 }

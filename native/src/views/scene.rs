@@ -12,6 +12,15 @@ fn scene_hue(hue: f32) -> f32 {
     }
 }
 
+pub(super) fn should_render_backdrop(
+    compact: bool,
+    painting: bool,
+    browsing: bool,
+    enabled: bool,
+) -> bool {
+    enabled && !compact && (painting || browsing)
+}
+
 pub(super) fn landscape(hue: f32, dark: bool) -> Div {
     let h = scene_hue(hue);
     let tint = move |offset: f32, sat: f32, light: f32, alpha: f32| {
@@ -111,7 +120,8 @@ pub(super) fn landscape(hue: f32, dark: bool) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::scene_hue;
+    use super::{scene_hue, should_render_backdrop};
+    use folderpainter_core::storage::library::LibrarySettings;
 
     #[test]
     fn backdrop_tracks_hue_and_wraps_without_invalid_colors() {
@@ -119,5 +129,16 @@ mod tests {
         assert_eq!(scene_hue(360.), scene_hue(0.));
         assert_eq!(scene_hue(-5.), scene_hue(355.));
         assert_eq!(scene_hue(f32::NAN), scene_hue(208.));
+    }
+
+    #[test]
+    fn backdrop_defaults_off_and_respects_layout_and_setting() {
+        let settings = LibrarySettings::default();
+        assert!(!settings.show_preview_backdrop);
+        assert!(!should_render_backdrop(false, true, false, false));
+        assert!(should_render_backdrop(false, true, false, true));
+        assert!(should_render_backdrop(false, false, true, true));
+        assert!(!should_render_backdrop(true, true, false, true));
+        assert!(!should_render_backdrop(false, false, false, true));
     }
 }

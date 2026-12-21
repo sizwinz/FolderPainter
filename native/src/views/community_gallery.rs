@@ -8,7 +8,7 @@ fn activated(event: &KeyDownEvent) -> bool {
         && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
-fn bytes_label(bytes: u64) -> String {
+pub(super) fn bytes_label(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.)
     } else {
@@ -113,47 +113,80 @@ impl Studio {
     pub(super) fn community_view(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let state = &self.community;
-        let mut main = column().gap(px(13.)).flex_none().p(px(20.)).child(
-            column()
-                .gap(px(4.))
-                .child(heading("Community icons"))
-                .child(self.hint(if self.viewing_sameera() {
-                    "Select an icon to apply it. Save or view the original from its tile."
-                } else {
-                    "Select one icon, then apply it directly. Saving to My Icons is optional."
-                })),
+        let short =
+            crate::layout::compact(self.viewport.0, self.viewport.1) && self.viewport.1 < 600.;
+        let mut header = column().flex_none().gap(px(12.)).child(
+            row()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    column()
+                        .gap(px(4.))
+                        .child(heading("Community icons"))
+                        .child(self.hint(if self.viewing_sameera() {
+                        "Select an icon to apply it. Save or view the original from its tile."
+                    } else {
+                        "Select one icon, then apply it directly. Saving to My Icons is optional."
+                    })),
+                )
+                .child(self.thumb_size_selector(cx, "community-thumb")),
         );
         #[cfg(feature = "personal-community-testing")]
         {
-            main = main.child(self.community_sources(cx));
+            header = header.child(self.community_sources(cx));
             if !self.viewing_sameera() {
-                return main.child(self.personal_community_view(cx));
+                return column()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .p(px(20.))
+                    .gap(px(12.))
+                    .child(header)
+                    .child(self.personal_community_view(cx));
             }
         }
-        let Some(page) = state.page.as_ref() else {
-            return main
+        let main_scroll = |content: Div| {
+            column()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .p(px(20.))
+                .gap(px(12.))
                 .child(
-                    self.hint(
-                        state
-                            .error
-                            .as_deref()
-                            .unwrap_or("Opening the reviewed catalog locally…"),
-                    ),
+                    content
+                        .id("community-non-grid")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll(),
                 )
-                .when(state.error.is_some(), |el| {
-                    el.child(self.community_button(
-                        cx,
-                        "community-retry-initial",
-                        "Try again",
-                        Action::ReloadLocal,
-                        Style::Normal,
-                        true,
-                    ))
-                });
+        };
+        let Some(page) = state.page.as_ref() else {
+            return main_scroll(
+                header
+                    .child(
+                        self.hint(
+                            state
+                                .error
+                                .as_deref()
+                                .unwrap_or("Opening the reviewed catalog locally…"),
+                        ),
+                    )
+                    .when(state.error.is_some(), |el| {
+                        el.child(self.community_button(
+                            cx,
+                            "community-retry-initial",
+                            "Try again",
+                            Action::ReloadLocal,
+                            Style::Normal,
+                            true,
+                        ))
+                    }),
+            );
         };
         let online = !page.access.hidden;
         let loading = state.load.is_some();
-        main = main.child(
+        header = header.child(
             row()
                 .justify_between()
                 .flex_wrap()
@@ -171,9 +204,9 @@ impl Studio {
                 )),
         );
         if let Some(review) = state.review {
-            main = main.child(self.community_review(cx, review));
+            header = header.child(self.community_review(cx, review));
             if matches!(review, Review::LearnMore) {
-                main = main.child(
+                header = header.child(
                     row()
                         .flex_wrap()
                         .child(self.community_button(
@@ -234,7 +267,7 @@ impl Studio {
                 .aria_selected(active),
             );
         }
-        main = main.child(groups).child(
+        header = header.child(groups).child(
             row()
                 .flex_wrap()
                 .child(div().flex_1().min_w(px(172.)).child(state.query.clone()))
@@ -260,84 +293,99 @@ impl Studio {
                     Action::SaveOffline,
                     Style::Normal,
                     online && state.group.is_some() && !loading,
-                )),
+                ))
+                .child(
+                    self.button(
+                        cx,
+                        "community-open-pngs",
+                        match state.offline_stats.as_ref() {
+                            Some(s) if s.files > 0 => {
+                                format!("PNGs · {}", bytes_label(s.bytes))
+                            }
+                            _ => "PNGs".to_owned(),
+                        },
+                        Cmd::OpenOfflineFolder,
+                        Style::Ghost,
+                        true,
+                    )
+                    .tooltip(super::symbols_grid::caption(
+                        "Open category-organized offline PNG folder".into(),
+                        t,
+                    )),
+                ),
         );
         if let Some(error) = &state.error {
-            return main
-                .child(self.hint(error).text_color(rgb(t.warning)))
-                .child(self.community_button(
-                    cx,
-                    "community-load-retry",
-                    "Try again",
-                    Action::ReloadLocal,
-                    Style::Ghost,
-                    true,
-                ));
+            return main_scroll(
+                header
+                    .child(self.hint(error).text_color(rgb(t.warning)))
+                    .child(self.community_button(
+                        cx,
+                        "community-load-retry",
+                        "Try again",
+                        Action::ReloadLocal,
+                        Style::Ghost,
+                        true,
+                    )),
+            );
         }
         if loading && page.items.is_empty() {
-            return main.child(self.hint("Checking local previews…"));
+            return main_scroll(header.child(self.hint("Checking local previews…")));
         }
         if page.items.is_empty() {
-            return main
-                .child(label(if state.downloaded_only {
-                    "No downloaded icons match"
-                } else {
-                    "No community icons match"
-                }))
-                .child(self.hint(if state.downloaded_only {
-                    "Choose an icon while online or save a category for offline use."
-                } else {
-                    "Try another name or switch categories."
-                }))
-                .child(self.community_button(
-                    cx,
-                    "community-clear",
-                    "Clear search",
-                    Action::ClearSearch,
-                    Style::Ghost,
-                    true,
-                ));
+            return main_scroll(
+                header
+                    .child(label(if state.downloaded_only {
+                        "No downloaded icons match"
+                    } else {
+                        "No community icons match"
+                    }))
+                    .child(self.hint(if state.downloaded_only {
+                        "Choose an icon while online or save a category for offline use."
+                    } else {
+                        "Try another name or switch categories."
+                    }))
+                    .child(self.community_button(
+                        cx,
+                        "community-clear",
+                        "Clear search",
+                        Action::ClearSearch,
+                        Style::Ghost,
+                        true,
+                    )),
+            );
         }
 
-        let next = page.offset.saturating_add(state.grid.capacity);
-        main = main.child(
-            row()
-                .justify_between()
-                .flex_wrap()
-                .child(self.hint(format!(
-                    "{}–{} of {} reviewed icons",
-                    page.offset + 1,
-                    page.offset + page.items.len(),
-                    page.total
-                )))
-                .when(page.offset > 0 || next < page.total, |e| {
-                    e.child(
-                        row()
-                            .child(self.community_button(
-                                cx,
-                                "community-page-prev",
-                                "Previous",
-                                Action::Page(page.offset.saturating_sub(state.grid.capacity)),
-                                Style::Ghost,
-                                page.offset > 0,
-                            ))
-                            .child(self.community_button(
-                                cx,
-                                "community-page-next",
-                                "Next",
-                                Action::Page(next),
-                                Style::Ghost,
-                                next < page.total,
-                            )),
-                    )
-                }),
-        );
+        let count_text = if page.items.len() < page.total {
+            format!("{} of {} reviewed icons", page.items.len(), page.total)
+        } else {
+            format!("{} reviewed icons", page.total)
+        };
+        header = header.child(self.hint(count_text));
+
+        let total = page.items.len();
+        let columns = usize::from(state.grid.columns).max(1);
+        let thumb = self.thumb_size();
+        let row_pitch = thumb.community_row_pitch();
+        let render_range = if state.window.is_empty() {
+            0..(columns * 4).min(total)
+        } else {
+            state.window.start.min(total)..state.window.end.min(total)
+        };
+        let start_row = render_range.start / columns;
+        let ids: Vec<&'static str> = page.items.iter().map(|a| a.id).collect();
+        let revision = self.community_revision();
+        let allow_fetch = !state.downloaded_only && online;
+
         let tiles = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(start_row as f32 * row_pitch))
             .grid()
             .grid_cols(state.grid.columns)
             .gap(px(layout::COMMUNITY_GAP))
             .w_full()
-            .children(page.items.iter().map(|item| {
+            .children(page.items[render_range].iter().map(|item| {
                 let selected = Some(item.id) == state.selected;
                 let action = Action::Select(item.id);
                 let cached = state.images.get(item.id).cloned();
@@ -378,12 +426,14 @@ impl Studio {
                     .gap(px(2.))
                     .child(
                         div()
-                            .size(px(60.))
+                            .size(px(self.thumb_size().community_icon_size()))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when_some(cached, |el, p| el.child(img(p).size(px(60.))))
+                            .when_some(cached, |el, p| {
+                                el.child(img(p).size(px(self.thumb_size().community_icon_size())))
+                            })
                             .when(!ready, |el| el.child(glyph(Glyph::Folder, t.dim, 29.))),
                     )
                     .child(
@@ -400,7 +450,7 @@ impl Studio {
                 let mut card = column()
                     .w_full()
                     .min_w_0()
-                    .h(px(layout::COMMUNITY_TILE_HEIGHT))
+                    .h(px(self.thumb_size().community_tile_height()))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if selected {
@@ -416,6 +466,9 @@ impl Studio {
                 if selected {
                     // Sibling buttons, not clickable children of a button. Tab,
                     // screen readers, and direct Apply all retain their own targets.
+                    let compact_actions = self.thumb_size() == saved_grid::ThumbSize::Small;
+                    let btn_size = if compact_actions { 26. } else { 28. };
+                    let glyph_size = if compact_actions { 14. } else { 15. };
                     let quick =
                         |suffix: &'static str, title: &'static str, icon, action, enabled| {
                             let enabled = enabled && self.busy.is_none() && !loading;
@@ -426,7 +479,7 @@ impl Studio {
                                 Cmd::Community(action),
                                 enabled,
                             )
-                            .size(px(30.))
+                            .size(px(btn_size))
                             .flex()
                             .justify_center()
                             .items_center()
@@ -439,11 +492,11 @@ impl Studio {
                                     }
                                 }))
                             })
-                            .child(glyph(icon, t.ink, 16.))
+                            .child(glyph(icon, t.ink, glyph_size))
                         };
                     card = card.child(
                         row()
-                            .gap(px(6.))
+                            .gap(px(if compact_actions { 3. } else { 4. }))
                             .h(px(30.))
                             .justify_center()
                             .child(if ready {
@@ -463,6 +516,13 @@ impl Studio {
                                     online,
                                 )
                             })
+                            .child(quick(
+                                "png",
+                                "Save PNG offline",
+                                Glyph::Download,
+                                Action::SavePng,
+                                ready || online,
+                            ))
                             .child(quick(
                                 "original",
                                 "View original",
@@ -484,7 +544,119 @@ impl Studio {
                 }
                 card
             }));
-        main.child(self.observe_community_tiles(tiles, cx))
+        let view = cx.weak_entity();
+        let scroll = state.scroll.clone();
+        let spacer_h = (total.div_ceil(columns) as f32 * row_pitch - layout::COMMUNITY_GAP).max(0.);
+        let spacer = div().relative().w_full().h(px(spacer_h)).child(tiles);
+        let measured_grid = div()
+            .flex_none()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(grid) = bounds.first() else {
+                    return;
+                };
+                let clip = window.content_mask().bounds;
+                let (vis, ahead) = crate::community_gallery::virtual_window(
+                    f32::from(clip.top() - grid.top()),
+                    f32::from(clip.size.height),
+                    row_pitch,
+                    columns,
+                    total,
+                    allow_fetch,
+                );
+                let next_render = vis.start..ahead.end.max(vis.end);
+                let vis_ids: Vec<_> = if allow_fetch {
+                    ids[vis].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let ahead_ids: Vec<_> = if allow_fetch {
+                    ids[ahead].to_vec()
+                } else {
+                    Vec::new()
+                };
+                if !view
+                    .read_with(cx, |this, _| {
+                        this.community_window_changed(
+                            revision,
+                            &next_render,
+                            &vis_ids,
+                            &ahead_ids,
+                            allow_fetch,
+                        )
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    view.update(cx, |this, cx| {
+                        this.update_community_window(
+                            revision,
+                            next_render,
+                            vis_ids,
+                            ahead_ids,
+                            allow_fetch,
+                            cx,
+                        );
+                    })
+                    .ok();
+                });
+            })
+            .child(spacer);
+        let rows = total.div_ceil(columns);
+        let key_scroll = scroll.clone();
+        let grid = div()
+            .id("community-icon-grid")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .role(Role::List)
+            .focusable()
+            .tab_index(0)
+            .aria_label("Community icons")
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let Some(target_row) = saved_grid::key_target_stride(
+                    event.keystroke.key.as_str(),
+                    -f32::from(key_scroll.offset().y),
+                    f32::from(key_scroll.bounds().size.height),
+                    rows,
+                    row_pitch,
+                ) else {
+                    return;
+                };
+                let limit = f32::from(key_scroll.max_offset().y).max(0.);
+                let y = (target_row as f32 * row_pitch).clamp(0., limit);
+                key_scroll.set_offset(point(key_scroll.offset().x, px(-y)));
+                window.refresh();
+                cx.stop_propagation();
+            }))
+            .child(measured_grid);
+        column()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(20.))
+            .gap(px(12.))
+            .child(
+                header
+                    .id("community-controls")
+                    .max_h(gpui::relative(if short { 0.45 } else { 0.56 }))
+                    .overflow_y_scroll(),
+            )
+            .child(self.divider())
+            .child(grid_scrollbar::viewport(
+                grid,
+                state.scroll.clone(),
+                "community-icons-scrollbar",
+                t,
+            ))
     }
 }
 

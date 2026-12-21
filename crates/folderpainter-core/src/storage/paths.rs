@@ -99,6 +99,10 @@ impl AppPaths {
         self.data_root.join("offline_sets")
     }
 
+    pub fn offline_png_dir(&self) -> PathBuf {
+        self.data_root.join("offline_icons")
+    }
+
     pub fn legacy_history_file(&self) -> PathBuf {
         self.legacy_root.join("history.json")
     }

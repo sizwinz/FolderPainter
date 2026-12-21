@@ -136,6 +136,14 @@ pub struct ProviderRecord {
     pub updated_at: i64,
 }
 
+fn default_thumbnail_size() -> String {
+    "md".to_string()
+}
+
+fn default_copy_icon_to_folder() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibrarySettings {
@@ -150,8 +158,13 @@ pub struct LibrarySettings {
     pub confirm_before_destructive: bool,
     pub default_import_recursive: bool,
     pub default_skip_duplicates: bool,
+    #[serde(default = "default_copy_icon_to_folder")]
+    pub default_copy_icon_to_folder: bool,
     pub reduced_motion: bool,
     pub high_contrast_focus: bool,
+    pub show_preview_backdrop: bool,
+    #[serde(default = "default_thumbnail_size")]
+    pub thumbnail_size: String,
     pub hide_legacy_discovery_banner: bool,
 }
 
@@ -169,8 +182,11 @@ impl Default for LibrarySettings {
             confirm_before_destructive: true,
             default_import_recursive: false,
             default_skip_duplicates: true,
+            default_copy_icon_to_folder: default_copy_icon_to_folder(),
             reduced_motion: false,
             high_contrast_focus: false,
+            show_preview_backdrop: false,
+            thumbnail_size: default_thumbnail_size(),
             hide_legacy_discovery_banner: false,
         }
     }
@@ -2377,5 +2393,12 @@ mod tests {
             .expect("FolderA must retain its original V1 design");
         assert!(folder_a_resolved.design_json.contains("V1"));
         assert!(!folder_a_resolved.is_library_icon_current);
+    }
+
+    #[test]
+    fn library_settings_defaults_permanent_copy_enabled_for_legacy_json() {
+        assert!(LibrarySettings::default().default_copy_icon_to_folder);
+        let parsed: LibrarySettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.default_copy_icon_to_folder);
     }
 }

@@ -59,11 +59,6 @@ impl Studio {
                         Cmd::Section(Section::Symbols),
                         self.page == Page::Packs && section == Section::Symbols,
                     ),
-                    (
-                        "Credits",
-                        Cmd::Section(Section::Notices),
-                        self.page == Page::Packs && section == Section::Notices,
-                    ),
                 ]
                 .map(|(title, cmd, on)| {
                     let keyboard_cmd = cmd.clone();
@@ -124,17 +119,17 @@ impl Studio {
                 .child(match section {
                     Section::Packs => self.packs_view(cx),
                     Section::Symbols => self.symbol_browser(short, cx),
-                    Section::Notices => self.catalog_notices(cx),
                 }),
         };
-        let pinned = self.page == Page::Packs && section == Section::Symbols;
+        let pinned = self.page == Page::Community
+            || (self.page == Page::Packs && section == Section::Symbols);
         column()
             .when(pinned, |e| e.flex_1().min_h_0().overflow_hidden())
             .when(!pinned, |e| e.flex_none())
             .child(header)
             .child(content)
     }
-    fn catalog_notices(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn catalog_notices(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let mut list = column().gap(px(13.)).flex_none().child(self.hint(
             "The included symbols work offline. Each saved symbol includes its original source and license.",

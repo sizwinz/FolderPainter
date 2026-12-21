@@ -92,6 +92,7 @@ struct Studio {
     modal: Option<Modal>,
     cancel_focus: FocusHandle,
     confirm_focus: FocusHandle,
+    review_toggle_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     bridge: Option<NativeBridge>,
     active: Option<NativeBridge>,
@@ -154,6 +155,10 @@ struct Studio {
     update_checked_startup: bool,
     settings_tab: SettingsTab,
     lang_menu_open: bool,
+    viewport: (f32, f32),
+    left_pane_width: f32,
+    right_pane_width: f32,
+    splitter_drag: Option<SplitterDrag>,
     theme: Theme,
     slider: Option<SliderDrag>,
 }
@@ -165,22 +170,14 @@ impl Studio {
         profile: Option<launch_ui::Profile>,
     ) -> Self {
         let viewport = window.viewport_size();
-        let symbol_grid =
-            layout::SymbolGrid::for_viewport(f32::from(viewport.width), f32::from(viewport.height));
-        let community_grid = layout::CommunityGrid::for_viewport(
-            f32::from(viewport.width),
-            f32::from(viewport.height),
-        );
+        let vp = (f32::from(viewport.width), f32::from(viewport.height));
+        let symbol_grid = layout::SymbolGrid::for_viewport(vp.0, vp.1);
+        let community_grid = layout::CommunityGrid::for_viewport(vp.0, vp.1);
         cx.observe_window_bounds(window, |this, w, cx| {
             let viewport = w.viewport_size();
-            this.resize_community(
-                layout::CommunityGrid::for_viewport(
-                    f32::from(viewport.width),
-                    f32::from(viewport.height),
-                ),
-                cx,
-            );
-            this.resize_symbols(f32::from(viewport.width), f32::from(viewport.height), cx);
+            let vp = (f32::from(viewport.width), f32::from(viewport.height));
+            this.viewport = vp;
+            this.sync_grid_layout(cx);
         })
         .detach();
         let focus = cx.focus_handle();
@@ -221,12 +218,14 @@ impl Studio {
             if !w.is_window_active() {
                 this.finish_canvas_drag(false, w, cx);
                 this.slider = None;
+                this.splitter_drag = None;
             }
         })
         .detach();
         cx.observe_window_bounds(window, |this, w, cx| {
             this.finish_canvas_drag(false, w, cx);
             this.slider = None;
+            this.splitter_drag = None;
         })
         .detach();
         let gallery_query = cx.new(|cx| TextInput::new("Search finished folder icons", "", cx));
@@ -286,6 +285,7 @@ impl Studio {
             modal: None,
             cancel_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
+            review_toggle_focus: cx.focus_handle(),
             return_focus: None,
             explorer_status: None,
             explorer_review: None,
@@ -339,7 +339,7 @@ impl Studio {
             personal_community: Default::default(),
             symbols: symbols::Symbols::for_grid(symbol_grid),
             target: None,
-            portable: false,
+            portable: true,
             prior: None,
             sample: sample::Sample::default(),
             library: Library::default(),
@@ -353,12 +353,47 @@ impl Studio {
             update_checked_startup: false,
             settings_tab: SettingsTab::General,
             lang_menu_open: false,
+            viewport: vp,
+            left_pane_width: layout::DEFAULT_LEFT,
+            right_pane_width: layout::DEFAULT_RIGHT,
+            splitter_drag: None,
             theme: Theme::new(false, false),
             slider: None,
         };
         this.refresh_preview(cx);
         this.open(cx);
         this
+    }
+
+    fn thumb_size(&self) -> saved_grid::ThumbSize {
+        saved_grid::ThumbSize::from_setting(&self.settings.thumbnail_size)
+    }
+
+    fn is_portable_app(&self) -> bool {
+        self.profile
+            .as_ref()
+            .is_some_and(launch_ui::Profile::is_portable)
+    }
+
+    fn center_pane_width(&self, width: f32, height: f32) -> f32 {
+        if layout::compact(width, height) {
+            (width - 60.).max(200.)
+        } else {
+            let (left, right) =
+                layout::resolve_split(width - 16., self.left_pane_width, self.right_pane_width);
+            (width - 16. - left - right - layout::SPLITTER_WIDTH * 2. - 56.).max(240.)
+        }
+    }
+
+    fn sync_grid_layout(&mut self, cx: &mut Context<Self>) {
+        let (w, h) = self.viewport;
+        let compact = layout::compact(w, h);
+        let center = self.center_pane_width(w, h);
+        self.resize_community(
+            layout::CommunityGrid::for_center_width(center, h, compact, self.thumb_size()),
+            cx,
+        );
+        self.resize_symbols(layout::SymbolGrid::for_center_width(center, h, compact), cx);
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -387,7 +422,9 @@ impl Studio {
                             !history.interrupted_operations.is_empty(),
                         );
                         this.bridge = Some(b);
+                        this.portable = s.default_copy_icon_to_folder;
                         this.settings = s;
+                        this.sync_grid_layout(cx);
                         if initial_page == Some(Page::History) {
                             this.notice = Notice::Warn(
                                 "A change was interrupted. Review it in History before painting."
@@ -1300,16 +1337,30 @@ impl Studio {
     }
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(modal) = self.modal.as_ref() {
+            let has_toggle = matches!(
+                modal,
+                Modal::Change(change) if matches!(change.as_ref(), Change::Paint { .. })
+            );
             let can_confirm = match modal {
                 Modal::Change(_) | Modal::Import(_) => true,
                 Modal::Legacy(review) => review.draft.is_some(),
                 Modal::Notice(_) | Modal::Conflict(_) => false,
             };
-            if can_confirm && self.cancel_focus.is_focused(window) {
-                self.confirm_focus.focus(window, cx);
-            } else {
-                self.cancel_focus.focus(window, cx);
-            }
+            let order: Vec<&FocusHandle> = [
+                has_toggle.then_some(&self.review_toggle_focus),
+                Some(&self.cancel_focus),
+                can_confirm.then_some(&self.confirm_focus),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let current = order.iter().position(|handle| handle.is_focused(window));
+            let next = match (current, reverse) {
+                (Some(idx), false) => (idx + 1) % order.len(),
+                (Some(idx), true) => (idx + order.len() - 1) % order.len(),
+                (None, _) => 0,
+            };
+            order[next].focus(window, cx);
         } else if reverse {
             window.focus_prev(cx)
         } else {
@@ -1545,7 +1596,10 @@ impl Studio {
                     self.customize(cx);
                 }
             }
-            Page::Settings => self.page = p,
+            Page::Settings => {
+                self.page = p;
+                self.refresh_offline_stats(cx);
+            }
         }
     }
 }
@@ -1625,7 +1679,7 @@ fn main() {
         let bounds = Bounds::centered(
             None,
             size(
-                px(1120.).min(available.width * 0.94),
+                px(1200.).min(available.width * 0.94),
                 px(746.).min(available.height * 0.91),
             ),
             cx,
@@ -1633,7 +1687,7 @@ fn main() {
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(540.), px(430.))),
+                window_min_size: Some(size(px(1024.), px(700.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(launch_ui::TITLE.into()),
                     ..Default::default()

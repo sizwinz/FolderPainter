@@ -59,6 +59,7 @@ pub(super) enum Cmd {
     CloseResults,
     SetRecursive(bool),
     TogglePortable,
+    ToggleReviewPermanent,
     SelectColor(usize),
     CommitHex,
     BadgeColor(&'static str),
@@ -143,9 +144,14 @@ pub(super) enum Cmd {
     SettingsTab(SettingsTab),
     Language(crate::i18n::AppLanguage),
     FocusContrast,
+    PreviewBackdrop,
+    ThumbSize(&'static str),
     AutoCheckUpdates,
     SkipDuplicates,
     ImportRecursive,
+    DefaultPermanentIcon,
+    OpenOfflineFolder,
+    RefreshOfflineStats,
     Reload,
     Reopen,
     ShowNotice,
@@ -171,6 +177,19 @@ pub(super) struct Packs {
 
 pub(super) fn from_url(s: &str) -> Option<Picture> {
     NativeBridge::decode_preview(s).ok().map(picture)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SplitSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SplitterDrag {
+    pub(super) side: SplitSide,
+    pub(super) start_x: f32,
+    pub(super) start_width: f32,
 }
 
 #[derive(Clone, Copy)]

@@ -172,6 +172,31 @@ impl Studio {
             .w_full()
             .bg(rgb(self.theme.edge))
     }
+    fn thumb_size_selector(&self, cx: &Context<Self>, id_prefix: &'static str) -> Stateful<Div> {
+        let t = self.theme;
+        let current = self.thumb_size();
+        self.segmented()
+            .id(id_prefix)
+            .role(Role::Group)
+            .aria_label("Thumbnail size")
+            .children(saved_grid::ThumbSize::ALL.map(|sz| {
+                let active = current == sz;
+                self.button(
+                    cx,
+                    format!("{id_prefix}-{}", sz.code()),
+                    sz.label(),
+                    Cmd::ThumbSize(sz.code()),
+                    if active { Style::Active } else { Style::Ghost },
+                    true,
+                )
+                .aria_selected(active)
+                .aria_label(sz.tooltip())
+                .tooltip(symbols_grid::caption(sz.tooltip().into(), t))
+                .h(px(27.))
+                .px(px(8.))
+            }))
+    }
+
     fn segmented(&self) -> Div {
         row()
             .gap(px(2.))
@@ -476,6 +501,9 @@ impl Render for Studio {
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
         let compact = layout::compact(width, height);
+        let (left_w, right_w) =
+            layout::resolve_split(width - 16., self.left_pane_width, self.right_pane_width);
+        let center_w = self.center_pane_width(width, height);
         if compact {
             // The comparison strip always shows both icons. Never strand
             // the user in Before mode when the standalone switch disappears.
@@ -490,8 +518,9 @@ impl Render for Studio {
             && self.pack_hub.overview();
         // A virtual grid owns its scroll offset. The workspace and all controls
         // above it stay still, including at the ends of a wheel gesture.
-        let pinned_grid =
-            symbol_scroll || (self.page == Page::Library && self.library_admin.review.is_none());
+        let pinned_grid = symbol_scroll
+            || self.page == Page::Community
+            || (self.page == Page::Library && self.library_admin.review.is_none());
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
@@ -499,120 +528,123 @@ impl Render for Studio {
         };
         let panel = |page: Page| match page {
             Page::Colors | Page::Create => self.inspector(cx, compact),
-            Page::Library => self.library_view(width, height, cx),
+            Page::Library => self.library_view(center_w, height, cx),
             Page::Community | Page::Gallery | Page::Packs => {
                 self.collections_view(compact && height < 600., cx)
             }
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
-        let mut body = row()
-            .items_start()
-            .gap(px(0.))
-            .flex_1()
-            .min_h_0()
-            .size_full();
         let side =
-            ((height - if self.target.is_some() { 438. } else { 354. }) * 0.78).clamp(98., 248.);
-        if let (Some(target), Some(page)) = (&self.target, self.selection_page) {
-            body = body.child(self.folder_list(cx, target, page, compact));
-        } else if compact {
-            body = body.child(
-                column()
-                    .id(format!("compact-{panel_key}"))
-                    .size_full()
-                    .when(pinned_grid, |el| el.overflow_hidden())
-                    .when(!pinned_grid, |el| el.overflow_y_scroll())
-                    .pb(px(12.))
-                    .when(painting || browsing, |el| {
-                        if pinned_grid && height < 600. {
-                            el.child(self.short_grid_preview(cx))
-                        } else {
-                            el.child(self.compact_stage(cx))
-                        }
-                    })
-                    .child(panel(self.page)),
-            );
-        } else if painting {
-            body = body.child(self.stage(cx, side, false)).child(
-                div()
-                    .h_full()
-                    .flex_none()
-                    .w(px(((width - 88.) * 0.406).clamp(377., 478.)))
-                    .pr(px(15.))
-                    .pb(px(15.))
-                    .child(self.inspector(cx, false)),
-            );
-        } else if browsing {
-            body = body
-                .child(
-                    column()
-                        .id(format!("list-{panel_key}"))
-                        .flex_1()
-                        .h_full()
-                        .when(pinned_grid, |el| el.overflow_hidden())
-                        .when(!pinned_grid, |el| el.overflow_y_scroll())
-                        .ml(px(15.))
-                        .bg(rgb(t.panel))
-                        .rounded_t(px(15.))
-                        .border_1()
-                        .border_color(rgb(t.edge))
-                        .child(panel(self.page)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(layout::browse_preview_width(width)))
-                        .h_full()
-                        .child(
-                            row()
-                                .size_full()
-                                .child(self.stage(cx, side.min(207.), true)),
-                        ),
-                );
-        } else {
-            body = body.child(
-                column()
-                    .id(format!(
-                        "page-{}-{:?}",
-                        self.page.name(),
-                        self.results.as_ref().map(|r| r.page)
-                    ))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .bg(rgb(t.panel))
-                    .items_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(if self.page == Page::Settings {
-                                720.
-                            } else {
-                                990.
-                            }))
-                            .flex_none()
-                            .child(panel(self.page)),
-                    ),
-            );
-        }
-        let mut workspace = column()
+            ((height - if self.target.is_some() { 456. } else { 378. }) * 0.72).clamp(98., 224.);
+        let mut center_col = column()
             .relative()
             .flex_1()
             .h_full()
             .gap(px(0.))
-            .min_w_0()
+            .min_w(if compact {
+                px(0.)
+            } else {
+                px(layout::MIN_CENTER)
+            })
             .overflow_hidden()
             .bg(rgb(t.panel))
             .rounded(px(16.))
             .border_1()
             .border_color(rgb(t.edge));
-        if !compact && (painting || browsing) {
-            workspace = workspace.child(scene::landscape(self.design.hue, t.dark));
+        if scene::should_render_backdrop(
+            compact,
+            painting,
+            browsing,
+            self.settings.show_preview_backdrop,
+        ) {
+            center_col = center_col.child(scene::landscape(self.design.hue, t.dark));
         }
-        workspace = workspace
-            .child(self.toolbar(cx, width, compact))
-            .child(body)
+        if compact {
+            center_col = center_col.child(self.toolbar(cx, width, true));
+        }
+        let content_body = if let (Some(target), Some(page)) = (&self.target, self.selection_page) {
+            self.folder_list(cx, target, page, compact)
+        } else if compact {
+            column()
+                .id(format!("compact-{panel_key}"))
+                .size_full()
+                .when(pinned_grid, |el| el.overflow_hidden())
+                .when(!pinned_grid, |el| el.overflow_y_scroll())
+                .pb(px(12.))
+                .when(painting || browsing, |el| {
+                    if pinned_grid && height < 600. {
+                        el.child(self.short_grid_preview(cx))
+                    } else {
+                        el.child(self.compact_stage(cx))
+                    }
+                })
+                .child(panel(self.page))
+        } else if painting || browsing {
+            column()
+                .id(format!("list-{panel_key}"))
+                .flex_1()
+                .h_full()
+                .w_full()
+                .when(pinned_grid, |el| el.overflow_hidden())
+                .when(!pinned_grid, |el| el.overflow_y_scroll())
+                .child(panel(self.page))
+        } else {
+            column()
+                .id(format!(
+                    "page-{}-{:?}",
+                    self.page.name(),
+                    self.results.as_ref().map(|r| r.page)
+                ))
+                .size_full()
+                .overflow_y_scroll()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(if self.page == Page::Settings {
+                            720.
+                        } else {
+                            990.
+                        }))
+                        .flex_none()
+                        .child(panel(self.page)),
+                )
+        };
+        center_col = center_col
+            .child(div().flex_1().min_h_0().w_full().flex().child(content_body))
             .child(self.notice_bar(cx));
+        let splitter = |id: &'static str, side: SplitSide, start_width: f32| {
+            let active = self.splitter_drag.is_some_and(|d| d.side == side);
+            div()
+                .id(id)
+                .w(px(layout::SPLITTER_WIDTH))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.splitter_drag = Some(SplitterDrag {
+                            side,
+                            start_x: f32::from(e.position.x),
+                            start_width,
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(if active { 3. } else { 2. }))
+                        .h(px(if active { 48. } else { 28. }))
+                        .rounded_full()
+                        .bg(rgb(if active { t.accent } else { t.edge })),
+                )
+        };
+        let show_right = !compact && (painting || browsing) && self.selection_page.is_none();
         div()
             .id("studio")
             .relative()
@@ -622,8 +654,8 @@ impl Render for Studio {
             .size_full()
             .flex()
             .flex_row()
+            .gap(px(0.))
             .p(px(8.))
-            .pl(px(if compact { 8. } else { 0. }))
             .bg(rgb(t.canvas))
             .text_color(rgb(t.ink))
             .text_size(px(14.))
@@ -678,7 +710,30 @@ impl Render for Studio {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if let Some(drag) = this.slider {
+                if let Some(drag) = this.splitter_drag {
+                    if event.dragging() {
+                        let x = f32::from(event.position.x);
+                        let delta = x - drag.start_x;
+                        let (next_l, next_r) = match drag.side {
+                            SplitSide::Left => layout::resolve_split(
+                                this.viewport.0 - 16.,
+                                drag.start_width + delta,
+                                this.right_pane_width,
+                            ),
+                            SplitSide::Right => layout::resolve_split(
+                                this.viewport.0 - 16.,
+                                this.left_pane_width,
+                                drag.start_width - delta,
+                            ),
+                        };
+                        this.left_pane_width = next_l;
+                        this.right_pane_width = next_r;
+                        this.sync_grid_layout(cx);
+                        cx.notify();
+                    } else {
+                        this.splitter_drag = None;
+                    }
+                } else if let Some(drag) = this.slider {
                     if event.dragging() {
                         this.set_channel(drag.channel, drag.value(event.position.x), cx);
                     } else {
@@ -689,6 +744,7 @@ impl Render for Studio {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    this.splitter_drag = None;
                     if let Some(drag) = this.slider.take() {
                         this.set_channel(drag.channel, drag.value(event.position.x), cx);
                     }
@@ -728,8 +784,25 @@ impl Render for Studio {
                     cx,
                 );
             }))
-            .when(!compact, |el| el.child(self.rail(cx)))
-            .child(workspace)
+            .when(!compact, |el| {
+                el.child(self.rail(left_w, cx)).child(splitter(
+                    "splitter-left",
+                    SplitSide::Left,
+                    left_w,
+                ))
+            })
+            .child(center_col)
+            .when(show_right, |el| {
+                el.child(splitter("splitter-right", SplitSide::Right, right_w))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(right_w))
+                            .h_full()
+                            .flex()
+                            .child(self.stage(cx, side.min(207.), true)),
+                    )
+            })
             .when(
                 self.lang_menu_open
                     && self.page == Page::Settings
@@ -757,6 +830,7 @@ impl Render for Studio {
                     self,
                     review::Review::Import(request),
                     compact,
+                    &self.review_toggle_focus,
                     &self.cancel_focus,
                     &self.confirm_focus,
                 )),
@@ -765,6 +839,7 @@ impl Render for Studio {
                     self,
                     review::Review::Change(change),
                     compact,
+                    &self.review_toggle_focus,
                     &self.cancel_focus,
                     &self.confirm_focus,
                 )),

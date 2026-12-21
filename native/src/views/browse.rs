@@ -1,7 +1,7 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn library_view(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn library_view(&self, pane_width: f32, height: f32, cx: &Context<Self>) -> Div {
         if let Some(review) = self.library_review_view(cx) {
             return review;
         }
@@ -20,8 +20,9 @@ impl Studio {
         } else {
             Vec::new()
         };
-        let short = crate::layout::compact(width, height) && height < 600.;
-        let columns = saved_grid::columns(width, height);
+        let short = crate::layout::compact(self.viewport.0, height) && height < 600.;
+        let thumb = self.thumb_size();
+        let columns = saved_grid::columns_for_pane(pane_width, thumb);
         let item_count = items.len();
         let mut filters = row().flex_wrap().gap(px(5.));
         for (id, title, filter) in [
@@ -109,7 +110,7 @@ impl Studio {
                     let indices = &items[saved_grid::row_span(r, columns, item_count)];
                     row()
                         .w_full()
-                        .h(px(saved_grid::ROW_STRIDE))
+                        .h(px(thumb.row_stride()))
                         .gap(px(saved_grid::GAP))
                         .items_start()
                         .children(indices.iter().filter_map(|&i| {
@@ -142,11 +143,12 @@ impl Studio {
                     return;
                 }
                 let base = scroll.0.borrow().base_handle.clone();
-                let Some(target) = saved_grid::key_target(
+                let Some(target) = saved_grid::key_target_for(
                     event.keystroke.key.as_str(),
                     -f32::from(base.offset().y),
                     f32::from(base.bounds().size.height),
                     item_count.div_ceil(columns),
+                    thumb,
                 ) else { return };
                 // A previously focused card may be recycled when moving far.
                 focus.focus(window, cx);
@@ -189,7 +191,8 @@ impl Studio {
                             .flex_none()
                             .gap(px(10.))
                             .child(heading(self.tr("My Icons")))
-                            .child(self.hint(total_label)),
+                            .child(self.hint(total_label))
+                            .child(self.thumb_size_selector(cx, "library-thumb")),
                     )
                     .child(
                         row()
@@ -298,6 +301,7 @@ impl Studio {
 
     fn library_card(&self, i: usize, icon: &LibraryIconView, cx: &Context<Self>) -> Div {
         let t = self.theme;
+        let thumb = self.thumb_size();
         let selected = if self.library_admin.selecting {
             self.library_admin.selected.contains(&icon.id)
         } else {
@@ -365,9 +369,11 @@ impl Studio {
             .gap(px(4.))
             .border_0()
             .aria_selected(selected)
-            .when_some(pic, |el, p| el.child(img(p).size(px(72.)).flex_none()))
+            .when_some(pic, |el, p| {
+                el.child(img(p).size(px(thumb.icon_size())).flex_none())
+            })
             .when(!icon.file_exists, |el| {
-                el.child(glyph(Glyph::Photo, t.dim, 40.))
+                el.child(glyph(Glyph::Photo, t.dim, thumb.icon_size() * 0.56))
             })
             .child(
                 label(title)
@@ -380,8 +386,8 @@ impl Studio {
             );
         column()
             .flex_none()
-            .w(px(saved_grid::CARD_WIDTH))
-            .h(px(saved_grid::CARD_HEIGHT))
+            .w(px(thumb.card_width()))
+            .h(px(thumb.card_height()))
             .p(px(7.))
             .gap(px(2.))
             .rounded(px(12.))
@@ -1084,9 +1090,22 @@ impl Studio {
                     settings.high_contrast_focus,
                 ))
                 .child(switch(
+                    "Decorative preview backdrop",
+                    Cmd::PreviewBackdrop,
+                    settings.show_preview_backdrop,
+                ))
+                .child(switch(
                     "Check for updates on startup",
                     Cmd::AutoCheckUpdates,
                     settings.auto_check_updates,
+                ))
+                .child(switch(
+                    "Make icons permanent (copy into folder)",
+                    Cmd::DefaultPermanentIcon,
+                    settings.default_copy_icon_to_folder,
+                ))
+                .child(self.hint(
+                    "Copies the .ico inside each painted folder so custom icons survive moves or app removal.",
                 ))
                 .child(self.divider())
                 .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
@@ -1102,7 +1121,47 @@ impl Studio {
                 ))
                 .child(
                     self.hint("Painting starts with selected folders only. Subfolders are opt-in."),
-                ),
+                )
+                .child(self.divider())
+                .child(label("Offline PNG Downloads").font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    row()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .child(self.hint(match self.community.offline_stats.as_ref() {
+                            Some(s) => format!(
+                                "{} PNG{} · {}",
+                                s.files,
+                                if s.files == 1 { "" } else { "s" },
+                                super::community_gallery::bytes_label(s.bytes)
+                            ),
+                            None => "Size not checked yet.".to_owned(),
+                        }))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(self.button(
+                                    cx,
+                                    "settings-refresh-pngs",
+                                    "Refresh size",
+                                    Cmd::RefreshOfflineStats,
+                                    Style::Ghost,
+                                    self.bridge.is_some(),
+                                ))
+                                .child(self.button(
+                                    cx,
+                                    "settings-open-pngs",
+                                    "Open folder",
+                                    Cmd::OpenOfflineFolder,
+                                    Style::Normal,
+                                    self.bridge.is_some(),
+                                )),
+                        ),
+                )
+                .child(self.hint(
+                    "Saved under your Data folder in offline_icons, organized by source and category.",
+                )),
             SettingsTab::Explorer => column()
                 .flex_none()
                 .gap(px(14.))
@@ -1164,7 +1223,9 @@ impl Studio {
             SettingsTab::About => column()
                 .flex_none()
                 .gap(px(14.))
-                .child(self.about_section(cx)),
+                .child(self.about_section(cx))
+                .child(self.divider())
+                .child(self.catalog_notices(cx)),
         };
         column()
             .flex_none()

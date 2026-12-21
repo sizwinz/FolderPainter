@@ -25,6 +25,14 @@ impl Studio {
                         self.open_editor_draft(copy.options, copy.assets, None, "", cx);
                     }
                 }
+                Cmd::ToggleReviewPermanent => {
+                    if let Some(Modal::Change(change)) = self.modal.as_mut()
+                        && let Change::Paint { portable, .. } = change.as_mut()
+                    {
+                        *portable = !*portable;
+                        self.portable = *portable;
+                    }
+                }
                 Cmd::ConfirmReview if matches!(self.modal, Some(Modal::Change(_))) => {
                     if let Some(Modal::Change(change)) = self.dismiss_modal(window, cx) {
                         // Perform exactly what the modal displayed, never the
@@ -305,11 +313,12 @@ impl Studio {
             Cmd::CancelLibraryReview => self.library_admin.review = None,
             Cmd::SelectVisibleLibraryIds(ids, columns) => {
                 let scroll = self.library.scroll.0.borrow().base_handle.clone();
-                let range = saved_grid::visible_span(
+                let range = saved_grid::visible_span_for(
                     -f32::from(scroll.offset().y),
                     f32::from(scroll.bounds().size.height),
                     columns,
                     ids.len(),
+                    self.thumb_size(),
                 );
                 self.select_library_ids(ids[range].to_vec(), cx);
             }
@@ -527,20 +536,28 @@ impl Studio {
             Cmd::Paint => {
                 if self.selection_page.is_none()
                     && !matches!(self.page, Page::History | Page::Settings)
-                    && self.can_change()
-                    && !self.showing_before
-                    && self.preview_ready()
-                    && let Some(t) = self.target.clone()
                 {
-                    self.review(
-                        Change::Paint {
-                            target: Box::new(t),
-                            choice: self.choice.clone(),
-                            portable: self.portable,
-                        },
-                        window,
-                        cx,
-                    );
+                    if self.target.is_none() {
+                        self.notice = Notice::Hint(
+                            "Choose a folder first before painting, or click Try on sample.".into(),
+                        );
+                        return;
+                    }
+                    if self.can_change()
+                        && !self.showing_before
+                        && self.preview_ready()
+                        && let Some(t) = self.target.clone()
+                    {
+                        self.review(
+                            Change::Paint {
+                                target: Box::new(t),
+                                choice: self.choice.clone(),
+                                portable: self.portable,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
             Cmd::Restore => {
@@ -614,9 +631,12 @@ impl Studio {
             Cmd::Theme(_)
             | Cmd::Language(_)
             | Cmd::FocusContrast
+            | Cmd::PreviewBackdrop
+            | Cmd::ThumbSize(_)
             | Cmd::AutoCheckUpdates
             | Cmd::SkipDuplicates
-            | Cmd::ImportRecursive => {
+            | Cmd::ImportRecursive
+            | Cmd::DefaultPermanentIcon => {
                 if matches!(cmd, Cmd::Language(_)) {
                     self.lang_menu_open = false;
                 }
@@ -627,6 +647,10 @@ impl Studio {
                     Cmd::FocusContrast => {
                         settings.high_contrast_focus = !settings.high_contrast_focus
                     }
+                    Cmd::PreviewBackdrop => {
+                        settings.show_preview_backdrop = !settings.show_preview_backdrop
+                    }
+                    Cmd::ThumbSize(code) => settings.thumbnail_size = code.into(),
                     Cmd::AutoCheckUpdates => {
                         settings.auto_check_updates = !settings.auto_check_updates
                     }
@@ -636,8 +660,13 @@ impl Studio {
                     Cmd::ImportRecursive => {
                         settings.default_import_recursive = !settings.default_import_recursive
                     }
+                    Cmd::DefaultPermanentIcon => {
+                        settings.default_copy_icon_to_folder = !settings.default_copy_icon_to_folder
+                    }
                     _ => unreachable!(),
                 }
+                let resize_thumb = matches!(cmd, Cmd::ThumbSize(_));
+                let sync_permanent = matches!(cmd, Cmd::DefaultPermanentIcon);
                 self.run(
                     "Saving preferences…",
                     false,
@@ -646,9 +675,19 @@ impl Studio {
                         b.save_settings(&settings)?;
                         Ok(settings)
                     },
-                    |this, s, _| this.settings = s,
+                    move |this, s, cx| {
+                        if sync_permanent {
+                            this.portable = s.default_copy_icon_to_folder;
+                        }
+                        this.settings = s;
+                        if resize_thumb {
+                            this.sync_grid_layout(cx);
+                        }
+                    },
                 );
             }
+            Cmd::OpenOfflineFolder => self.open_offline_png_folder(cx),
+            Cmd::RefreshOfflineStats => self.refresh_offline_stats(cx),
             Cmd::Reload => self.go(self.page, cx),
             Cmd::Reopen => self.open(cx),
             Cmd::DismissNotice => self.notice = Notice::Quiet,
@@ -690,7 +729,7 @@ impl Studio {
             {
                 self.library_admin.review = None;
             }
-            Cmd::ConfirmReview | Cmd::CancelReview => {}
+            Cmd::ConfirmReview | Cmd::CancelReview | Cmd::ToggleReviewPermanent => {}
         }
         cx.notify();
     }

@@ -36,7 +36,6 @@ pub(super) enum Section {
     #[default]
     Symbols,
     Packs,
-    Notices,
 }
 
 #[derive(Default)]
@@ -152,12 +151,10 @@ impl Studio {
                     this.pack_hub.collections = collections;
                 },
             ),
-            Section::Notices => {}
         }
     }
 
-    pub(super) fn resize_symbols(&mut self, width: f32, height: f32, cx: &mut Context<Self>) {
-        let grid = SymbolGrid::for_viewport(width, height);
+    pub(super) fn resize_symbols(&mut self, grid: SymbolGrid, cx: &mut Context<Self>) {
         if grid == self.symbols.grid {
             return;
         }

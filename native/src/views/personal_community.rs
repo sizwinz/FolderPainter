@@ -1,5 +1,7 @@
 use super::*;
-use crate::community_gallery::{preview_window, thumb_queue::ThumbQueue};
+#[cfg(test)]
+use crate::community_gallery::preview_window;
+use crate::community_gallery::thumb_queue::ThumbQueue;
 use folderpainter_core::native_bridge::community_gallery::{
     ThumbnailFailure,
     personal::{PersonalAccess, PersonalCatalog, PersonalPreview, PreviewRegion, Provider},
@@ -21,7 +23,6 @@ pub(crate) enum Action {
     Original(usize),
     OptIn(bool, bool),
     Retry,
-    Page(usize),
     Preview(usize),
     Keep,
 }
@@ -43,7 +44,8 @@ pub(crate) struct State {
     pub(super) query: Option<Entity<TextInput>>,
     notice: bool,
     sources: HashMap<Provider, SourceState>,
-    offset: usize,
+    scroll: gpui::ScrollHandle,
+    pub(crate) window: std::ops::Range<usize>,
     preview: Option<(Arc<PersonalPreview>, Picture)>,
     revision: u64,
     thumbs: ThumbQueue<TileId>,
@@ -124,7 +126,8 @@ impl Studio {
         state.provider = None;
         state.query = None;
         state.notice = false;
-        state.offset = 0;
+        state.window = 0..0;
+        state.scroll.set_offset(point(px(0.), px(0.)));
         state.preview = None;
         state.thumbs.reset_failures();
     }
@@ -199,48 +202,6 @@ impl Studio {
         })
         .detach();
         cx.notify();
-    }
-
-    fn observe_personal_tiles(&self, grid: Div, ids: Vec<TileId>, cx: &Context<Self>) -> Div {
-        let revision = self.personal_community.revision;
-        let active = self.personal_community.provider;
-        let lookahead = self
-            .personal_community
-            .source()
-            .and_then(|s| s.access)
-            .is_some_and(|a| a.nearby_previews);
-        let view = cx.weak_entity();
-        grid.on_children_prepainted(move |bounds, window, cx| {
-            let (visible, ahead) =
-                preview_window(&ids, &bounds, &window.content_mask().bounds, lookahead);
-            if !view
-                .read_with(cx, |this, _| {
-                    let state = &this.personal_community;
-                    this.page == Page::Community
-                        && state.provider == active
-                        && state.revision == revision
-                        && (state.thumbs.visible != visible || state.thumbs.ahead != ahead)
-                })
-                .unwrap_or(false)
-            {
-                return;
-            }
-            let view = view.clone();
-            cx.defer(move |cx| {
-                view.update(cx, |this, cx| {
-                    let state = &mut this.personal_community;
-                    if this.page != Page::Community
-                        || state.provider != active
-                        || state.revision != revision
-                    {
-                        return;
-                    }
-                    state.update_visibility(visible, ahead);
-                    this.pump_personal_thumbnails(cx);
-                })
-                .ok();
-            });
-        })
     }
 
     fn pump_personal_thumbnails(&mut self, cx: &mut Context<Self>) {
@@ -360,7 +321,10 @@ impl Studio {
             cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
                     this.close_personal_thumbnails();
-                    this.personal_community.offset = 0;
+                    this.personal_community.window = 0..0;
+                    this.personal_community
+                        .scroll
+                        .set_offset(point(px(0.), px(0.)));
                     this.personal_community.preview = None;
                     cx.notify();
                 }
@@ -433,18 +397,6 @@ impl Studio {
                     cx.notify();
                 } else {
                     self.load_personal_source(provider, cx);
-                }
-            }
-            Action::Page(offset) => {
-                if state
-                    .source()
-                    .and_then(|src| src.catalog.as_ref())
-                    .is_some_and(|catalog| offset < catalog.items.len())
-                {
-                    state.offset = offset;
-                    state.preview = None;
-                    self.close_personal_thumbnails();
-                    cx.notify();
                 }
             }
             Action::Preview(index) if permitted => {
@@ -761,48 +713,31 @@ impl Studio {
             return panel.child(self.hint("No matching icons. Try another name."));
         }
         let grid = self.community.grid;
-        let offset = state
-            .offset
-            .min((items.len() - 1) / grid.capacity * grid.capacity);
-        let end = (offset + grid.capacity).min(items.len());
-        panel = panel.child(
-            row()
-                .justify_between()
-                .flex_wrap()
-                .child(self.hint(format!("{}–{} of {} icons", offset + 1, end, items.len())))
-                .when(offset > 0 || end < items.len(), |el| {
-                    el.child(
-                        row()
-                            .child(self.personal_control(
-                                cx,
-                                "personal-prev",
-                                "Previous",
-                                Action::Page(offset.saturating_sub(grid.capacity)),
-                                Style::Ghost,
-                                offset > 0,
-                            ))
-                            .child(self.personal_control(
-                                cx,
-                                "personal-next",
-                                "Next",
-                                Action::Page(end),
-                                Style::Ghost,
-                                end < items.len(),
-                            )),
-                    )
-                }),
-        );
+        let total = items.len();
+        let columns = usize::from(grid.columns).max(1);
+        let thumb = self.thumb_size();
+        let row_pitch = thumb.community_row_pitch();
+        let render_range = if state.window.is_empty() {
+            0..(columns * 4).min(total)
+        } else {
+            state.window.start.min(total)..state.window.end.min(total)
+        };
+        let start_row = render_range.start / columns;
+        panel = panel.child(self.hint(format!("{total} icons")));
         let t = self.theme;
-        let ids = items[offset..end]
-            .iter()
-            .map(|&(index, _)| (provider, index))
-            .collect();
+        let all_ids: Vec<TileId> = items.iter().map(|&(index, _)| (provider, index)).collect();
+        let lookahead = access.nearby_previews;
+        let revision = state.revision;
         let tiles = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(start_row as f32 * row_pitch))
             .grid()
             .grid_cols(grid.columns)
             .gap(px(layout::COMMUNITY_GAP))
             .w_full()
-            .children(items[offset..end].iter().map(|&(index, item)| {
+            .children(items[render_range].iter().map(|&(index, item)| {
                 let key = (provider, index);
                 let selection = state
                     .preview
@@ -815,7 +750,7 @@ impl Studio {
                 let mut tile = column()
                     .min_w_0()
                     .w_full()
-                    .h(px(layout::COMMUNITY_TILE_HEIGHT))
+                    .h(px(self.thumb_size().community_tile_height()))
                     .items_center()
                     .rounded(px(10.))
                     .border_1()
@@ -859,7 +794,7 @@ impl Studio {
                         .px(px(4.))
                         .child(
                             div()
-                                .size(px(57.))
+                                .size(px(self.thumb_size().community_icon_size()))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -877,33 +812,93 @@ impl Studio {
                         ),
                     );
                 if selected {
+                    let compact_actions = self.thumb_size() == saved_grid::ThumbSize::Small;
+                    let save_label = format!("Save {} to My Icons", item.name());
+                    let orig_label = format!("View original {}", item.name());
+                    let save_btn = if compact_actions {
+                        self.action(
+                            cx,
+                            ("personal-keep", index),
+                            save_label.clone(),
+                            Cmd::PersonalCommunity(Action::Keep),
+                            self.busy.is_none(),
+                        )
+                        .size(px(26.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .tooltip(super::symbols_grid::caption(save_label, t))
+                        .when(self.busy.is_none(), |el| {
+                            el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if !event.is_held
+                                    && !event.keystroke.modifiers.modified()
+                                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                {
+                                    this.command_personal_community(Action::Keep, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                        })
+                        .child(glyph(Glyph::Save, t.ink, 14.))
+                    } else {
+                        self.personal_control(
+                            cx,
+                            ("personal-keep", index),
+                            "Save",
+                            Action::Keep,
+                            Style::Ghost,
+                            true,
+                        )
+                        .h(px(28.))
+                        .aria_label(save_label)
+                    };
+                    let orig_btn = if compact_actions {
+                        self.action(
+                            cx,
+                            ("personal-original", index),
+                            orig_label.clone(),
+                            Cmd::PersonalCommunity(Action::Original(index)),
+                            self.busy.is_none(),
+                        )
+                        .size(px(26.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .tooltip(super::symbols_grid::caption(orig_label, t))
+                        .when(self.busy.is_none(), |el| {
+                            el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if !event.is_held
+                                    && !event.keystroke.modifiers.modified()
+                                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                {
+                                    this.command_personal_community(Action::Original(index), cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                        })
+                        .child(glyph(Glyph::External, t.ink, 14.))
+                    } else {
+                        self.personal_control(
+                            cx,
+                            ("personal-original", index),
+                            "Original",
+                            Action::Original(index),
+                            Style::Ghost,
+                            true,
+                        )
+                        .h(px(28.))
+                        .aria_label(orig_label)
+                    };
                     tile = tile.child(
                         row()
-                            .gap(px(2.))
-                            .child(
-                                self.personal_control(
-                                    cx,
-                                    ("personal-keep", index),
-                                    "Save",
-                                    Action::Keep,
-                                    Style::Ghost,
-                                    true,
-                                )
-                                .h(px(28.))
-                                .aria_label(format!("Save {} to My Icons", item.name())),
-                            )
-                            .child(
-                                self.personal_control(
-                                    cx,
-                                    ("personal-original", index),
-                                    "Original",
-                                    Action::Original(index),
-                                    Style::Ghost,
-                                    true,
-                                )
-                                .h(px(28.))
-                                .aria_label(format!("View original {}", item.name())),
-                            ),
+                            .justify_center()
+                            .gap(px(if compact_actions { 4. } else { 2. }))
+                            .child(save_btn)
+                            .child(orig_btn),
                     );
                 } else if image.is_none() {
                     tile = tile.child(
@@ -919,7 +914,112 @@ impl Studio {
                 }
                 tile
             }));
-        panel.child(self.observe_personal_tiles(tiles, ids, cx))
+        let view = cx.weak_entity();
+        let scroll = state.scroll.clone();
+        let spacer_h = (total.div_ceil(columns) as f32 * row_pitch - layout::COMMUNITY_GAP).max(0.);
+        let spacer = div().relative().w_full().h(px(spacer_h)).child(tiles);
+        let measured_grid = div()
+            .flex_none()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(grid) = bounds.first() else {
+                    return;
+                };
+                let clip = window.content_mask().bounds;
+                let (vis, ahead) = crate::community_gallery::virtual_window(
+                    f32::from(clip.top() - grid.top()),
+                    f32::from(clip.size.height),
+                    row_pitch,
+                    columns,
+                    total,
+                    lookahead,
+                );
+                let next_render = vis.start..ahead.end.max(vis.end);
+                let keep_start = vis.start.saturating_sub(columns * 2);
+                let keep_end = next_render.end.saturating_add(columns * 2).min(total);
+                let vis_ids: Vec<TileId> = all_ids[vis].to_vec();
+                let ahead_ids: Vec<TileId> = all_ids[ahead].to_vec();
+                let keep_ids: Vec<TileId> = all_ids[keep_start..keep_end].to_vec();
+                if !view
+                    .read_with(cx, |this, _| {
+                        let state = &this.personal_community;
+                        this.page == Page::Community
+                            && state.provider == Some(provider)
+                            && state.revision == revision
+                            && (state.window != next_render
+                                || state.thumbs.visible != vis_ids
+                                || state.thumbs.ahead != ahead_ids)
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    view.update(cx, |this, cx| {
+                        let state = &mut this.personal_community;
+                        if this.page != Page::Community
+                            || state.provider != Some(provider)
+                            || state.revision != revision
+                        {
+                            return;
+                        }
+                        state.window = next_render;
+                        state.images.retain(|k, _| keep_ids.contains(k));
+                        state.update_visibility(vis_ids, ahead_ids);
+                        this.pump_personal_thumbnails(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                });
+            })
+            .child(spacer);
+        let rows = total.div_ceil(columns);
+        let key_scroll = scroll.clone();
+        let grid_el = div()
+            .id("personal-icon-grid")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .role(Role::List)
+            .focusable()
+            .tab_index(0)
+            .aria_label(provider.label())
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let Some(target_row) = saved_grid::key_target_stride(
+                    event.keystroke.key.as_str(),
+                    -f32::from(key_scroll.offset().y),
+                    f32::from(key_scroll.bounds().size.height),
+                    rows,
+                    row_pitch,
+                ) else {
+                    return;
+                };
+                let limit = f32::from(key_scroll.max_offset().y).max(0.);
+                let y = (target_row as f32 * row_pitch).clamp(0., limit);
+                key_scroll.set_offset(point(key_scroll.offset().x, px(-y)));
+                window.refresh();
+                cx.stop_propagation();
+            }))
+            .child(measured_grid);
+        column()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .gap(px(10.))
+            .child(panel)
+            .child(self.divider())
+            .child(grid_scrollbar::viewport(
+                grid_el,
+                state.scroll.clone(),
+                "personal-icons-scrollbar",
+                t,
+            ))
     }
 }
 

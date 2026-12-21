@@ -335,6 +335,21 @@ pub struct TrackedDesign {
 }
 
 impl Target {
+    #[cfg(test)]
+    pub(crate) fn for_test(roots: Vec<PathBuf>) -> Self {
+        let folders = roots.len();
+        Self {
+            roots,
+            recursive: false,
+            folders,
+            skipped: 0,
+            fingerprint: "test".into(),
+            current_png: None,
+            design_json: None,
+            saved_source: None,
+        }
+    }
+
     pub fn load(
         b: &NativeBridge,
         mut roots: Vec<PathBuf>,

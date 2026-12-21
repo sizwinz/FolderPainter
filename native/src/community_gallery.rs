@@ -2,7 +2,7 @@
 //! stickers, built-in artwork, and local .folderpack archives.
 use super::*;
 use folderpainter_core::native_bridge::community_gallery as source;
-use gpui::{Div, Focusable};
+use gpui::{Focusable, point};
 use std::{
     collections::HashMap,
     sync::{
@@ -17,7 +17,6 @@ use thumb_queue::ThumbQueue;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     SelectGroup(Option<source::Group>),
-    Page(usize),
     ToggleDownloaded,
     ClearSearch,
     ReloadLocal,
@@ -29,6 +28,7 @@ pub(super) enum Action {
     RetrySelected,
     SaveOffline,
     SaveToLibrary,
+    SavePng,
     Source,
     License,
     ArtworkSource,
@@ -45,12 +45,15 @@ pub(super) struct CommunityGallery {
     pub group: Option<source::Group>,
     pub downloaded_only: bool,
     pub page: Option<source::CatalogPage>,
+    pub offline_stats: Option<source::OfflinePngStats>,
     pub images: std::collections::HashMap<&'static str, Picture>,
     pub selected: Option<&'static str>,
     pub review: Option<Review>,
     pub load: Option<Task<()>>,
     pub error: Option<String>,
     pub grid: layout::CommunityGrid,
+    pub scroll: gpui::ScrollHandle,
+    pub window: std::ops::Range<usize>,
     thumbs: ThumbQueue,
     permits: HashMap<&'static str, Arc<AtomicBool>>,
     thumb_timer: Option<Task<()>>,
@@ -80,19 +83,23 @@ impl CommunityGallery {
         });
         cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if this.in_community() {
-                this.load_community_page(0, matches!(event, InputEvent::Changed), cx);
+                this.community.scroll.set_offset(point(px(0.), px(0.)));
+                this.load_community_page(matches!(event, InputEvent::Changed), cx);
             }
         })
         .detach();
         Self {
             query,
             grid,
+            scroll: gpui::ScrollHandle::default(),
+            window: 0..0,
             thumbs: Default::default(),
             permits: Default::default(),
             thumb_timer: None,
             group: None,
             downloaded_only: false,
             page: None,
+            offline_stats: None,
             images: Default::default(),
             selected: None,
             review: None,
@@ -138,15 +145,65 @@ impl Studio {
         self.community.load = None;
     }
 
+    pub(super) fn refresh_offline_stats(&mut self, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let job = cx.background_spawn(async move { bridge.offline_png_stats() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(stats) = job.await {
+                this.update(cx, |this, cx| {
+                    this.community.offline_stats = Some(stats);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_offline_png_folder(&mut self, cx: &mut Context<Self>) {
+        self.run(
+            "Opening offline PNG folder…",
+            false,
+            cx,
+            |bridge| {
+                let path = bridge.ensure_offline_png_dir()?;
+                #[cfg(windows)]
+                std::process::Command::new("explorer.exe")
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|e| format!("Couldn't open folder: {e}"))?;
+                #[cfg(target_os = "macos")]
+                std::process::Command::new("open")
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|e| format!("Couldn't open folder: {e}"))?;
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                std::process::Command::new("xdg-open")
+                    .arg(&path)
+                    .spawn()
+                    .map_err(|e| format!("Couldn't open folder: {e}"))?;
+                Ok(path)
+            },
+            |this, path, cx| {
+                this.notice = Notice::Hint(format!("Opened {}", path.display()));
+                this.refresh_offline_stats(cx);
+            },
+        );
+    }
+
     pub(super) fn open_community(&mut self, cx: &mut Context<Self>) {
         #[cfg(feature = "personal-community-testing")]
         self.preload_personal_catalogs(cx);
+        self.refresh_offline_stats(cx);
         if !self.in_community() {
             return;
         }
         self.community.review = None;
         self.community.thumbs.reset_failures();
-        self.load_community_page(0, false, cx);
+        self.community.scroll.set_offset(point(px(0.), px(0.)));
+        self.load_community_page(false, cx);
     }
 
     pub(super) fn resize_community(&mut self, grid: layout::CommunityGrid, cx: &mut Context<Self>) {
@@ -155,61 +212,60 @@ impl Studio {
             return;
         }
         self.community.grid = grid;
+        self.community.window = 0..0;
         #[cfg(feature = "personal-community-testing")]
-        self.close_personal_thumbnails();
-        if self.in_community() && previous.capacity != grid.capacity {
-            let offset = self.community_offset() / grid.capacity * grid.capacity;
-            self.load_community_page(offset, false, cx);
-        } else if self.page == Page::Community {
+        {
+            self.personal_community.window = 0..0;
+            self.close_personal_thumbnails();
+        }
+        if self.page == Page::Community {
             cx.notify();
         }
     }
 
-    /// The grid's immediate children must correspond 1:1 to page.items.
-    /// GPUI reports layout bounds after ancestor scroll offsets; content_mask
-    /// clips to the actual scrollable area (not merely the window size).
-    pub(super) fn observe_community_tiles(&self, grid: Div, cx: &Context<Self>) -> Div {
-        let s = &self.community;
-        let Some(page) = s.page.as_ref() else {
-            return grid;
-        };
-        if s.downloaded_only || page.access.hidden {
-            return grid;
+    pub(super) fn community_revision(&self) -> u64 {
+        self.community.revision
+    }
+
+    pub(super) fn community_window_changed(
+        &self,
+        revision: u64,
+        render_range: &std::ops::Range<usize>,
+        visible: &[&'static str],
+        ahead: &[&'static str],
+        fetch: bool,
+    ) -> bool {
+        self.community.revision == revision
+            && (&self.community.window != render_range
+                || (fetch
+                    && (self.community.thumbs.visible != visible
+                        || self.community.thumbs.ahead != ahead)))
+    }
+
+    pub(super) fn update_community_window(
+        &mut self,
+        revision: u64,
+        render_range: std::ops::Range<usize>,
+        visible: Vec<&'static str>,
+        ahead: Vec<&'static str>,
+        fetch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.in_community() || self.community.revision != revision {
+            return;
         }
-        let ids: Vec<_> = page.items.iter().map(|a| a.id).collect();
-        let revision = s.revision;
-        let view = cx.weak_entity();
-        grid.on_children_prepainted(move |bounds, window, cx| {
-            let clip = window.content_mask().bounds;
-            let (visible, ahead) = preview_window(&ids, &bounds, &clip, true);
-            if !view
-                .read_with(cx, |this, _| {
-                    this.community.revision == revision
-                        && (this.community.thumbs.visible != visible
-                            || this.community.thumbs.ahead != ahead)
-                })
-                .unwrap_or(false)
-            {
-                return;
+        self.community.window = render_range;
+        if fetch {
+            self.community.thumbs.visible = visible;
+            self.community.thumbs.ahead = ahead;
+            for (id, permit) in &self.community.permits {
+                if !self.community.thumbs.contains(id) {
+                    permit.store(false, Ordering::Release);
+                }
             }
-            let view = view.clone();
-            cx.defer(move |cx| {
-                view.update(cx, |this, cx| {
-                    if !this.in_community() || this.community.revision != revision {
-                        return;
-                    }
-                    this.community.thumbs.visible = visible;
-                    this.community.thumbs.ahead = ahead;
-                    for (id, permit) in &this.community.permits {
-                        if !this.community.thumbs.contains(id) {
-                            permit.store(false, Ordering::Release);
-                        }
-                    }
-                    this.pump_community_thumbnails(cx);
-                })
-                .ok();
-            });
-        })
+            self.pump_community_thumbnails(cx);
+        }
+        cx.notify();
     }
 
     fn pump_community_thumbnails(&mut self, cx: &mut Context<Self>) {
@@ -284,7 +340,7 @@ impl Studio {
         }
     }
 
-    fn load_community_page(&mut self, offset: usize, debounce: bool, cx: &mut Context<Self>) {
+    fn load_community_page(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge.clone() else {
             self.community.error =
                 Some("Open your local FolderPainter profile before browsing.".into());
@@ -293,7 +349,7 @@ impl Studio {
         };
         self.community.revision = self.community.revision.wrapping_add(1);
         let revision = self.community.revision;
-        let page_size = self.community.grid.capacity;
+        self.community.window = 0..0;
         self.community.revoke_all();
         self.community.thumb_timer = None;
         let q = self.community.query.read(cx).value().to_string();
@@ -311,9 +367,9 @@ impl Studio {
                     let mut page = bridge.community_gallery_page_sized(
                         group,
                         &q,
-                        offset,
+                        0,
                         downloaded_only,
-                        page_size,
+                        source::MAX_PAGE_SIZE,
                     )?;
                     let mut images = std::collections::HashMap::new();
                     for item in &mut page.items {
@@ -348,10 +404,6 @@ impl Studio {
             .ok();
         }));
         cx.notify();
-    }
-
-    fn community_offset(&self) -> usize {
-        self.community.page.as_ref().map_or(0, |page| page.offset)
     }
 
     pub(super) fn browse_selection_ready(&self) -> bool {
@@ -427,7 +479,8 @@ impl Studio {
                 } else {
                     Notice::Good(summary)
                 };
-                this.load_community_page(this.community_offset(), false, cx);
+                this.load_community_page(false, cx);
+                this.refresh_offline_stats(cx);
             },
         );
     }
@@ -452,22 +505,24 @@ impl Studio {
                 self.community.group = group;
                 self.community.selected = None;
                 self.community.review = None;
-                self.load_community_page(0, false, cx);
+                self.community.scroll.set_offset(point(px(0.), px(0.)));
+                self.load_community_page(false, cx);
             }
-            Action::Page(offset) => self.load_community_page(offset, false, cx),
             Action::ToggleDownloaded => {
                 self.community.downloaded_only = !self.community.downloaded_only;
-                self.load_community_page(0, false, cx);
+                self.community.scroll.set_offset(point(px(0.), px(0.)));
+                self.load_community_page(false, cx);
             }
             Action::ClearSearch => {
                 self.community
                     .query
                     .update(cx, |field, cx| field.set_value("", cx));
-                self.load_community_page(0, false, cx);
+                self.community.scroll.set_offset(point(px(0.), px(0.)));
+                self.load_community_page(false, cx);
             }
             Action::ReloadLocal => {
                 self.community.thumbs.reset_failures();
-                self.load_community_page(self.community_offset(), false, cx);
+                self.load_community_page(false, cx);
             }
             Action::LearnMore => self.community.review = Some(Review::LearnMore),
             Action::ShowOnline if !online => self.run(
@@ -479,7 +534,8 @@ impl Studio {
                 },
                 |this, settings, cx| {
                     this.settings = settings;
-                    this.load_community_page(this.community_offset(), false, cx);
+                    this.load_community_page(false, cx);
+                    this.refresh_offline_stats(cx);
                 },
             ),
             Action::Dismiss => self.community.review = None,
@@ -540,6 +596,27 @@ impl Studio {
                     );
                 }
             }
+            Action::SavePng if !loading => {
+                if let Some(item) = self.community.selection()
+                    && (self.community.images.contains_key(item.id) || online)
+                {
+                    let id = item.id;
+                    self.run(
+                        "Saving offline PNG…",
+                        false,
+                        cx,
+                        move |bridge| bridge.save_community_png(id),
+                        |this, path, cx| {
+                            let label = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            this.notice = Notice::Good(format!("Saved offline PNG: {label}"));
+                            this.refresh_offline_stats(cx);
+                        },
+                    );
+                }
+            }
             Action::Source => cx.open_url(source::SAMEERA_SOURCE),
             Action::License => cx.open_url(source::SAMEERA_LICENSE),
             Action::ArtworkSource => {
@@ -553,9 +630,37 @@ impl Studio {
     }
 }
 
+/// Return visible item indices plus (optionally) one following row for a
+/// continuously scrolled virtual grid.
+pub(super) fn virtual_window(
+    top: f32,
+    height: f32,
+    row_pitch: f32,
+    columns: usize,
+    total: usize,
+    allow_nearby: bool,
+) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    if total == 0 || columns == 0 || height <= 0. || row_pitch <= 0. {
+        return (0..0, 0..0);
+    }
+    let total_rows = total.div_ceil(columns);
+    let first_row = (top.max(0.) / row_pitch).floor() as usize;
+    let end_row = ((top.max(0.) + height) / row_pitch).ceil() as usize;
+    let vis_start = first_row.min(total_rows);
+    let vis_end = end_row.min(total_rows);
+    let visible = (vis_start * columns).min(total)..(vis_end * columns).min(total);
+    let ahead = if allow_nearby && vis_end < total_rows {
+        (vis_end * columns).min(total)..((vis_end + 1) * columns).min(total)
+    } else {
+        0..0
+    };
+    (visible, ahead)
+}
+
 /// Return the clipped, visible tiles plus (optionally) exactly one following
 /// grid row. Never start speculative work for a fully hidden grid, an empty
 /// mask, another page or horizontally clipped columns.
+#[cfg(test)]
 pub(super) fn preview_window<Id: Copy>(
     ids: &[Id],
     bounds: &[Bounds<Pixels>],
@@ -649,5 +754,23 @@ mod thumb_geometry_tests {
             preview_window(&ids[4..], &b[4..], &clip, true),
             (vec![], vec![])
         );
+    }
+
+    #[test]
+    fn virtual_window_tracks_visible_rows_and_single_ahead_row_only() {
+        let (vis, ahead) = virtual_window(150., 440., 148., 5, 1720, true);
+        assert_eq!(vis, 5..20);
+        assert_eq!(ahead, 20..25);
+
+        let (vis_no_ahead, ahead_off) = virtual_window(150., 440., 148., 5, 1720, false);
+        assert_eq!(vis_no_ahead, 5..20);
+        assert_eq!(ahead_off, 0..0);
+
+        let (vis_tail, ahead_tail) = virtual_window(148. * 13., 200., 148., 5, 70, true);
+        assert_eq!(vis_tail, 65..70);
+        assert_eq!(ahead_tail, 0..0);
+
+        assert_eq!(virtual_window(0., 0., 148., 5, 70, true), (0..0, 0..0));
+        assert_eq!(virtual_window(0., 400., 148., 5, 0, true), (0..0, 0..0));
     }
 }

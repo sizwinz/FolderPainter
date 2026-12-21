@@ -43,6 +43,17 @@ impl Profile {
         self.restore_workspace
     }
 
+    pub(super) fn is_portable(&self) -> bool {
+        #[cfg(feature = "installed-shell")]
+        {
+            self.paths.portable_ini_path.is_some()
+        }
+        #[cfg(not(feature = "installed-shell"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn open(self) -> Result<NativeBridge, String> {
         #[cfg(feature = "installed-shell")]
         {

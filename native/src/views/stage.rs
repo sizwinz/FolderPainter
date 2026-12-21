@@ -1,90 +1,118 @@
 use super::*;
 
 impl Studio {
-    pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn rail(&self, width: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let item = |page: Page, icon: Glyph| {
-            let on = self.page == page;
-            let title = self.tr(page.name());
-            self.action(cx, page.name(), title, Cmd::Go(page), self.bridge.is_some())
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .w(px(62.))
-                .h(px(53.))
-                .when(on, |e| e.bg(rgb(t.soft)))
-                .aria_selected(on)
-                .tooltip(super::symbols_grid::caption(title.into(), t))
-                .child(glyph(icon, if on { t.ink } else { t.dim }, 20.))
-                .child(
-                    self.hint(title)
-                        .max_w(px(58.))
-                        .truncate()
-                        .text_size(px(11.))
-                        .line_height(px(14.)),
-                )
-        };
-        column()
-            .items_center()
-            .w(px(72.))
-            .h_full()
-            .flex_none()
-            .py(px(10.))
-            .gap(px(8.))
-            .child(img(self.logo.clone()).size(px(33.)).flex_none())
-            .child(div().w(px(35.)).h(px(1.)).my(px(6.)).bg(rgb(t.edge)))
-            .child(
+        let nav_item =
+            |id: &'static str, title: &'static str, page: Page, icon: Glyph, on: bool| {
+                let target_page = if page == Page::Packs {
+                    Page::Community
+                } else {
+                    page
+                };
                 self.action(
                     cx,
-                    "home",
-                    self.tr("Back to Colors"),
-                    Cmd::Go(Page::Colors),
-                    true,
+                    id,
+                    self.tr(title),
+                    Cmd::Go(target_page),
+                    self.bridge.is_some() || matches!(page, Page::Colors | Page::Create),
                 )
+                .w_full()
+                .h(px(38.))
+                .px(px(11.))
                 .flex()
                 .items_center()
-                .justify_center()
-                .size(px(44.))
-                .rounded(px(12.))
-                .bg(rgb(t.surface))
-                .border_color(rgb(if matches!(self.page, Page::Colors | Page::Create) {
-                    t.hover
-                } else {
-                    t.edge
-                }))
-                .child(img(self.before_image().clone()).size(px(31.))),
-            )
-            .child(
-                self.icon_button(
-                    cx,
-                    "add-target",
-                    if self.target.is_some() {
-                        self.tr("Add folders")
-                    } else {
-                        self.tr("Choose Folder")
-                    },
-                    Glyph::Add,
-                    Cmd::Pick(if self.target.is_some() {
-                        Pick::AddDestinations
-                    } else {
-                        Pick::Destination
-                    }),
-                    self.bridge.is_some(),
+                .gap(px(10.))
+                .rounded(px(10.))
+                .when(on, |e| e.bg(rgb(t.soft)).border_color(rgb(t.edge)))
+                .aria_selected(on)
+                .child(glyph(icon, if on { t.accent } else { t.dim }, 18.))
+                .child(
+                    label(self.tr(title))
+                        .text_size(px(13.5))
+                        .font_weight(if on {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(if on { t.ink } else { t.dim }))
+                        .truncate(),
                 )
-                .size(px(42.))
-                .border_color(rgb(t.edge)),
+            };
+        column()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .p(px(12.))
+            .gap(px(4.))
+            .bg(rgb(t.panel))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rgb(t.edge))
+            .child(
+                row()
+                    .px(px(6.))
+                    .py(px(6.))
+                    .gap(px(10.))
+                    .child(img(self.logo.clone()).size(px(28.)).flex_none())
+                    .child(
+                        label("FolderPainter")
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
             )
+            .child(self.divider().my(px(6.)))
+            .child(nav_item(
+                "nav-colors",
+                Page::Colors.name(),
+                Page::Colors,
+                Glyph::Paint,
+                self.page == Page::Colors,
+            ))
+            .child(nav_item(
+                "nav-create",
+                Page::Create.name(),
+                Page::Create,
+                Glyph::Create,
+                self.page == Page::Create,
+            ))
+            .child(nav_item(
+                "nav-library",
+                Page::Library.name(),
+                Page::Library,
+                Glyph::Library,
+                self.page == Page::Library,
+            ))
+            .child(nav_item(
+                "nav-packs",
+                Page::Packs.name(),
+                Page::Packs,
+                Glyph::Packs,
+                matches!(self.page, Page::Packs | Page::Community | Page::Gallery),
+            ))
             .child(div().flex_1())
-            .child(item(Page::History, Glyph::History))
-            .child(item(Page::Settings, Glyph::Settings))
+            .child(self.divider().my(px(6.)))
+            .child(nav_item(
+                "nav-history",
+                Page::History.name(),
+                Page::History,
+                Glyph::History,
+                self.page == Page::History,
+            ))
+            .child(nav_item(
+                "nav-settings",
+                Page::Settings.name(),
+                Page::Settings,
+                Glyph::Settings,
+                self.page == Page::Settings,
+            ))
     }
 
     fn target_name(&self) -> String {
         self.target
             .as_ref()
-            .map_or_else(|| self.tr("Sample folder").to_owned(), Target::name)
+            .map_or_else(|| self.tr("No folder selected").to_owned(), Target::name)
     }
 
     fn tabs(&self, cx: &Context<Self>, compact: bool) -> Div {
@@ -188,15 +216,21 @@ impl Studio {
             } else {
                 self.tr("Review & paint").into()
             };
-            self.button(
-                cx,
-                "paint",
-                name,
-                Cmd::Paint,
-                Style::Primary,
-                self.can_change() && self.preview_ready() && !self.showing_before,
-            )
-            .aria_keyshortcuts("Control+Enter")
+            let enabled = self.can_change() && self.preview_ready() && !self.showing_before;
+            let disabled_tip = if self.showing_before {
+                Some("Switch back to Preview to paint.")
+            } else if !self.preview_ready() {
+                Some("Finish loading the preview or exit placement editing to paint.")
+            } else if !self.can_change() {
+                Some("Wait for the current operation to finish.")
+            } else {
+                None
+            };
+            self.button(cx, "paint", name, Cmd::Paint, Style::Primary, enabled)
+                .when_some(disabled_tip, |b, tip| {
+                    b.tooltip(super::symbols_grid::caption(tip.into(), self.theme))
+                })
+                .aria_keyshortcuts("Control+Enter")
         } else {
             self.button(
                 cx,
@@ -579,6 +613,7 @@ impl Studio {
     }
 
     pub(super) fn stage(&self, cx: &Context<Self>, side: f32, narrow: bool) -> Div {
+        let t = self.theme;
         let choose_art = !self.browse_selection_ready();
         let before = if self.target.as_ref().is_some_and(Target::multiple) {
             "Current icon · first folder"
@@ -592,7 +627,59 @@ impl Studio {
         let title = self
             .target
             .as_ref()
-            .map_or_else(|| "Projects".to_owned(), Target::name);
+            .map_or_else(|| "Preview".to_owned(), Target::name);
+        let top_target = column()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(t.edge))
+            .child(
+                row()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.))
+                            .child(label(self.target_name()).text_size(px(13.)).truncate())
+                            .child(
+                                self.hint(self.target.as_ref().map_or_else(
+                                    || "Choose folder(s) to paint".to_owned(),
+                                    Target::scope,
+                                ))
+                                .text_size(px(11.5))
+                                .truncate(),
+                            ),
+                    )
+                    .when(self.target.is_some(), |el| {
+                        el.child(self.icon_button(
+                            cx,
+                            "add-target",
+                            self.tr("Add folders"),
+                            Glyph::Add,
+                            Cmd::Pick(Pick::AddDestinations),
+                            self.bridge.is_some(),
+                        ))
+                    }),
+            )
+            .when(self.target.is_none(), |el| {
+                el.child(
+                    self.button(
+                        cx,
+                        "stage-choose-folder",
+                        self.tr("Choose Folder"),
+                        Cmd::Pick(Pick::Destination),
+                        Style::Normal,
+                        self.bridge.is_some(),
+                    )
+                    .w_full()
+                    .aria_keyshortcuts("Control+O"),
+                )
+            });
         let mut scene = column()
             .gap(px(0.))
             .size_full()
@@ -606,8 +693,8 @@ impl Studio {
             )
             .child(
                 heading(title)
-                    .text_size(px(if narrow { 23. } else { 33. }))
-                    .line_height(px(if narrow { 32. } else { 41. }))
+                    .text_size(px(if narrow { 21. } else { 28. }))
+                    .line_height(px(if narrow { 28. } else { 36. }))
                     .w_full()
                     .text_center()
                     .truncate(),
@@ -626,26 +713,31 @@ impl Studio {
                 .truncate(),
             );
         if self.target.is_none() && !choose_art {
-            scene = scene.child(div().mt(px(18.)).child(self.sample_tools(cx)));
+            scene = scene.child(div().mt(px(14.)).child(self.sample_tools(cx)));
         }
         let mut area = column()
-            .gap(px(0.))
+            .gap(px(12.))
             .flex_1()
             .h_full()
             .min_h_0()
-            .px(px(if narrow { 15. } else { 24. }))
-            .pb(px(17.))
+            .p(px(14.))
+            .bg(rgb(t.panel))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rgb(t.edge))
+            .child(top_target)
             .child(scene.flex_1().min_h_0());
         if let Some(target) = &self.target {
             area = area.child(self.scope_controls(cx, target));
         } else {
             area = area.child(
                 self.hint("Drop one or more folders here when you’re ready.")
+                    .text_size(px(12.))
                     .text_center()
                     .flex_none(),
             );
         }
-        area
+        area.child(self.primary_action(cx).w_full())
     }
 
     fn compact_gallery_stage(&self, cx: &Context<Self>) -> Div {
