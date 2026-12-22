@@ -1,6 +1,6 @@
 [package]
 name = "folderpainter-native"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -34,8 +34,10 @@ installed-shell = []
 personal-community-testing = ["folderpainter-core/personal-community-testing"]
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "=0.6.2"
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

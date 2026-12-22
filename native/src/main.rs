@@ -9,6 +9,7 @@ compile_error!(
 );
 
 mod community_gallery;
+mod design_history;
 mod emoji_picker;
 mod gallery_browse;
 mod glyph;
@@ -38,6 +39,7 @@ mod studio_commands;
 mod studio_types;
 mod symbols;
 mod views;
+mod window_chrome;
 use studio_types::*;
 
 use base64::Engine as _;
@@ -74,11 +76,12 @@ actions!(
         OpenColors,
         OpenCreate,
         OpenLibrary,
-        OpenPacks,
-        OpenGallery,
+        OpenCommunity,
+        OpenSymbols,
         OpenSettings,
         UndoChange,
-        RedoChange
+        RedoChange,
+        FocusSearch
     ]
 );
 
@@ -93,6 +96,8 @@ struct Studio {
     cancel_focus: FocusHandle,
     confirm_focus: FocusHandle,
     review_toggle_focus: FocusHandle,
+    drawer_focus: FocusHandle,
+    library_modal_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     bridge: Option<NativeBridge>,
     active: Option<NativeBridge>,
@@ -129,6 +134,14 @@ struct Studio {
     preview_problem: Option<String>,
     preview_job: Option<Task<()>>,
     hex: Entity<TextInput>,
+    hex_error: Option<String>,
+    gradient_hex: Entity<TextInput>,
+    gradient_hex_error: Option<String>,
+    gradient_stop: usize,
+    design_history: design_history::DesignHistory,
+    last_saved_icon_id: Option<String>,
+    download_progress: Option<(usize, usize)>,
+    library_menu: Option<LibraryPopover>,
     badge: Entity<TextInput>,
     badge_hex: Entity<TextInput>,
     badge_hex_error: bool,
@@ -155,11 +168,13 @@ struct Studio {
     update_checked_startup: bool,
     settings_tab: SettingsTab,
     lang_menu_open: bool,
+    context_menu: Option<(gpui::Point<Pixels>, ContextMenu)>,
     viewport: (f32, f32),
     left_pane_width: f32,
     right_pane_width: f32,
     splitter_drag: Option<SplitterDrag>,
     theme: Theme,
+    window_chrome: Option<(bool, bool, u32, u32)>,
     slider: Option<SliderDrag>,
 }
 
@@ -192,6 +207,21 @@ impl Studio {
         tint(&mut design, &base);
         let hex = cx.new(|cx| TextInput::new("#1E88E5", &base.hex, cx));
         hex.update(cx, |input, cx| input.set_label("Folder color hex", cx));
+        let gradient_hex = cx.new(|cx| TextInput::new("#1E88E5", &base.hex, cx));
+        gradient_hex.update(cx, |input, cx| input.set_label("Gradient stop hex", cx));
+        cx.subscribe(
+            &gradient_hex,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Submitted if this.busy.is_none() => {
+                    this.commit_gradient_hex(cx);
+                }
+                InputEvent::Changed if this.busy.is_none() && this.modal.is_none() => {
+                    this.try_apply_gradient_hex(cx);
+                }
+                _ => {}
+            },
+        )
+        .detach();
         let badge = cx.new(|cx| TextInput::new("Text or emoji", "", cx));
         let badge_hex = cx.new(|cx| TextInput::new("e.g. #FACC15", label::DEFAULT_FILL, cx));
         badge_hex.update(cx, |input, cx| input.set_label("Text color hex", cx));
@@ -243,10 +273,14 @@ impl Studio {
             }
         })
         .detach();
-        cx.subscribe(&hex, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Submitted) && this.busy.is_none() {
+        cx.subscribe(&hex, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Submitted if this.busy.is_none() => {
                 this.commit_hex(cx);
             }
+            InputEvent::Changed if this.busy.is_none() && this.modal.is_none() => {
+                this.try_apply_hex(cx);
+            }
+            _ => {}
         })
         .detach();
         cx.subscribe(&badge, |this, _, event: &InputEvent, cx| {
@@ -256,6 +290,7 @@ impl Studio {
         })
         .detach();
         cx.subscribe(&search, |this, _, _: &InputEvent, cx| {
+            this.library_admin.selection_anchor = None;
             this.library
                 .scroll
                 .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
@@ -286,6 +321,8 @@ impl Studio {
             cancel_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
             review_toggle_focus: cx.focus_handle(),
+            drawer_focus: cx.focus_handle(),
+            library_modal_focus: cx.focus_handle(),
             return_focus: None,
             explorer_status: None,
             explorer_review: None,
@@ -301,7 +338,7 @@ impl Studio {
             presets,
             swatches: vec![],
             page: Page::Colors,
-            layer: Layer::Label,
+            layer: Layer::Color,
             emoji_picker: None,
             emoji_focus: cx.focus_handle(),
             placement_focus: cx.focus_handle(),
@@ -327,6 +364,14 @@ impl Studio {
             preview_problem: None,
             preview_job: None,
             hex,
+            hex_error: None,
+            gradient_hex,
+            gradient_hex_error: None,
+            gradient_stop: 0,
+            design_history: design_history::DesignHistory::default(),
+            last_saved_icon_id: None,
+            download_progress: None,
+            library_menu: None,
             badge,
             badge_hex,
             badge_hex_error: false,
@@ -353,11 +398,13 @@ impl Studio {
             update_checked_startup: false,
             settings_tab: SettingsTab::General,
             lang_menu_open: false,
+            context_menu: None,
             viewport: vp,
             left_pane_width: layout::DEFAULT_LEFT,
             right_pane_width: layout::DEFAULT_RIGHT,
             splitter_drag: None,
             theme: Theme::new(false, false),
+            window_chrome: None,
             slider: None,
         };
         this.refresh_preview(cx);
@@ -443,6 +490,7 @@ impl Studio {
                         {
                             this.go(page, cx);
                         }
+                        this.refresh_installed_packs_quiet(cx);
                         this.auto_check_updates(cx);
                     }
                     Err(e) => {
@@ -550,7 +598,12 @@ impl Studio {
             let mut label_cache: Option<LabelRaster> = None;
             loop {
                 let Ok(Some((request, mut choice))) = this.update(cx, |this, cx| {
-                    let request = this.preview_updates.next()?;
+                    let request = this.preview_updates.next();
+                    if request.is_none() {
+                        this.preview_job = None;
+                        return None;
+                    }
+                    let request = request?;
                     let choice = match request.source {
                         Source::Selection => this.choice.clone(),
                         Source::Draft => Choice::Design(
@@ -595,7 +648,8 @@ impl Studio {
                 let more = this
                     .update(cx, |this, cx| {
                         let disposition = this.preview_updates.finish(request);
-                        if disposition == Frame::Latest {
+                        let waiting = this.preview_updates.waiting();
+                        if disposition == Frame::Latest || !waiting {
                             this.preview_job = None;
                             // Clear only the warning issued by the previous preview.
                             if let Some(previous) = this.preview_problem.take()
@@ -756,6 +810,127 @@ impl Studio {
         cx.notify();
     }
 
+    fn capture_design_snapshot(&self, cx: &Context<Self>) -> design_history::DesignSnapshot {
+        design_history::DesignSnapshot {
+            design: self.design.clone(),
+            badge: self.badge.read(cx).value().to_owned(),
+            active_sticker: self.active_sticker,
+            layer: self.layer,
+            layer_assets: self.layer_assets.clone(),
+            edit_origin: self.edit_origin.clone(),
+        }
+    }
+
+    fn push_design_snapshot(&mut self, cx: &Context<Self>) {
+        if self.page == Page::Create {
+            let snap = self.capture_design_snapshot(cx);
+            self.design_history.push(snap);
+        }
+    }
+
+    fn apply_design_snapshot(
+        &mut self,
+        snap: design_history::DesignSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        self.design = snap.design;
+        self.active_sticker = snap.active_sticker;
+        self.layer = snap.layer;
+        self.layer_assets = snap.layer_assets;
+        self.edit_origin = snap.edit_origin;
+        self.hex_error = None;
+        self.gradient_hex_error = None;
+        self.placement_edit = None;
+        self.emoji_picker = None;
+        self.badge.update(cx, |i, cx| i.set_value(&snap.badge, cx));
+        self.sync_badge_color(cx);
+        self.sync_hex(cx);
+        self.sync_gradient_hex(cx);
+        self.choose_design(cx);
+    }
+
+    fn preview_base_design(&mut self, cx: &mut Context<Self>) {
+        let base = DesignOptions {
+            hue: self.design.hue,
+            saturation: self.design.saturation,
+            lightness: self.design.lightness,
+            gradient: self.design.gradient.clone(),
+            show_base: true,
+            ..Default::default()
+        };
+        self.choice = Choice::Design(Box::new(base), String::new());
+        self.refresh_preview(cx);
+    }
+
+    fn save_settings_quiet(
+        &mut self,
+        next: LibrarySettings,
+        prev: LibrarySettings,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let sync_permanent = next.default_copy_icon_to_folder != prev.default_copy_icon_to_folder;
+        let resize_thumb = next.thumbnail_size != prev.thumbnail_size;
+        let refresh_png = next.offline_png_dir != prev.offline_png_dir;
+        let toggled_offline =
+            next.disable_all_online_providers != prev.disable_all_online_providers;
+        if sync_permanent {
+            self.portable = next.default_copy_icon_to_folder;
+        }
+        let went_online = toggled_offline && !next.disable_all_online_providers;
+        self.settings = next.clone();
+        if resize_thumb {
+            self.sync_grid_layout(cx);
+        }
+        if went_online && self.page == Page::Community {
+            self.open_community(cx);
+        }
+        cx.notify();
+        let job = cx.background_spawn(async move {
+            bridge.save_settings(&next)?;
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(err) = result {
+                    if sync_permanent {
+                        this.portable = prev.default_copy_icon_to_folder;
+                    }
+                    this.settings = prev;
+                    if resize_thumb {
+                        this.sync_grid_layout(cx);
+                    }
+                    this.notice = Notice::Warn(format!("Couldn't save preference: {err}"));
+                    cx.notify();
+                } else if refresh_png {
+                    this.refresh_offline_stats(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn decode_library_preview_async(&mut self, key: String, url: String, cx: &mut Context<Self>) {
+        if self.library.previews.contains_key(&key)
+            || !self.library.loading_previews.insert(key.clone())
+        {
+            return;
+        }
+        let job = cx.background_spawn(async move { from_url(&url) });
+        cx.spawn(async move |this, cx| {
+            let decoded = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.library.loading_previews.remove(&key);
+                this.library.previews.insert(key, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_editor_draft(
         &mut self,
         mut design: DesignOptions,
@@ -786,11 +961,14 @@ impl Studio {
         self.removed_layer = None;
         self.placement_undo = None;
         self.placement_edit = None;
+        self.design_history.clear();
         self.emoji_picker = None;
         self.page = Page::Create;
         self.badge.update(cx, |input, cx| input.set_value(text, cx));
         self.sync_badge_color(cx);
         self.sync_hex(cx);
+        self.gradient_stop = 0;
+        self.sync_gradient_hex(cx);
         self.choose_design(cx);
         self.notice = Notice::Hint(if self.edit_origin.is_some() {
             "Editing a saved design. Updating it won’t change folders already painted.".into()
@@ -840,6 +1018,62 @@ impl Studio {
         self.change_badge_color(&input, cx);
     }
 
+    fn sync_gradient_hex(&self, cx: &mut Context<Self>) {
+        if let Some(hex) = self
+            .design
+            .gradient
+            .as_ref()
+            .and_then(|g| g.stops.get(self.gradient_stop))
+            .map(|s| s.color_hex.clone())
+        {
+            self.gradient_hex.update(cx, |i, cx| i.set_value(&hex, cx));
+        }
+    }
+    fn try_apply_gradient_hex(&mut self, cx: &mut Context<Self>) {
+        let raw = self.gradient_hex.read(cx).value().trim().to_owned();
+        if from_hex(&raw).is_ok() {
+            self.gradient_hex_error = None;
+            if let Some(g) = &mut self.design.gradient
+                && let Some(stop) = g.stops.get_mut(self.gradient_stop)
+            {
+                let clean = raw.strip_prefix('#').unwrap_or(&raw).to_ascii_uppercase();
+                stop.color_hex = format!("#{clean}");
+                if self.page == Page::Create {
+                    self.choose_design(cx);
+                } else {
+                    self.preview_base_design(cx);
+                }
+            }
+        } else if self.gradient_hex_error.is_some() {
+            self.gradient_hex_error = None;
+            cx.notify();
+        }
+    }
+    fn commit_gradient_hex(&mut self, cx: &mut Context<Self>) {
+        let raw = self.gradient_hex.read(cx).value().trim().to_owned();
+        match from_hex(&raw) {
+            Ok(_) => {
+                self.push_design_snapshot(cx);
+                self.gradient_hex_error = None;
+                if let Some(g) = &mut self.design.gradient
+                    && let Some(stop) = g.stops.get_mut(self.gradient_stop)
+                {
+                    let clean = raw.strip_prefix('#').unwrap_or(&raw).to_ascii_uppercase();
+                    stop.color_hex = format!("#{clean}");
+                }
+                self.sync_gradient_hex(cx);
+                if self.page == Page::Create {
+                    self.choose_design(cx);
+                } else {
+                    self.preview_base_design(cx);
+                }
+            }
+            Err(e) => {
+                self.gradient_hex_error = Some(e);
+                cx.notify();
+            }
+        }
+    }
     fn sync_hex(&self, cx: &mut Context<Self>) {
         let hex = self.committed_color().hex;
         self.hex.update(cx, |i, cx| i.set_value(&hex, cx));
@@ -860,16 +1094,37 @@ impl Studio {
             .cloned()
             .unwrap_or_else(|| color_for(&self.design))
     }
+    fn try_apply_hex(&mut self, cx: &mut Context<Self>) {
+        if let Ok(c) = from_hex(self.hex.read(cx).value()) {
+            self.hex_error = None;
+            self.design.gradient = None;
+            self.design.hue = c.h * 360.;
+            self.design.saturation = c.s;
+            self.design.lightness = c.l;
+            if self.page == Page::Create {
+                self.choose_design(cx);
+            } else {
+                self.choice = Choice::Color(self.committed_color());
+                self.refresh_preview(cx);
+            }
+        } else if self.hex_error.is_some() {
+            self.hex_error = None;
+            cx.notify();
+        }
+    }
     fn commit_hex(&mut self, cx: &mut Context<Self>) {
         match from_hex(self.hex.read(cx).value()) {
             Ok(c) => {
+                self.push_design_snapshot(cx);
+                self.hex_error = None;
+                self.design.gradient = None;
                 self.design.hue = c.h * 360.;
                 self.design.saturation = c.s;
                 self.design.lightness = c.l;
                 self.customize(cx);
             }
             Err(e) => {
-                self.notice = Notice::Warn(e);
+                self.hex_error = Some(e);
                 cx.notify();
             }
         }
@@ -901,7 +1156,12 @@ impl Studio {
         } else {
             None
         };
-        if ch.is_sticker() {
+        if ch.is_gradient() {
+            let Some(g) = &mut self.design.gradient else {
+                return;
+            };
+            ch.write_gradient(g, self.gradient_stop, value);
+        } else if ch.is_sticker() {
             let Some(sticker) = self.sticker_mut() else {
                 return;
             };
@@ -919,6 +1179,8 @@ impl Studio {
         }
         if self.page == Page::Create {
             self.request_preview(Source::Draft, Mode::Adjust, cx);
+        } else if self.design.gradient.is_some() {
+            self.preview_base_design(cx);
         } else {
             self.choice = Choice::Color(self.committed_color());
             self.request_preview(Source::Selection, Mode::Adjust, cx);
@@ -966,13 +1228,21 @@ impl Studio {
     fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
         let folders = matches!(
             what,
-            Pick::Destination | Pick::AddDestinations | Pick::ImportDirectory
+            Pick::Destination
+                | Pick::AddDestinations
+                | Pick::ImportDirectory
+                | Pick::OfflinePngDir
+                | Pick::ExportPngDir(_)
+                | Pick::ExportCollectionPngDir(_)
         );
         let prompt = match what {
             Pick::Destination => "Choose folders",
             Pick::AddDestinations => "Add folders",
             Pick::Import => "Import into My Icons",
             Pick::ImportDirectory => "Import icons from folder",
+            Pick::OfflinePngDir => "Choose offline PNG download folder",
+            Pick::ExportPngDir(_) => "Choose folder for exported PNGs",
+            Pick::ExportCollectionPngDir(_) => "Choose folder for collection PNG export",
             Pick::LocalPack => "Open a local folder pack",
             Pick::Cover => "Choose cover image",
             Pick::Sticker => "Add a sticker image",
@@ -1072,6 +1342,72 @@ impl Studio {
                     },
                 );
             }
+            Pick::OfflinePngDir => {
+                let Some(dir) = path.to_str().map(str::to_owned) else {
+                    self.notice = Notice::Warn("This folder path can't be read.".into());
+                    return;
+                };
+                let mut settings = self.settings.clone();
+                settings.offline_png_dir = Some(dir);
+                self.run(
+                    "Saving download folder…",
+                    false,
+                    cx,
+                    move |b| {
+                        b.save_settings(&settings)?;
+                        Ok(settings)
+                    },
+                    |this, s, cx| {
+                        this.settings = s;
+                        this.refresh_offline_stats(cx);
+                        this.notice = Notice::Good("Updated offline PNG download folder.".into());
+                    },
+                );
+            }
+            Pick::ExportPngDir(ids) => {
+                let target = path.clone();
+                self.run(
+                    "Exporting PNGs…",
+                    false,
+                    cx,
+                    move |b| b.export_icons_as_png(&ids, &target),
+                    |this, report, _| {
+                        let summary = format!(
+                            "Exported {} PNG{} · {} skipped",
+                            report.exported,
+                            if report.exported == 1 { "" } else { "s" },
+                            report.skipped
+                        );
+                        this.notice = if let Some(w) = report.warnings.first() {
+                            Notice::Warn(format!("{summary}. {w}"))
+                        } else {
+                            Notice::Good(summary)
+                        };
+                    },
+                );
+            }
+            Pick::ExportCollectionPngDir(collection_id) => {
+                let target = path.clone();
+                self.run(
+                    "Exporting collection PNGs…",
+                    false,
+                    cx,
+                    move |b| b.export_collection_as_png(&collection_id, &target),
+                    |this, report, _| {
+                        let summary = format!(
+                            "Exported {} PNG{} · {} skipped",
+                            report.exported,
+                            if report.exported == 1 { "" } else { "s" },
+                            report.skipped
+                        );
+                        this.notice = if let Some(w) = report.warnings.first() {
+                            Notice::Warn(format!("{summary}. {w}"))
+                        } else {
+                            Notice::Good(summary)
+                        };
+                    },
+                );
+            }
             Pick::LocalPack => self.review_pack_file(path, cx),
             Pick::Cover => {
                 let Some(p) = path.to_str().map(str::to_owned) else {
@@ -1095,6 +1431,7 @@ impl Studio {
                         Ok((d, shape))
                     },
                     |this, (d, shape), cx| {
+                        this.push_design_snapshot(cx);
                         this.design = d;
                         this.layer_assets.cover = Some(shape);
                         this.placement_undo = None;
@@ -1246,7 +1583,7 @@ impl Studio {
                 } else {
                     Notice::Quiet
                 };
-                if manage || t.multiple() {
+                if views::folder_list::should_open_folder_drawer(manage) {
                     this.selection_page = Some(0);
                 }
                 if matches!(this.page, Page::Settings | Page::History)
@@ -1445,7 +1782,10 @@ impl Studio {
                 false,
                 cx,
                 move |b| b.save_color(&c),
-                |this, _, _| this.notice = Notice::Good("Color saved to My Icons.".into()),
+                |this, (), _| {
+                    this.last_saved_icon_id = Some(String::new());
+                    this.notice = Notice::Good("Color saved to My Icons.".into());
+                },
             ),
             Choice::Design(d, text) => self.run(
                 "Saving design…",
@@ -1453,7 +1793,8 @@ impl Studio {
                 cx,
                 move |b| b.save_design_with_badge(&d, &text),
                 |this, icon, _| {
-                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                    this.last_saved_icon_id = Some(icon.id);
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name));
                 },
             ),
             Choice::Symbol(s) => self.run(
@@ -1462,7 +1803,8 @@ impl Studio {
                 cx,
                 move |b| b.save_bundled_icon(&s.icon.id, &s.color, s.ink, None),
                 |this, icon, _| {
-                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                    this.last_saved_icon_id = Some(icon.id);
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name));
                 },
             ),
             Choice::Artwork(item) => self.run(
@@ -1471,7 +1813,8 @@ impl Studio {
                 cx,
                 move |b| b.save_gallery_item(&item, None),
                 |this, icon, _| {
-                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name))
+                    this.last_saved_icon_id = Some(icon.id);
+                    this.notice = Notice::Good(format!("Saved {} in My Icons.", icon.display_name));
                 },
             ),
             #[cfg(feature = "personal-community-testing")]
@@ -1527,18 +1870,64 @@ impl Studio {
                 } else {
                     gpui::UniformListScrollHandle::new()
                 };
+                let previews = std::mem::take(&mut this.library.previews);
+                let loading_previews = std::mem::take(&mut this.library.loading_previews);
                 this.library = Library {
                     icons: items,
                     starter_mask,
                     collections,
                     filter,
                     scroll,
-                    previews: Default::default(),
+                    previews,
+                    loading_previews,
                 };
                 this.page = Page::Library;
             },
         );
     }
+    fn refresh_installed_packs_quiet(&mut self, cx: &mut Context<Self>) {
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let job = cx.background_spawn(async move { bridge.installed_packs() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(installed) = job.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.pack_hub.installed = installed;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn inspect_explorer_quiet(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(all(windows, feature = "installed-shell"))
+            || self.explorer_status.is_some()
+            || !self
+                .profile
+                .as_ref()
+                .is_some_and(launch_ui::Profile::explorer_available)
+        {
+            return;
+        }
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let job = cx.background_spawn(async move { bridge.explorer_status() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(status) = job.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.explorer_status.is_none() {
+                        this.explorer_status = Some(status);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
         if self.page == Page::Community && p != Page::Community {
             self.close_community_thumbnails();
@@ -1551,6 +1940,8 @@ impl Studio {
         self.explorer_review = None;
         self.menu_editor.close();
         self.lang_menu_open = false;
+        self.library_menu = None;
+        self.context_menu = None;
         if p != Page::History {
             self.history_cards.task = None;
         }
@@ -1599,6 +1990,9 @@ impl Studio {
             Page::Settings => {
                 self.page = p;
                 self.refresh_offline_stats(cx);
+                if self.settings_tab == SettingsTab::Explorer {
+                    self.inspect_explorer_quiet(cx);
+                }
             }
         }
     }
@@ -1659,12 +2053,13 @@ fn main() {
             KeyBinding::new("ctrl-1", OpenColors, None),
             KeyBinding::new("ctrl-2", OpenCreate, None),
             KeyBinding::new("ctrl-3", OpenLibrary, None),
-            KeyBinding::new("ctrl-4", OpenPacks, None),
-            KeyBinding::new("ctrl-5", OpenGallery, None),
+            KeyBinding::new("ctrl-4", OpenCommunity, None),
+            KeyBinding::new("ctrl-5", OpenSymbols, None),
             KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-z", UndoChange, None),
             KeyBinding::new("ctrl-y", RedoChange, None),
             KeyBinding::new("ctrl-shift-z", RedoChange, None),
+            KeyBinding::new("ctrl-f", FocusSearch, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

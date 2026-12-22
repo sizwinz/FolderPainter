@@ -8,6 +8,7 @@ pub mod history_preview;
 pub mod legacy_design;
 pub mod library_edits;
 pub mod local_packs;
+pub mod png_export;
 pub mod saved_workspace;
 
 mod design;
@@ -47,7 +48,10 @@ pub use crate::commands::{
     builtin_packs::BuiltinPackSummary,
     color_icons::PresetColor,
     folder_icon::FolderDesignInfo,
-    icon_designer::{DesignOptions, MAX_STICKER_LAYERS, StickerLayer},
+    icon_designer::{
+        DesignOptions, GradientKind, GradientOptions, GradientStop, MAX_STICKER_LAYERS,
+        StickerLayer,
+    },
     icon_import::{BulkImportOptions, BulkImportReport},
     icon_library::OfflineDownloadedCollection,
     packs::PackInstallReport,

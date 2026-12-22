@@ -75,6 +75,10 @@ impl State {
         self.thumbs.visible.is_empty() && self.timer.is_none()
     }
 
+    pub(crate) fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
     fn update_visibility(&mut self, visible: Vec<TileId>, ahead: Vec<TileId>) {
         for (key, permit) in &self.permits {
             let tag = if visible.contains(key) {
@@ -206,7 +210,11 @@ impl Studio {
 
     fn pump_personal_thumbnails(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.personal_community;
-        if self.page != Page::Community || !state.permitted() || state.thumbs.visible.is_empty() {
+        if self.page != Page::Community
+            || self.settings.disable_all_online_providers
+            || !state.permitted()
+            || state.thumbs.visible.is_empty()
+        {
             return;
         }
         let Some(bridge) = self.bridge.clone() else {
@@ -496,7 +504,22 @@ impl Studio {
                 )
                 .h(px(30.))
                 .role(Role::Tab)
-                .aria_selected(selected),
+                .aria_selected(selected)
+                .on_key_down(cx.listener(|_, event: &KeyDownEvent, w, cx| {
+                    if !event.is_held && !event.keystroke.modifiers.modified() {
+                        match event.keystroke.key.as_str() {
+                            "right" => {
+                                w.focus_next(cx);
+                                cx.stop_propagation();
+                            }
+                            "left" => {
+                                w.focus_prev(cx);
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        }
+                    }
+                })),
             );
         }
         row().flex_wrap().child(self.hint("Source")).child(tabs)
@@ -606,6 +629,39 @@ impl Studio {
         panel = panel.child(bar);
         if !permitted || state.notice {
             panel = panel.child(self.hint(provider.notice()));
+        }
+        if self.settings.disable_all_online_providers {
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(rgb(self.theme.surface))
+                    .border_1()
+                    .border_color(rgb(self.theme.edge))
+                    .child(
+                        self.hint(
+                            "Offline mode is on. Cached icons still work; turn it off to load new previews.",
+                        )
+                        .text_size(px(12.5))
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        self.button(
+                            cx,
+                            "personal-disable-offline",
+                            "Turn off Offline mode",
+                            Cmd::ToggleOfflineLock,
+                            Style::Normal,
+                            self.busy.is_none(),
+                        )
+                        .h(px(30.)),
+                    ),
+            );
         }
         const PREVIEW_SCOPE: &str = "Auto-previews load icons on screen and up to one row ahead from GitHub. Downloaded icons are cached on this device.";
         if !permitted {
@@ -782,6 +838,20 @@ impl Studio {
                             }))
                         })
                         .tooltip(super::symbols_grid::caption(caption, t))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                                this.command(
+                                    Cmd::OpenContextMenu(
+                                        e.position,
+                                        ContextMenu::Personal { index },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        )
                         .aria_selected(selected)
                         .w_full()
                         .min_w_0()

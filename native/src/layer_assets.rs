@@ -168,7 +168,7 @@ impl AssetShape {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct LayerAssets {
     pub cover: Option<AssetShape>,
     pub label: Option<AssetShape>,

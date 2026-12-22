@@ -919,4 +919,8 @@ export const zh: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "已启用离线锁定，无法检查更新。",
   "The icon stays in My Icons and in its other collections.": "图标仍会保留在“我的图标”和其他收藏集中。",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "这将从“我的图标”和所有收藏集中删除此条目。图标文件、已设置图标的文件夹和历史记录不会改变。",
+  "Copy icon into folder (permanent)": "将图标复制到文件夹（永久）",
+  "Installed Packs": "已安装图标包",
+  "Keyboard shortcuts": "键盘快捷键",
+  "No folder selected": "未选择文件夹",
 };

@@ -257,6 +257,10 @@ mod tests {
                 "Folder results",
                 "Open an editable copy?",
                 "Install reviewed pack",
+                "Copy icon into folder (permanent)",
+                "Installed Packs",
+                "Keyboard shortcuts",
+                "No folder selected",
             ] {
                 assert!(
                     table

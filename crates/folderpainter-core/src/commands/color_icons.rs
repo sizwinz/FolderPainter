@@ -422,6 +422,20 @@ struct CachedFolderTemplate {
 }
 
 static DEFAULT_FOLDER_CACHE: OnceLock<CachedFolderTemplate> = OnceLock::new();
+static FOLDER_SILHOUETTE_ALPHA: OnceLock<Vec<u8>> = OnceLock::new();
+
+pub fn folder_silhouette_alpha() -> &'static [u8] {
+    FOLDER_SILHOUETTE_ALPHA.get_or_init(|| {
+        default_folder_template()
+            .pixels
+            .iter()
+            .map(|p| match *p {
+                TemplatePixel::Tinted { alpha, .. } => alpha,
+                TemplatePixel::Transparent | TemplatePixel::NeutralShadow(_) => 0,
+            })
+            .collect()
+    })
+}
 
 fn default_folder_template() -> &'static CachedFolderTemplate {
     DEFAULT_FOLDER_CACHE.get_or_init(|| {
@@ -514,6 +528,101 @@ pub fn tint_windows_folder(target_hue: f32, target_sat: f32, target_lit: f32) ->
 
 pub fn render_folder_canvas(hue: f32, saturation: f32, lightness: f32) -> RgbaImage {
     tint_windows_folder(hue, saturation, lightness)
+}
+
+fn sample_gradient_stops(stops: &[(u8, u8, u8, f32, f32)], t: f32) -> (u8, u8, u8, f32) {
+    let t = t.clamp(0.0, 1.0);
+    if stops.len() == 1 || t <= stops[0].4 {
+        let s = stops[0];
+        return (s.0, s.1, s.2, s.3);
+    }
+    let last = stops[stops.len() - 1];
+    if t >= last.4 {
+        return (last.0, last.1, last.2, last.3);
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.4 {
+            let span = (b.4 - a.4).max(f32::EPSILON);
+            let f = ((t - a.4) / span).clamp(0.0, 1.0);
+            let lerp = |u: f32, v: f32| u + (v - u) * f;
+            return (
+                lerp(a.0 as f32, b.0 as f32).round().clamp(0.0, 255.0) as u8,
+                lerp(a.1 as f32, b.1 as f32).round().clamp(0.0, 255.0) as u8,
+                lerp(a.2 as f32, b.2 as f32).round().clamp(0.0, 255.0) as u8,
+                lerp(a.3, b.3).clamp(0.0, 1.0),
+            );
+        }
+    }
+    (last.0, last.1, last.2, last.3)
+}
+
+/// Renders a folder base tinted with a 2- or 3-stop gradient while preserving
+/// the clean-room 3D shading and drop shadow. `kind`: 0=linear, 1=radial, 2=conic.
+pub fn tint_windows_folder_gradient(
+    raw_stops: &[(u8, u8, u8, f32, f32)],
+    kind: u8,
+    angle_deg: f32,
+) -> RgbaImage {
+    let mut stops = raw_stops.to_vec();
+    stops.sort_by(|a, b| a.4.total_cmp(&b.4));
+    let tmpl = default_folder_template();
+    let (width, height) = tmpl.raw.dimensions();
+    let mut out_bytes = vec![0u8; (width * height * 4) as usize];
+    let rad = angle_deg.to_radians();
+    let (cos_a, sin_a) = (rad.cos(), rad.sin());
+    for (idx, (dst, src)) in out_bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(tmpl.pixels.iter())
+        .enumerate()
+    {
+        match *src {
+            TemplatePixel::Transparent => {}
+            TemplatePixel::NeutralShadow(px) => dst.copy_from_slice(&px),
+            TemplatePixel::Tinted {
+                hue_delta,
+                s,
+                l,
+                alpha,
+            } => {
+                let x = (idx % width as usize) as f32;
+                let y = (idx / width as usize) as f32;
+                let nx = ((x - 16.0) / 224.0).clamp(0.0, 1.0) - 0.5;
+                let ny = ((y - 36.0) / 176.0).clamp(0.0, 1.0) - 0.5;
+                let t = match kind {
+                    1 => (nx.hypot(ny) * 1.85).clamp(0.0, 1.0),
+                    2 => {
+                        let angle = ny.atan2(nx) - rad;
+                        angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU
+                    }
+                    _ => (0.5 + nx * cos_a + ny * sin_a).clamp(0.0, 1.0),
+                };
+                let (gr, gg, gb, stop_alpha) = sample_gradient_stops(&stops, t);
+                let (gh, gs, gl) = rgb_to_hsl(gr, gg, gb);
+                let new_h = (gh + hue_delta).rem_euclid(360.0);
+                let new_s = if gs == 0.0 {
+                    0.0
+                } else {
+                    (s * (gs / 0.98)).clamp(0.0, 1.0)
+                };
+                let new_l = if gl <= 0.725 {
+                    l * (gl / 0.725)
+                } else {
+                    l + (1.0 - l) * ((gl - 0.725) / 0.275)
+                }
+                .clamp(0.0, 1.0);
+                let (r, g, b) = hsl_to_rgb(new_h, new_s, new_l);
+                dst[0] = r;
+                dst[1] = g;
+                dst[2] = b;
+                dst[3] = ((alpha as f32) * stop_alpha).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(width, height, out_bytes)
+        .expect("Gradient output buffer dimensions must match template")
 }
 
 pub fn encode_multi_res_ico(source_256: &RgbaImage) -> Result<Vec<u8>, image::ImageError> {

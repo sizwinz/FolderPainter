@@ -110,23 +110,45 @@ pub(super) fn dialog(
     cancel: &FocusHandle,
     confirm: &FocusHandle,
 ) -> impl IntoElement {
-    let paint_portable = match review {
-        Review::Change(Change::Paint { portable, .. }) => Some(*portable),
+    let (paint_portable, single_non_recursive) = match review {
+        Review::Change(Change::Paint {
+            target, portable, ..
+        }) => (Some(*portable), !target.multiple() && !target.recursive),
+        _ => (None, false),
+    };
+    let preview_diff = match review {
+        Review::Change(Change::Paint { choice, .. }) => Some((
+            studio.before_image().clone(),
+            studio.preview.clone(),
+            choice.label().to_owned(),
+        )),
+        Review::Change(Change::Restore(_)) => Some((
+            studio.before_image().clone(),
+            Some(studio.default_icon.clone()),
+            "Windows default".to_owned(),
+        )),
         _ => None,
     };
     let (copy, title, eyebrow, verb, location_label) = match review {
-        Review::Change(change) => (
-            ReviewCopy::from_change(change),
-            change.title(),
-            "Review change",
-            change.verb(),
-            "Destination",
-        ),
+        Review::Change(change) => {
+            let verb = match change {
+                Change::Paint { target, .. } if target.folders == 1 => "Paint folder".to_owned(),
+                Change::Paint { target, .. } => format!("Paint {} folders", target.folders),
+                other => other.verb().to_owned(),
+            };
+            (
+                ReviewCopy::from_change(change),
+                change.title(),
+                "Review change",
+                verb,
+                "Destination",
+            )
+        }
         Review::Import(request) => (
             ReviewCopy::from_import(studio.language(), request),
             studio.tr("Import into My Icons?").to_owned(),
             studio.tr("Review import"),
-            studio.tr("Continue"),
+            studio.tr("Continue").to_owned(),
             studio.tr("Source"),
         ),
     };
@@ -155,6 +177,55 @@ pub(super) fn dialog(
 
     let body = column()
         .gap(px(12.))
+        .when_some(preview_diff, |el, (before, after, after_label)| {
+            el.child(
+                row()
+                    .justify_center()
+                    .gap(px(16.))
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(rgb(theme.surface))
+                    .border_1()
+                    .border_color(rgb(theme.edge))
+                    .child(
+                        column()
+                            .items_center()
+                            .gap(px(3.))
+                            .w(px(92.))
+                            .child(studio.hint(studio.tr("Before")).text_size(px(11.5)))
+                            .child(img(before).size(px(54.)))
+                            .child(
+                                studio
+                                    .hint("Current")
+                                    .text_size(px(11.))
+                                    .truncate()
+                                    .w_full()
+                                    .text_center(),
+                            ),
+                    )
+                    .child(glyph(Glyph::Arrow, theme.dim, 18.))
+                    .child(
+                        column()
+                            .items_center()
+                            .gap(px(3.))
+                            .w(px(92.))
+                            .child(studio.hint("After").text_size(px(11.5)))
+                            .child(if let Some(pic) = after {
+                                img(pic).size(px(54.)).into_any_element()
+                            } else {
+                                glyph(Glyph::Photo, theme.dim, 28.).into_any_element()
+                            })
+                            .child(
+                                studio
+                                    .hint(after_label)
+                                    .text_size(px(11.))
+                                    .truncate()
+                                    .w_full()
+                                    .text_center(),
+                            ),
+                    ),
+            )
+        })
         .child(
             column()
                 .gap(px(6.))
@@ -180,7 +251,7 @@ pub(super) fn dialog(
                 div()
                     .id("review-permanent-toggle")
                     .role(Role::Switch)
-                    .aria_label("Make icon permanent (copy into folder)")
+                    .aria_label("Copy icon into folder (permanent)")
                     .aria_toggled(is_portable.into())
                     .focusable()
                     .tab_index(0)
@@ -213,7 +284,7 @@ pub(super) fn dialog(
                         column()
                             .gap(px(1.))
                             .flex_1()
-                            .child(label("Make icon permanent").text_size(px(13.)))
+                            .child(label("Copy icon into folder (permanent)").text_size(px(13.)))
                             .child(
                                 studio
                                     .hint("Copies the .ico into each folder so it survives moves.")
@@ -238,6 +309,46 @@ pub(super) fn dialog(
                             } else {
                                 0xffffff
                             }))),
+                    ),
+            )
+        })
+        .when(single_non_recursive, |el| {
+            let skip = !studio.settings.confirm_before_destructive;
+            el.child(
+                studio
+                    .action(
+                        cx,
+                        "review-skip-single-confirm",
+                        "Don't ask again for a single folder",
+                        Cmd::ToggleSinglePaintConfirm,
+                        studio.busy.is_none(),
+                    )
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_0()
+                    .px(px(4.))
+                    .py(px(2.))
+                    .role(Role::CheckBox)
+                    .aria_toggled(skip.into())
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(if skip { theme.primary } else { theme.hover }))
+                            .when(skip, |b| {
+                                b.bg(rgb(theme.primary)).child(glyph(
+                                    Glyph::Check,
+                                    theme.primary_text,
+                                    13.,
+                                ))
+                            }),
+                    )
+                    .child(
+                        studio
+                            .hint("Don't ask again for a single folder")
+                            .text_size(px(12.)),
                     ),
             )
         })

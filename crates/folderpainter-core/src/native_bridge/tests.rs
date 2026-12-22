@@ -1491,3 +1491,24 @@ fn context_menu_config_and_pins_roundtrip_through_bridge() {
             .is_none()
     );
 }
+
+#[test]
+fn export_icons_as_png_writes_unique_files_and_skips_non_exportable() {
+    let (dir, bridge, _folder) = isolated();
+    let presets = NativeBridge::presets();
+    bridge.save_color(&presets[0]).unwrap();
+    bridge.save_color(&presets[1]).unwrap();
+    let listed = bridge.library(&LibraryQuery::default()).unwrap();
+    assert_eq!(listed.len(), 2);
+    let ids: Vec<String> = listed.iter().map(|i| i.id.clone()).collect();
+    let out_dir = dir.path().join("exported_pngs");
+    let report = bridge.export_icons_as_png(&ids, &out_dir).unwrap();
+    assert_eq!(report.exported, 2);
+    assert_eq!(report.skipped, 0);
+    let pngs: Vec<_> = fs::read_dir(&out_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("png"))
+        .collect();
+    assert_eq!(pngs.len(), 2);
+}

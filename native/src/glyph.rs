@@ -33,6 +33,8 @@ pub enum Glyph {
     ChevronDown,
     ChevronUp,
     External,
+    Eye,
+    EyeOff,
 }
 
 impl Glyph {
@@ -91,6 +93,12 @@ impl Glyph {
             Self::Chevron => r#"<path d="m9 6.4 5.7 5.6L9 17.6"/>"#,
             Self::ChevronDown => r#"<path d="m6.4 9.5 5.6 5.6 5.6-5.6"/>"#,
             Self::ChevronUp => r#"<path d="m6.4 14.5 5.6-5.6 5.6 5.6"/>"#,
+            Self::Eye => {
+                r#"<path d="M2.6 12s3.5-6 9.4-6 9.4 6 9.4 6-3.5 6-9.4 6-9.4-6-9.4-6Z"/><circle cx="12" cy="12" r="2.7"/>"#
+            }
+            Self::EyeOff => {
+                r#"<path d="M9.9 5.3A9.7 9.7 0 0 1 12 5c5.9 0 9.4 7 9.4 7a16.8 16.8 0 0 1-2.5 3.4m-3.6 2.1A9.8 9.8 0 0 1 12 19c-5.9 0-9.4-7-9.4-7a16.6 16.6 0 0 1 3.7-4.5M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"/>"#
+            }
         }
     }
 
@@ -177,6 +185,8 @@ mod tests {
             Glyph::Chevron,
             Glyph::ChevronDown,
             Glyph::ChevronUp,
+            Glyph::Eye,
+            Glyph::EyeOff,
         ] {
             let image = renderer.render_single_frame(&id.svg(0x75bdab), 1.).unwrap();
             assert_eq!(image.size(0), Size::new(DevicePixels(48), DevicePixels(48)));

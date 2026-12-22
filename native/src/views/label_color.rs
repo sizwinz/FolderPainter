@@ -43,53 +43,61 @@ impl Studio {
             .iter()
             .find_map(|(name, hex, _)| (*hex == fill).then_some(*name))
             .unwrap_or("Custom");
-        let colors = row()
-            .gap(px(4.))
-            .flex_wrap()
-            .children(SWATCHES.into_iter().map(|(name, hex, swatch)| {
-                let selected = fill == hex;
-                let contrast = if hex == "#18181B" { 0xffffff } else { 0x111919 };
-                let cmd = Cmd::BadgeColor(hex);
-                self.action(
-                    cx,
-                    format!("label-fill-{name}"),
-                    format!("{name} text color, {hex}"),
-                    cmd.clone(),
-                    enabled,
-                )
-                .aria_selected(selected)
-                .aria_toggled(selected.into())
-                .flex_none()
-                .size(px(36.))
-                .p(px(3.))
-                .when(selected, |el| el.bg(rgb(t.tint)))
-                .when(enabled, |el| {
-                    el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                        if activates(event) {
-                            cx.stop_propagation();
-                            this.command(cmd.clone(), w, cx);
-                        }
-                    }))
-                })
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(6.))
-                        .bg(rgb(swatch))
-                        .border_1()
-                        .border_color(rgb(t.dim))
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .when(selected, |el| el.child(glyph(Glyph::Check, contrast, 16.))),
-                )
-            }));
+        let colors =
+            row()
+                .w_full()
+                .min_w_0()
+                .gap(px(4.))
+                .flex_wrap()
+                .children(SWATCHES.into_iter().map(|(name, hex, swatch)| {
+                    let selected = fill == hex;
+                    let contrast = if hex == "#18181B" { 0xffffff } else { 0x111919 };
+                    let cmd = Cmd::BadgeColor(hex);
+                    self.action(
+                        cx,
+                        format!("label-fill-{name}"),
+                        format!("{name} text color, {hex}"),
+                        cmd.clone(),
+                        enabled,
+                    )
+                    .aria_selected(selected)
+                    .aria_toggled(selected.into())
+                    .flex_none()
+                    .size(px(36.))
+                    .p(px(3.))
+                    .when(selected, |el| el.bg(rgb(t.tint)))
+                    .when(enabled, |el| {
+                        el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                            if activates(event) {
+                                cx.stop_propagation();
+                                this.command(cmd.clone(), w, cx);
+                            }
+                        }))
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(6.))
+                            .bg(rgb(swatch))
+                            .border_1()
+                            .border_color(rgb(t.dim))
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .when(selected, |el| el.child(glyph(Glyph::Check, contrast, 16.))),
+                    )
+                }));
         column()
+            .w_full()
+            .min_w_0()
             .gap(px(6.))
             .child(
                 row()
+                    .w_full()
+                    .min_w_0()
                     .justify_between()
                     .flex_wrap()
+                    .gap(px(6.))
                     .child(label("Text color"))
                     .child(
                         row()
@@ -108,14 +116,21 @@ impl Studio {
             )
             .child(colors)
             .child(
-                row().flex_wrap()
-                    .child(div().flex_1().min_w(px(120.)).child(self.badge_hex.clone()))
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w(px(96.)).child(self.badge_hex.clone()))
                     .child(use_hex),
             )
             .child(if self.badge_hex_error {
-                self.hint("Enter a six-digit hex color, like #FACC15.").text_color(rgb(t.warning))
+                self.hint("Enter a six-digit hex color, like #FACC15.")
+                    .whitespace_normal()
+                    .text_color(rgb(t.warning))
             } else {
                 self.hint("Enter a custom hex color, or choose a swatch. Color emoji keep their own colors.")
+                    .whitespace_normal()
             })
     }
 }

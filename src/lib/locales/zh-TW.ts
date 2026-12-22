@@ -917,4 +917,8 @@ export const zhTW: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "已啟用離線鎖定，無法檢查更新。",
   "The icon stays in My Icons and in its other collections.": "圖示仍會保留在「我的圖示」和其他收藏集中。",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "這將從「我的圖示」和所有收藏集中刪除此項目。圖示檔案、已套用圖示的資料夾和歷史紀錄不會改變。",
+  "Copy icon into folder (permanent)": "將圖示複製到資料夾（永久）",
+  "Installed Packs": "已安裝圖示包",
+  "Keyboard shortcuts": "鍵盤快速鍵",
+  "No folder selected": "未選取資料夾",
 };

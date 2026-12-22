@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 mod about;
 mod browse;
 mod community_gallery;
-mod folder_list;
+pub(super) mod folder_list;
 mod gallery_grid;
 mod grid_scrollbar;
 pub(crate) mod history_conflict;
@@ -314,7 +314,12 @@ impl Studio {
         } else {
             t.ink
         };
-        let text = self.busy.unwrap_or_else(|| self.notice.text());
+        let text = match self.download_progress {
+            Some((done, total)) if total > 0 => {
+                format!("Saving offline: {done} of {total} icons…")
+            }
+            _ => self.busy.unwrap_or_else(|| self.notice.text()).to_owned(),
+        };
         let visible = self.busy.is_some() || !matches!(self.notice, Notice::Quiet);
         if !visible {
             return div().h(px(0.)).flex_none();
@@ -328,7 +333,7 @@ impl Studio {
             .border_color(rgb(t.edge))
             .child(dot(if problem { t.warning } else { t.accent }))
             .child(
-                self.hint(text)
+                self.hint(text.clone())
                     .text_color(rgb(ink))
                     .flex_1()
                     .min_w_0()
@@ -352,6 +357,36 @@ impl Studio {
             .when(self.can_cancel, |el| {
                 el.child(self.button(cx, "stop", "Cancel", Cmd::Cancel, Style::Normal, true))
             })
+            .when(
+                self.busy.is_none()
+                    && self.design_history.can_undo()
+                    && self.notice.text() == "Cleared design.",
+                |el| {
+                    el.child(self.button(
+                        cx,
+                        "undo-clear-design",
+                        "Undo",
+                        Cmd::UndoDesign,
+                        Style::Normal,
+                        true,
+                    ))
+                },
+            )
+            .when(
+                self.busy.is_none()
+                    && self.last_saved_icon_id.is_some()
+                    && matches!(&self.notice, Notice::Good(s) if s.starts_with("Saved ") || s.starts_with("Color saved")),
+                |el| {
+                    el.child(self.button(
+                        cx,
+                        "view-last-saved",
+                        "View in My Icons",
+                        Cmd::ViewLastSaved,
+                        Style::Normal,
+                        true,
+                    ))
+                },
+            )
             .when(self.busy.is_none() && self.bridge.is_none(), |el| {
                 el.child(self.button(cx, "retry", "Retry", Cmd::Reopen, Style::Normal, true))
             })
@@ -399,6 +434,7 @@ impl Studio {
             || self.placement_edit.is_some()
             || [
                 &self.hex,
+                &self.gradient_hex,
                 &self.badge,
                 &self.badge_hex,
                 &self.search,
@@ -420,7 +456,9 @@ impl Studio {
         }
         // Local art edits must never fall through to undoing an Explorer write.
         if self.page == Page::Create {
-            if self.can_undo_placement() {
+            if self.design_history.can_undo() {
+                self.command(Cmd::UndoDesign, w, cx);
+            } else if self.can_undo_placement() {
                 self.command(Cmd::UndoPlacement, w, cx);
             } else if self.can_undo_remove(cx) {
                 self.command(Cmd::UndoRemove, w, cx);
@@ -450,15 +488,27 @@ impl Render for Studio {
         if self.page != Page::Community && !self.personal_community.view_empty() {
             self.close_personal_thumbnails();
         }
-        let dark = preferences::dark_mode(
-            &self.settings.theme,
-            matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+        let os_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        let dark = preferences::dark_mode(&self.settings.theme, os_dark);
         let new_ink = dark != self.theme.dark;
         self.theme = Theme::new(dark, self.settings.high_contrast_focus);
+        let chrome = (dark, os_dark, self.theme.canvas, self.theme.ink);
+        if self.window_chrome != Some(chrome) {
+            let os_changed = self
+                .window_chrome
+                .is_some_and(|(_, prev_os_dark, _, _)| prev_os_dark != os_dark);
+            self.window_chrome = Some(chrome);
+            window_chrome::apply(window, dark, chrome.2, chrome.3);
+            if os_changed {
+                // Re-apply after gpui_platform_windows handles ImmersiveColorSet.
+                window.on_next_frame(move |w, _| {
+                    window_chrome::apply(w, dark, chrome.2, chrome.3);
+                });
+            }
+        }
         if new_ink && self.page == Page::Packs && self.symbols.section == symbols::Section::Symbols
         {
             let view = cx.weak_entity();
@@ -490,6 +540,7 @@ impl Render for Studio {
         }
         for field in [
             &self.hex,
+            &self.gradient_hex,
             &self.badge,
             &self.badge_hex,
             &self.search,
@@ -510,17 +561,15 @@ impl Render for Studio {
             self.showing_before = false;
         }
         let painting = matches!(self.page, Page::Colors | Page::Create);
-        let browsing = matches!(self.page, Page::Gallery | Page::Community)
-            || (self.page == Page::Library && self.library_admin.review.is_none())
+        let browsing = matches!(self.page, Page::Gallery | Page::Community | Page::Library)
             || (self.page == Page::Packs && self.pack_hub.overview());
         let symbol_scroll = self.page == Page::Packs
             && self.symbols.section == symbols::Section::Symbols
             && self.pack_hub.overview();
         // A virtual grid owns its scroll offset. The workspace and all controls
         // above it stay still, including at the ends of a wheel gesture.
-        let pinned_grid = symbol_scroll
-            || self.page == Page::Community
-            || (self.page == Page::Library && self.library_admin.review.is_none());
+        let pinned_grid =
+            symbol_scroll || self.page == Page::Community || self.page == Page::Library;
         let panel_key = if self.page == Page::Packs {
             format!("packs-{:?}", self.symbols.section)
         } else {
@@ -535,6 +584,7 @@ impl Render for Studio {
             Page::History => self.history_view(cx),
             Page::Settings => self.settings_view(cx),
         };
+        let create_desktop = !compact && self.page == Page::Create;
         let side =
             ((height - if self.target.is_some() { 456. } else { 378. }) * 0.72).clamp(98., 224.);
         let mut center_col = column()
@@ -563,9 +613,7 @@ impl Render for Studio {
         if compact {
             center_col = center_col.child(self.toolbar(cx, width, true));
         }
-        let content_body = if let (Some(target), Some(page)) = (&self.target, self.selection_page) {
-            self.folder_list(cx, target, page, compact)
-        } else if compact {
+        let content_body = if compact {
             column()
                 .id(format!("compact-{panel_key}"))
                 .size_full()
@@ -580,6 +628,14 @@ impl Render for Studio {
                     }
                 })
                 .child(panel(self.page))
+        } else if create_desktop {
+            column()
+                .id("create-canvas-stage")
+                .flex_1()
+                .h_full()
+                .w_full()
+                .overflow_hidden()
+                .child(self.create_canvas_pane(cx, center_w, height))
         } else if painting || browsing {
             column()
                 .id(format!("list-{panel_key}"))
@@ -611,6 +667,11 @@ impl Render for Studio {
                         .child(panel(self.page)),
                 )
         };
+        if let Some(target) = &self.target
+            && target.multiple()
+        {
+            center_col = center_col.child(self.multi_folder_bar(cx, target));
+        }
         center_col = center_col
             .child(div().flex_1().min_h_0().w_full().flex().child(content_body))
             .child(self.notice_bar(cx));
@@ -644,7 +705,7 @@ impl Render for Studio {
                         .bg(rgb(if active { t.accent } else { t.edge })),
                 )
         };
-        let show_right = !compact && (painting || browsing) && self.selection_page.is_none();
+        let show_right = !compact && (painting || browsing);
         div()
             .id("studio")
             .relative()
@@ -686,11 +747,13 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &OpenLibrary, w, cx| {
                 this.command(Cmd::Go(Page::Library), w, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenGallery, w, cx| {
+            .on_action(cx.listener(|this, _: &OpenCommunity, w, cx| {
                 this.command(Cmd::Go(Page::Community), w, cx)
             }))
             .on_action(
-                cx.listener(|this, _: &OpenPacks, w, cx| this.command(Cmd::Go(Page::Packs), w, cx)),
+                cx.listener(|this, _: &OpenSymbols, w, cx| {
+                    this.command(Cmd::Go(Page::Packs), w, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
                 this.command(Cmd::Go(Page::Settings), w, cx)
@@ -703,10 +766,30 @@ impl Render for Studio {
                     && this.results.is_none()
                     && this.pack_hub.overview()
                     && !this.library_admin.management_active()
-                    && this.page != Page::Create
-                    && (this.target.is_some() || this.page == Page::History)
                 {
-                    this.command(Cmd::Redo, w, cx);
+                    if this.page == Page::Create {
+                        if this.design_history.can_redo() {
+                            this.command(Cmd::RedoDesign, w, cx);
+                        }
+                    } else if this.target.is_some() || this.page == Page::History {
+                        this.command(Cmd::Redo, w, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, w, cx| {
+                let target_field = match this.page {
+                    Page::Library => Some(&this.search),
+                    Page::Gallery => Some(&this.gallery_query),
+                    Page::Packs if this.symbols.section == symbols::Section::Symbols => {
+                        Some(&this.symbol_query)
+                    }
+                    Page::Community if this.viewing_sameera() => Some(&this.community.query),
+                    #[cfg(feature = "personal-community-testing")]
+                    Page::Community => this.personal_community.query.as_ref(),
+                    _ => None,
+                };
+                if let Some(field) = target_field {
+                    gpui::Focusable::focus_handle(field, cx).focus(w, cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -747,6 +830,8 @@ impl Render for Studio {
                     this.splitter_drag = None;
                     if let Some(drag) = this.slider.take() {
                         this.set_channel(drag.channel, drag.value(event.position.x), cx);
+                        this.design_history
+                            .commit_gesture(&this.capture_design_snapshot(cx));
                     }
                 }),
             )
@@ -799,10 +884,33 @@ impl Render for Studio {
                             .flex_none()
                             .w(px(right_w))
                             .h_full()
+                            .min_w_0()
+                            .overflow_hidden()
                             .flex()
-                            .child(self.stage(cx, side.min(207.), true)),
+                            .child(if create_desktop {
+                                self.inspector(cx, false)
+                            } else {
+                                self.stage(cx, side.min(207.), true)
+                            }),
                     )
             })
+            .when(
+                self.library_menu.is_some() && self.page == Page::Library && self.modal.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .id("library-menu-dismiss")
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.command(Cmd::CloseLibraryPopover, w, cx);
+                                }),
+                            ),
+                    )
+                },
+            )
             .when(
                 self.lang_menu_open
                     && self.page == Page::Settings
@@ -823,6 +931,248 @@ impl Render for Studio {
                     )
                 },
             )
+            .when_some(
+                self.target.as_ref().zip(self.selection_page),
+                |el, (target, page)| el.child(self.folder_drawer(cx, target, page, compact)),
+            )
+            .when_some(
+                if self.page == Page::Library {
+                    self.library_review_view(cx)
+                } else {
+                    None
+                },
+                |el, modal| el.child(modal),
+            )
+            .when_some(self.context_menu.clone(), |el, (pos, menu)| {
+                let (vw, vh) = self.viewport;
+                let left = f32::from(pos.x).clamp(8., (vw - 236.).max(8.));
+                let menu_bg = if t.dark { 0x161c1b } else { 0xffffff };
+                let menu_shadow = gpui::BoxShadow {
+                    color: hsla(0., 0., 0., if t.dark { 0.54 } else { 0.18 }),
+                    offset: point(px(0.), px(10.)),
+                    blur_radius: px(28.),
+                    spread_radius: px(-2.),
+                    inset: false,
+                };
+                let mut rows: Vec<(String, Cmd, bool)> = Vec::new();
+                match menu {
+                    ContextMenu::MyIcon {
+                        id,
+                        name,
+                        in_collection,
+                        editable,
+                        is_favorite,
+                        is_pinned,
+                        png_exportable,
+                    } => {
+                        let multi_selected = self.library_admin.selecting
+                            && self.library_admin.selected.len() > 1
+                            && self.library_admin.selected.contains(&id);
+                        let ids: Vec<String> = if multi_selected {
+                            self.library_admin.selected.iter().cloned().collect()
+                        } else {
+                            vec![id.clone()]
+                        };
+                        if !multi_selected && editable {
+                            rows.push(("Edit design".into(), Cmd::EditIcon(id.clone()), true));
+                        }
+                        if !multi_selected {
+                            rows.push((
+                                "Rename…".into(),
+                                Cmd::ContextLibraryEdit(
+                                    id.clone(),
+                                    crate::library_admin::Begin::RenameIcon,
+                                ),
+                                true,
+                            ));
+                            rows.push((
+                                if is_favorite {
+                                    "Unfavorite"
+                                } else {
+                                    "Favorite"
+                                }
+                                .into(),
+                                Cmd::Favorite(id.clone(), !is_favorite),
+                                true,
+                            ));
+                            rows.push((
+                                if is_pinned {
+                                    "Unpin from Explorer menu"
+                                } else {
+                                    "Pin to Explorer menu"
+                                }
+                                .into(),
+                                Cmd::TogglePinIcon(id.clone(), !is_pinned),
+                                true,
+                            ));
+                        }
+                        rows.push((
+                            if multi_selected {
+                                format!("Add {} icons to collection…", ids.len())
+                            } else {
+                                "Add to collection…".into()
+                            },
+                            Cmd::ContextLibraryEdit(
+                                id.clone(),
+                                crate::library_admin::Begin::AddToCollection,
+                            ),
+                            true,
+                        ));
+                        rows.push((
+                            if multi_selected {
+                                "Export this icon (.folderpack)…"
+                            } else {
+                                "Export .folderpack…"
+                            }
+                            .into(),
+                            Cmd::ReviewPackExport(pack_hub::ExportScope::Icon {
+                                id: id.clone(),
+                                name,
+                            }),
+                            true,
+                        ));
+                        rows.push((
+                            if multi_selected {
+                                format!("Export {} PNGs…", ids.len())
+                            } else {
+                                "Export PNG…".into()
+                            },
+                            Cmd::ExportPngIds(ids),
+                            png_exportable,
+                        ));
+                        if in_collection {
+                            rows.push((
+                                "Remove from this collection…".into(),
+                                Cmd::ContextLibraryEdit(
+                                    id.clone(),
+                                    crate::library_admin::Begin::RemoveFromCollection,
+                                ),
+                                true,
+                            ));
+                        }
+                        rows.push((
+                            "Remove from My Icons…".into(),
+                            Cmd::ContextLibraryEdit(id, crate::library_admin::Begin::ForgetIcons),
+                            true,
+                        ));
+                    }
+                    ContextMenu::Sameera {
+                        id: _,
+                        ready,
+                        online,
+                    } => {
+                        rows.push((
+                            "Save to My Icons".into(),
+                            Cmd::Community(crate::community_gallery::Action::SaveToLibrary),
+                            ready,
+                        ));
+                        rows.push((
+                            "Download PNG offline".into(),
+                            Cmd::Community(crate::community_gallery::Action::SavePng),
+                            ready || online,
+                        ));
+                        rows.push((
+                            "View original".into(),
+                            Cmd::Community(crate::community_gallery::Action::ArtworkSource),
+                            true,
+                        ));
+                    }
+                    #[cfg(feature = "personal-community-testing")]
+                    ContextMenu::Personal { index } => {
+                        rows.push((
+                            "Save to My Icons".into(),
+                            Cmd::PersonalCommunity(personal_community::Action::Keep),
+                            self.personal_community.has_preview(),
+                        ));
+                        rows.push((
+                            "View original".into(),
+                            Cmd::PersonalCommunity(personal_community::Action::Original(index)),
+                            true,
+                        ));
+                    }
+                }
+                let menu_height = rows.len() as f32 * 34. + 14.;
+                let top = f32::from(pos.y).clamp(8., (vh - menu_height - 8.).max(8.));
+                let mut popover = column()
+                    .id("context-menu-popover")
+                    .role(Role::Menu)
+                    .aria_label("Icon actions")
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .occlude()
+                    .w(px(238.))
+                    .p(px(5.))
+                    .gap(px(2.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(t.hover))
+                    .bg(rgb(menu_bg))
+                    .shadow(vec![menu_shadow])
+                    .on_key_down(|event: &KeyDownEvent, w, cx| {
+                        if !event.keystroke.modifiers.modified() {
+                            match event.keystroke.key.as_str() {
+                                "down" => {
+                                    w.focus_next(cx);
+                                    cx.stop_propagation();
+                                }
+                                "up" => {
+                                    w.focus_prev(cx);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                for (idx, (text, cmd, enabled)) in rows.into_iter().enumerate() {
+                    let hover_bg = t.soft;
+                    popover = popover.child(
+                        div()
+                            .id(("ctx-item", idx))
+                            .role(Role::MenuItem)
+                            .aria_label(text.clone())
+                            .when(enabled, |d| {
+                                d.focusable()
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(hover_bg)))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.context_menu = None;
+                                        this.command(cmd.clone(), w, cx);
+                                    }))
+                            })
+                            .when(!enabled, |d| d.opacity(0.45))
+                            .w_full()
+                            .h(px(32.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(13.))
+                            .text_color(rgb(t.ink))
+                            .child(text),
+                    );
+                }
+                el.child(
+                    div()
+                        .id("context-menu-dismiss")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| {
+                                this.command(Cmd::CloseContextMenu, w, cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, w, cx| {
+                                this.command(Cmd::CloseContextMenu, w, cx);
+                            }),
+                        )
+                        .child(gpui::deferred(popover).with_priority(30)),
+                )
+            })
             .when_some(self.modal.as_ref(), |el, modal| match modal {
                 Modal::Legacy(review) => el.child(legacy_review::dialog(cx, self, review, compact)),
                 Modal::Import(request) => el.child(review::dialog(

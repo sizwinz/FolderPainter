@@ -1,5 +1,6 @@
 use crate::commands::color_icons::{
-    base64_decode, encode_multi_res_ico, encode_png_data_url, tint_windows_folder,
+    base64_decode, encode_multi_res_ico, encode_png_data_url, folder_silhouette_alpha,
+    tint_windows_folder, tint_windows_folder_gradient,
 };
 use image::imageops::FilterType;
 use image::{Rgba, RgbaImage};
@@ -12,11 +13,37 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientKind {
+    Linear,
+    Radial,
+    Conic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradientStop {
+    pub color_hex: String,
+    pub opacity: f32,
+    pub position: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradientOptions {
+    pub kind: GradientKind,
+    pub angle_deg: f32,
+    pub stops: Vec<GradientStop>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesignOptions {
     pub hue: f32,
     pub saturation: f32,
     pub lightness: f32,
+    #[serde(default)]
+    pub gradient: Option<GradientOptions>,
     pub custom_cover_path: Option<String>,
     #[serde(default)]
     pub custom_cover_data_url: Option<String>,
@@ -78,6 +105,7 @@ impl Default for DesignOptions {
             hue: 44.0,
             saturation: 0.98,
             lightness: 0.725,
+            gradient: None,
             custom_cover_path: None,
             custom_cover_data_url: None,
             cover_fit_mode: None,
@@ -360,12 +388,43 @@ fn load_layer_image(
     Ok(None)
 }
 
+#[derive(Clone, Copy)]
+enum ClipMask {
+    None,
+    FrontFlap,
+    FolderSilhouette,
+}
+
+impl ClipMask {
+    fn alpha_at(self, idx: usize) -> u8 {
+        match self {
+            Self::None => 255,
+            Self::FrontFlap => {
+                if front_flap_mask()[idx] {
+                    255
+                } else {
+                    0
+                }
+            }
+            Self::FolderSilhouette => folder_silhouette_alpha()[idx],
+        }
+    }
+}
+
+fn apply_mask_alpha(source: &[u8], mask_alpha: u8) -> [u8; 4] {
+    if mask_alpha == 255 {
+        return [source[0], source[1], source[2], source[3]];
+    }
+    let alpha = ((u16::from(source[3]) * u16::from(mask_alpha) + 127) / 255) as u8;
+    [source[0], source[1], source[2], alpha]
+}
+
 fn composite_layer_clipped(
     canvas: &mut RgbaImage,
     layer: &RgbaImage,
     top_left_x: i32,
     top_left_y: i32,
-    clip_to_front_flap: bool,
+    clip: ClipMask,
 ) {
     let (lw, lh) = (layer.width() as i32, layer.height() as i32);
     let x_start = 0.max(-top_left_x);
@@ -376,11 +435,6 @@ fn composite_layer_clipped(
         return;
     }
 
-    let flap_mask = if clip_to_front_flap {
-        Some(front_flap_mask())
-    } else {
-        None
-    };
     let canvas_buf = canvas.as_mut();
     let layer_buf = layer.as_raw();
     let lw_usize = lw as usize;
@@ -391,17 +445,14 @@ fn composite_layer_clipped(
         let canvas_row = dest_y * 256;
         for sx in x_start..x_end {
             let dest_x = (top_left_x + sx) as usize;
-            if let Some(mask) = flap_mask
-                && !mask[canvas_row + dest_x]
-            {
+            let mask_alpha = clip.alpha_at(canvas_row + dest_x);
+            if mask_alpha == 0 {
                 continue;
             }
             let s_off = (layer_row + sx as usize) * 4;
             let d_off = (canvas_row + dest_x) * 4;
-            blend_pixel(
-                &mut canvas_buf[d_off..d_off + 4],
-                &layer_buf[s_off..s_off + 4],
-            );
+            let src = apply_mask_alpha(&layer_buf[s_off..s_off + 4], mask_alpha);
+            blend_pixel(&mut canvas_buf[d_off..d_off + 4], &src);
         }
     }
 }
@@ -470,15 +521,15 @@ fn composite_transformed_layer(
     canvas: &mut RgbaImage,
     layer: &RgbaImage,
     transform: LayerTransform,
-    clip_to_front_flap: bool,
+    clip: ClipMask,
 ) {
     let [from_x, from_y] = transform.source_pivot;
     let [to_x, to_y] = transform.destination_pivot;
     let [inv_x, inv_y] = transform.source_pixels_per_canvas_pixel;
     let (sin, cos) = transform.clockwise_deg.to_radians().sin_cos();
-    let mask = clip_to_front_flap.then(front_flap_mask);
     for (x, y, dest) in canvas.enumerate_pixels_mut() {
-        if mask.is_some_and(|m| !m[(y * 256 + x) as usize]) {
+        let mask_alpha = clip.alpha_at((y * 256 + x) as usize);
+        if mask_alpha == 0 {
             continue;
         }
         let dx = x as f32 + 0.5 - to_x;
@@ -488,11 +539,31 @@ fn composite_transformed_layer(
             from_x + (cos * dx + sin * dy) * inv_x - 0.5,
             from_y + (cos * dy - sin * dx) * inv_y - 0.5,
         );
-        blend_pixel(&mut dest.0, &source.0);
+        let masked = apply_mask_alpha(&source.0, mask_alpha);
+        blend_pixel(&mut dest.0, &masked);
     }
 }
 
 pub(crate) fn validate_layer_transforms(options: &DesignOptions) -> Result<(), String> {
+    if let Some(gradient) = &options.gradient {
+        if !(2..=3).contains(&gradient.stops.len()) {
+            return Err("Gradients support 2 or 3 color stops.".into());
+        }
+        if !gradient.angle_deg.is_finite() || !(-360.0..=360.0).contains(&gradient.angle_deg) {
+            return Err("Gradient angle must be between -360 and 360.".into());
+        }
+        for stop in &gradient.stops {
+            if parse_hex_color(&stop.color_hex).is_none() {
+                return Err(format!("Invalid gradient stop color: {}", stop.color_hex));
+            }
+            if !stop.opacity.is_finite() || !(0.0..=1.0).contains(&stop.opacity) {
+                return Err("Gradient stop opacity must be between 0% and 100%.".into());
+            }
+            if !stop.position.is_finite() || !(0.0..=1.0).contains(&stop.position) {
+                return Err("Gradient stop position must be between 0% and 100%.".into());
+            }
+        }
+    }
     for (value, min, max, name) in [
         (options.cover_rotation_deg, -180.0, 180.0, "Cover angle"),
         (options.text_rotation_deg, -180.0, 180.0, "Text angle"),
@@ -560,7 +631,12 @@ struct StickerPlacement<'a> {
 
 // Single legacy stickers and stack entries take the same raster path so
 // upgrading a document never changes its existing sticker's appearance.
-fn composite_sticker(canvas: &mut RgbaImage, sticker: &RgbaImage, placement: StickerPlacement<'_>) {
+fn composite_sticker(
+    canvas: &mut RgbaImage,
+    sticker: &RgbaImage,
+    placement: StickerPlacement<'_>,
+    clip: ClipMask,
+) {
     let (sw, sh) = sticker.dimensions();
     if sw == 0 || sh == 0 {
         return;
@@ -597,7 +673,7 @@ fn composite_sticker(canvas: &mut RgbaImage, sticker: &RgbaImage, placement: Sti
     if degrees == 0.0 {
         let left = (center_x - target_w as f32 / 2.0).round() as i32;
         let top = (center_y - target_h as f32 / 2.0).round() as i32;
-        composite_layer_clipped(canvas, &resized, left, top, false);
+        composite_layer_clipped(canvas, &resized, left, top, clip);
     } else {
         composite_transformed_layer(
             canvas,
@@ -608,7 +684,7 @@ fn composite_sticker(canvas: &mut RgbaImage, sticker: &RgbaImage, placement: Sti
                 source_pixels_per_canvas_pixel: [1.0, 1.0],
                 clockwise_deg: degrees,
             },
-            false,
+            clip,
         );
     }
 }
@@ -626,7 +702,23 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
     validate_layer_transforms(options)?;
     // 1. Base Folder Canvas (256x256): authentic Windows default folder tinted with HSL, or transparent when base layer is hidden
     let mut canvas: RgbaImage = if options.show_base {
-        tint_windows_folder(options.hue, options.saturation, options.lightness)
+        if let Some(gradient) = &options.gradient {
+            let stops: Vec<(u8, u8, u8, f32, f32)> = gradient
+                .stops
+                .iter()
+                .filter_map(|s| {
+                    parse_hex_color(&s.color_hex).map(|(r, g, b)| (r, g, b, s.opacity, s.position))
+                })
+                .collect();
+            let kind = match gradient.kind {
+                GradientKind::Linear => 0,
+                GradientKind::Radial => 1,
+                GradientKind::Conic => 2,
+            };
+            tint_windows_folder_gradient(&stops, kind, gradient.angle_deg)
+        } else {
+            tint_windows_folder(options.hue, options.saturation, options.lightness)
+        }
     } else {
         RgbaImage::new(256, 256)
     };
@@ -672,7 +764,7 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                     );
                     let left = (center_x - target_w as f32 / 2.0).round() as i32;
                     let top = (center_y - target_h as f32 / 2.0).round() as i32;
-                    composite_layer_clipped(&mut canvas, &resized, left, top, true);
+                    composite_layer_clipped(&mut canvas, &resized, left, top, ClipMask::FrontFlap);
                 } else {
                     composite_transformed_layer(
                         &mut canvas,
@@ -686,15 +778,21 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                             ],
                             clockwise_deg: degrees,
                         },
-                        true,
+                        ClipMask::FrontFlap,
                     );
                 }
             }
         }
     }
 
-    // 3. Composite independent stickers from bottom to top. An explicit
-    // empty stack intentionally contributes no artwork.
+    // 3. Composite independent stickers from bottom to top. When the folder
+    // base is visible, clip overlays to the folder silhouette so stickers and
+    // labels stay inside the rounded folder bounds.
+    let overlay_clip = if options.show_base {
+        ClipMask::FolderSilhouette
+    } else {
+        ClipMask::None
+    };
     if options.show_sticker {
         if let Some(layers) = &options.sticker_layers {
             for layer in layers {
@@ -709,6 +807,7 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                         rotation_deg: layer.rotation_deg,
                         tint_hex: layer.tint_hex.as_deref(),
                     },
+                    overlay_clip,
                 );
             }
         } else if let Some(image) = load_layer_image(
@@ -726,6 +825,7 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                     rotation_deg: options.sticker_rotation_deg,
                     tint_hex: options.sticker_tint_hex.as_deref(),
                 },
+                overlay_clip,
             );
         }
     }
@@ -747,11 +847,11 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
         if tw > 0 && th > 0 {
             if (scale, degrees, offset_x, offset_y) == (1.0, 0.0, 0.0, 0.0) {
                 if tw == 256 && th == 256 {
-                    composite_layer_clipped(&mut canvas, &text_rgba, 0, 0, false);
+                    composite_layer_clipped(&mut canvas, &text_rgba, 0, 0, overlay_clip);
                 } else {
                     let resized =
                         image::imageops::resize(&text_rgba, 256, 256, FilterType::Lanczos3);
-                    composite_layer_clipped(&mut canvas, &resized, 0, 0, false);
+                    composite_layer_clipped(&mut canvas, &resized, 0, 0, overlay_clip);
                 }
             } else {
                 let (source_x, source_y) = (tw as f32 / 256.0, th as f32 / 256.0);
@@ -767,7 +867,7 @@ pub fn render_designed_icon_canvas(options: &DesignOptions) -> Result<RgbaImage,
                         source_pixels_per_canvas_pixel: [source_x / scale, source_y / scale],
                         clockwise_deg: degrees,
                     },
-                    false,
+                    overlay_clip,
                 );
             }
         }
@@ -1286,5 +1386,101 @@ mod tests {
             .unwrap();
         let res2 = generate_designed_icon_to_dir(opts, tmp.path()).unwrap();
         assert_ne!(res1.icon_path, res2.icon_path);
+    }
+
+    #[test]
+    fn overlays_clip_to_folder_silhouette_when_base_is_visible() {
+        let red_sticker = RgbaImage::from_pixel(64, 64, Rgba([255, 0, 0, 255]));
+        let mut label_img = RgbaImage::new(256, 256);
+        for y in 0..256 {
+            for x in 0..256 {
+                label_img.put_pixel(x, y, Rgba([0, 255, 0, 255]));
+            }
+        }
+        let options = DesignOptions {
+            show_base: true,
+            show_cover: false,
+            show_sticker: true,
+            show_text: true,
+            sticker_data_url: Some(encode_png_data_url(&red_sticker).unwrap()),
+            sticker_scale: 1.0,
+            sticker_offset_x: 0.0,
+            sticker_offset_y: 0.0,
+            text_overlay_data_url: Some(encode_png_data_url(&label_img).unwrap()),
+            ..Default::default()
+        };
+        let rendered = render_designed_icon_canvas(&options).unwrap();
+        assert_eq!(
+            rendered.get_pixel(2, 2)[3],
+            0,
+            "Sticker and label must not paint outside the folder silhouette"
+        );
+        assert_eq!(
+            rendered.get_pixel(250, 20)[3],
+            0,
+            "Top-right corner outside folder tab must remain transparent"
+        );
+        assert_eq!(
+            rendered.get_pixel(128, 150)[3],
+            255,
+            "Inside the folder body must remain visible"
+        );
+    }
+
+    #[test]
+    fn gradient_base_renders_linear_radial_and_conic_with_opacity() {
+        let stops = vec![
+            GradientStop {
+                color_hex: "#FF0000".into(),
+                opacity: 1.0,
+                position: 0.0,
+            },
+            GradientStop {
+                color_hex: "#00FF00".into(),
+                opacity: 1.0,
+                position: 0.5,
+            },
+            GradientStop {
+                color_hex: "#0000FF".into(),
+                opacity: 0.5,
+                position: 1.0,
+            },
+        ];
+        for kind in [
+            GradientKind::Linear,
+            GradientKind::Radial,
+            GradientKind::Conic,
+        ] {
+            let options = DesignOptions {
+                show_base: true,
+                gradient: Some(GradientOptions {
+                    kind,
+                    angle_deg: 0.0,
+                    stops: stops.clone(),
+                }),
+                ..Default::default()
+            };
+            let rendered = render_designed_icon_canvas(&options).unwrap();
+            assert_eq!(rendered.get_pixel(2, 2)[3], 0);
+            assert!(rendered.get_pixel(128, 140)[3] > 0);
+        }
+        let linear = render_designed_icon_canvas(&DesignOptions {
+            show_base: true,
+            gradient: Some(GradientOptions {
+                kind: GradientKind::Linear,
+                angle_deg: 0.0,
+                stops,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        let left = linear.get_pixel(30, 140);
+        let right = linear.get_pixel(226, 140);
+        assert!(left[0] > left[2], "left edge should favor red stop");
+        assert!(right[2] > right[0], "right edge should favor blue stop");
+        assert!(
+            right[3] < left[3],
+            "right stop at 0.5 opacity should be more translucent than left stop"
+        );
     }
 }

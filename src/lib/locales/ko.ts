@@ -917,4 +917,8 @@ export const ko: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "오프라인 잠금이 켜져 있어 업데이트를 확인할 수 없습니다.",
   "The icon stays in My Icons and in its other collections.": "아이콘은 내 아이콘과 다른 컬렉션에 그대로 남습니다.",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "내 아이콘과 모든 컬렉션에서 저장된 항목을 삭제합니다. 아이콘 파일, 이미 꾸민 폴더 및 기록은 변경되지 않습니다.",
+  "Copy icon into folder (permanent)": "폴더에 아이콘 복사(영구)",
+  "Installed Packs": "설치된 팩",
+  "Keyboard shortcuts": "키보드 단축키",
+  "No folder selected": "선택된 폴더 없음",
 };

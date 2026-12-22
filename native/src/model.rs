@@ -1,8 +1,8 @@
 //! Editor and review state. No path is a target until it passes the native validator.
 use crate::views::history_conflict::HistoryConflict;
 use folderpainter_core::native_bridge::{
-    BatchOperationResult, DesignOptions, LibraryIconView, NativeBridge, PresetColor, StickerLayer,
-    UndoActionOutcome, catalog, gallery,
+    BatchOperationResult, DesignOptions, GradientOptions, LibraryIconView, NativeBridge,
+    PresetColor, StickerLayer, UndoActionOutcome, catalog, gallery,
 };
 use gpui::{Hsla, hsla, rgb};
 use std::{
@@ -53,6 +53,9 @@ pub enum Channel {
     TextY,
     TextRotation,
     Opacity,
+    GradientAngle,
+    GradientOpacity,
+    GradientPosition,
 }
 
 impl Channel {
@@ -67,12 +70,15 @@ impl Channel {
             Self::CoverX | Self::StickerX | Self::TextX => "Horizontal",
             Self::CoverY | Self::StickerY | Self::TextY => "Vertical",
             Self::Opacity => "Opacity",
+            Self::GradientAngle => "Angle",
+            Self::GradientOpacity => "Stop opacity",
+            Self::GradientPosition => "Stop position",
         }
     }
 
     pub fn limits(self) -> (i32, i32) {
         match self {
-            Self::Hue => (0, 359),
+            Self::Hue | Self::GradientAngle => (0, 359),
             Self::CoverSize => (20, 500),
             Self::StickerSize => (15, 100),
             Self::TextSize => (35, 270),
@@ -111,6 +117,20 @@ impl Channel {
             Self::TextX => d.text_offset_x.unwrap_or_default(),
             Self::TextY => d.text_offset_y.unwrap_or_default(),
             Self::TextRotation => d.text_rotation_deg.unwrap_or_default(),
+            Self::GradientAngle => d
+                .gradient
+                .as_ref()
+                .map_or(0., |g| g.angle_deg.rem_euclid(360.)),
+            Self::GradientOpacity => d
+                .gradient
+                .as_ref()
+                .and_then(|g| g.stops.first())
+                .map_or(100., |s| s.opacity * 100.),
+            Self::GradientPosition => d
+                .gradient
+                .as_ref()
+                .and_then(|g| g.stops.first())
+                .map_or(0., |s| s.position * 100.),
         }
     }
 
@@ -134,6 +154,47 @@ impl Channel {
             Self::TextX => d.text_offset_x = Some(v),
             Self::TextY => d.text_offset_y = Some(v),
             Self::TextRotation => d.text_rotation_deg = Some(v),
+            Self::GradientAngle => {
+                if let Some(g) = &mut d.gradient {
+                    g.angle_deg = v;
+                }
+            }
+            Self::GradientOpacity | Self::GradientPosition => {}
+        }
+    }
+
+    pub fn is_gradient(self) -> bool {
+        matches!(
+            self,
+            Self::GradientAngle | Self::GradientOpacity | Self::GradientPosition
+        )
+    }
+
+    pub fn read_gradient(self, g: &GradientOptions, stop: usize) -> f32 {
+        match self {
+            Self::GradientAngle => g.angle_deg.rem_euclid(360.),
+            Self::GradientOpacity => g.stops.get(stop).map_or(100., |s| s.opacity * 100.),
+            Self::GradientPosition => g.stops.get(stop).map_or(0., |s| s.position * 100.),
+            _ => 0.,
+        }
+    }
+
+    pub fn write_gradient(self, g: &mut GradientOptions, stop: usize, value: f32) {
+        let (min, max) = self.limits();
+        let v = value.clamp(min as f32, max as f32);
+        match self {
+            Self::GradientAngle => g.angle_deg = v,
+            Self::GradientOpacity => {
+                if let Some(s) = g.stops.get_mut(stop) {
+                    s.opacity = v / 100.;
+                }
+            }
+            Self::GradientPosition => {
+                if let Some(s) = g.stops.get_mut(stop) {
+                    s.position = v / 100.;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -171,7 +232,15 @@ impl Channel {
     }
 
     pub fn is_placement(self) -> bool {
-        !matches!(self, Self::Hue | Self::Saturation | Self::Lightness)
+        !matches!(
+            self,
+            Self::Hue
+                | Self::Saturation
+                | Self::Lightness
+                | Self::GradientAngle
+                | Self::GradientOpacity
+                | Self::GradientPosition
+        )
     }
 
     pub fn parse_exact(self, text: &str) -> Result<f32, String> {
@@ -193,7 +262,11 @@ impl Channel {
 
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Hue | Self::CoverRotation | Self::StickerRotation | Self::TextRotation => "°",
+            Self::Hue
+            | Self::CoverRotation
+            | Self::StickerRotation
+            | Self::TextRotation
+            | Self::GradientAngle => "°",
             Self::CoverX
             | Self::CoverY
             | Self::StickerX

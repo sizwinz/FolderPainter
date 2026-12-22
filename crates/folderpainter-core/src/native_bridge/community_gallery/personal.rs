@@ -77,10 +77,10 @@ impl Provider {
     pub fn notice(self) -> &'static str {
         match self {
             Self::Folder11 => {
-                "Personal testing only. Upstream states personal use; redistribution permission for FolderPainter is not established."
+                "Fetched directly from GitHub (not bundled). Upstream states personal use; redistribution permission is not established."
             }
             Self::Minecraft11 => {
-                "Personal testing only. The CC0 upstream notice does not clear Mojang’s underlying artwork. No redistribution permission is implied."
+                "Fetched directly from GitHub (not bundled). Upstream CC0 notice does not clear Mojang underlying artwork; no redistribution permission is implied."
             }
         }
     }

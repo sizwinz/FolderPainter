@@ -68,20 +68,53 @@ impl Studio {
             Review::SaveOffline(group, icons, bytes) => (
                 "Save this collection offline?",
                 format!(
-                    "{icons} reviewed icons from {} · up to {}. Already downloaded icons are kept. Nothing is added to My Icons or applied to a folder.",
+                    "{icons} reviewed icons from {} · up to {}. Already downloaded icons are kept.",
                     group.title(),
                     bytes_label(bytes)
                 ),
                 "Download collection",
             ),
         };
+        let t = self.theme;
+        let sync_enabled = self.settings.add_downloads_to_library;
         column()
             .gap(px(8.))
             .p(px(12.))
             .rounded(px(11.))
-            .bg(rgb(self.theme.tint))
+            .bg(rgb(t.tint))
             .child(label(title))
             .child(self.hint(explanation))
+            .when(matches!(review, Review::SaveOffline(..)), |el| {
+                el.child(
+                    self.action(
+                        cx,
+                        "community-sync-library",
+                        "Also add downloaded icons to My Icons",
+                        Cmd::ToggleAddDownloadsToLibrary,
+                        self.busy.is_none(),
+                    )
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_0()
+                    .px(px(4.))
+                    .py(px(2.))
+                    .role(Role::CheckBox)
+                    .aria_toggled(sync_enabled.into())
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(if sync_enabled { t.primary } else { t.hover }))
+                            .when(sync_enabled, |b| {
+                                b.bg(rgb(t.primary))
+                                    .child(glyph(Glyph::Check, t.primary_text, 13.))
+                            }),
+                    )
+                    .child(self.hint("Also add downloaded icons to My Icons")),
+                )
+            })
             .child(
                 row()
                     .flex_wrap()
@@ -184,8 +217,41 @@ impl Studio {
                     }),
             );
         };
-        let online = !page.access.hidden;
+        let online = !page.access.hidden && !self.settings.disable_all_online_providers;
         let loading = state.load.is_some();
+        if self.settings.disable_all_online_providers {
+            header = header.child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(rgb(t.surface))
+                    .border_1()
+                    .border_color(rgb(t.edge))
+                    .child(
+                        self.hint(
+                            "Offline mode is on. Cached icons still work; turn it off to load new previews.",
+                        )
+                        .text_size(px(12.5))
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        self.button(
+                            cx,
+                            "community-disable-offline",
+                            "Turn off Offline mode",
+                            Cmd::ToggleOfflineLock,
+                            Style::Normal,
+                            self.busy.is_none(),
+                        )
+                        .h(px(30.)),
+                    ),
+            );
+        }
         header = header.child(
             row()
                 .justify_between()
@@ -396,6 +462,7 @@ impl Studio {
                     item.name,
                     item.group.title()
                 );
+                let ctx_id = item.id;
                 let preview = self
                     .action(
                         cx,
@@ -403,6 +470,24 @@ impl Studio {
                         format!("Select {name}"),
                         Cmd::Community(action),
                         !loading,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                            this.command(
+                                Cmd::OpenContextMenu(
+                                    e.position,
+                                    ContextMenu::Sameera {
+                                        id: ctx_id,
+                                        ready,
+                                        online,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
                     )
                     .when(self.busy.is_none() && !loading, |el| {
                         el.on_key_down(cx.listener(move |this, event, w, cx| {

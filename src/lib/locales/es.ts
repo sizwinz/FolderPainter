@@ -917,4 +917,8 @@ export const es: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "El bloqueo sin conexión está activo; no se buscan actualizaciones.",
   "The icon stays in My Icons and in its other collections.": "El icono seguirá en Mis iconos y en sus otras colecciones.",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "Se eliminará la entrada guardada de Mis iconos y de todas las colecciones. El archivo del icono, las carpetas personalizadas y el historial no cambiarán.",
+  "Copy icon into folder (permanent)": "Copiar icono en la carpeta (permanente)",
+  "Installed Packs": "Paquetes instalados",
+  "Keyboard shortcuts": "Atajos de teclado",
+  "No folder selected": "Ninguna carpeta seleccionada",
 };

@@ -271,6 +271,7 @@ impl Studio {
     fn pump_community_thumbnails(&mut self, cx: &mut Context<Self>) {
         if !self.in_community()
             || self.community.downloaded_only
+            || self.settings.disable_all_online_providers
             || self.community.load.is_some()
             || self.community.page.as_ref().is_none_or(|p| p.access.hidden)
         {
@@ -460,29 +461,84 @@ impl Studio {
     }
 
     fn download_community_group(&mut self, group: source::Group, cx: &mut Context<Self>) {
-        self.run(
-            "Saving collection for offline use…",
-            true,
-            cx,
-            move |bridge| bridge.cache_community_group(group),
-            |this, report, cx| {
-                let summary = format!(
-                    "{} downloaded · {} available offline · {} failed",
-                    report.downloaded,
-                    report.downloaded + report.already_downloaded,
-                    report.failures.len()
-                );
-                this.notice = if let Some(error) = report.failures.first() {
-                    Notice::Warn(format!("{summary}. {error}"))
-                } else if report.cancelled {
-                    Notice::Hint(format!("Download stopped. {summary}."))
-                } else {
-                    Notice::Good(summary)
-                };
-                this.load_community_page(false, cx);
-                this.refresh_offline_stats(cx);
-            },
-        );
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(bridge) = self.bridge.clone() else {
+            return;
+        };
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let total = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_done = done.clone();
+        let worker_total = total.clone();
+        self.download_progress = Some((0, 0));
+        self.busy = Some("Saving collection for offline use…");
+        self.can_cancel = true;
+        self.slider = None;
+        self.active = Some(bridge.clone());
+        let poller = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.download_progress.is_none() {
+                            return false;
+                        }
+                        let d = done.load(Ordering::Relaxed);
+                        let t = total.load(Ordering::Relaxed);
+                        if this.download_progress != Some((d, t)) {
+                            this.download_progress = Some((d, t));
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        let job = cx.background_spawn(async move {
+            bridge.cache_community_group_with_progress(group, move |current, count| {
+                worker_done.store(current, Ordering::Relaxed);
+                worker_total.store(count, Ordering::Relaxed);
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            drop(poller);
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.can_cancel = false;
+                this.active = None;
+                this.download_progress = None;
+                match result {
+                    Ok(report) => {
+                        let summary = format!(
+                            "{} downloaded · {} available offline · {} failed",
+                            report.downloaded,
+                            report.downloaded + report.already_downloaded,
+                            report.failures.len()
+                        );
+                        this.notice = if let Some(error) = report.failures.first() {
+                            Notice::Warn(format!("{summary}. {error}"))
+                        } else if report.cancelled {
+                            Notice::Hint(format!("Download stopped. {summary}."))
+                        } else {
+                            Notice::Good(summary)
+                        };
+                        this.load_community_page(false, cx);
+                        this.refresh_offline_stats(cx);
+                    }
+                    Err(e) => this.notice = Notice::Warn(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn command_community(
@@ -499,7 +555,7 @@ impl Studio {
             .community
             .page
             .as_ref()
-            .is_some_and(|p| !p.access.hidden);
+            .is_some_and(|p| !p.access.hidden && !self.settings.disable_all_online_providers);
         match action {
             Action::SelectGroup(group) => {
                 self.community.group = group;

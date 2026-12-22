@@ -428,6 +428,37 @@ impl Studio {
                     .child(control(AboutAction::Copy)),
             )
             .child(self.hint("Created by Sahaj Italiya · MIT License"))
+            .when(self.settings.disable_all_online_providers, |el| {
+                el.child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .bg(rgb(t.surface))
+                        .border_1()
+                        .border_color(rgb(t.edge))
+                        .child(
+                            self.hint("Offline mode is on. Update checks are paused.")
+                                .text_size(px(12.5))
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(
+                            self.button(
+                                cx,
+                                "about-disable-offline",
+                                "Turn off Offline mode",
+                                Cmd::ToggleOfflineLock,
+                                Style::Normal,
+                                self.busy.is_none(),
+                            )
+                            .h(px(30.)),
+                        ),
+                )
+            })
             .child(
                 row()
                     .flex_wrap()

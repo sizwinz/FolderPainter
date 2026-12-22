@@ -2,9 +2,6 @@ use super::*;
 
 impl Studio {
     pub(super) fn library_view(&self, pane_width: f32, height: f32, cx: &Context<Self>) -> Div {
-        if let Some(review) = self.library_review_view(cx) {
-            return review;
-        }
         let lib = &self.library;
         let t = self.theme;
         let query = self.search.read(cx).value().trim().to_lowercase();
@@ -77,33 +74,34 @@ impl Studio {
             Style::Normal,
             true,
         ));
-        // GPUI asks only for the rows intersecting the viewport. Keep indices
-        // into the filtered snapshot so clicks still address the original icon.
+        // GPUI asks only for the rows intersecting the viewport. Keep decoded
+        // previews keyed by (id, sha256) and decode asynchronously off the UI thread.
         let list = gpui::uniform_list(
             "saved-icon-rows",
             item_count.div_ceil(columns),
             cx.processor(move |this, rows: std::ops::Range<usize>, _, cx| {
-                // GPUI also measures row zero separately. Keep those thumbnails
-                // plus only the current viewport; scrolling through thousands of
-                // saved icons must not decode the same base64 on every frame or
-                // accumulate every image in memory.
                 let start = rows.start.saturating_mul(columns).min(item_count);
                 let end = rows.end.saturating_mul(columns).min(item_count);
                 let visible = &items[start..end];
-                if rows != (0..1) {
-                    let first = &items[..columns.min(item_count)];
-                    this.library.previews.retain(|i, _| {
-                        first.binary_search(i).is_ok() || visible.binary_search(i).is_ok()
-                    });
-                }
+                let mut pending = Vec::new();
                 for &i in visible {
-                    this.library.previews.entry(i).or_insert_with(|| {
-                        this.library
-                            .icons
-                            .get(i)?
-                            .preview_data_url
-                            .as_deref()
-                            .and_then(from_url)
+                    if let Some(icon) = this.library.icons.get(i) {
+                        let key = format!("{}:{}", icon.id, icon.sha256);
+                        if !this.library.previews.contains_key(&key)
+                            && let Some(url) = icon.preview_data_url.clone()
+                        {
+                            pending.push((key, url));
+                        }
+                    }
+                }
+                if !pending.is_empty() {
+                    let view = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            for (key, url) in pending {
+                                this.decode_library_preview_async(key, url, cx);
+                            }
+                        });
                     });
                 }
                 rows.map(|r| {
@@ -127,6 +125,9 @@ impl Studio {
         .size_full();
         let scroll = lib.scroll.clone();
         let focus = self.library_grid_focus.clone();
+        let key_all_ids = all_ids.clone();
+        let key_selecting = self.library_admin.selecting;
+        let key_has_sel = !self.library_admin.selected.is_empty();
         let grid = div()
             .id("saved-icon-scroll-area")
             .role(Role::Group)
@@ -138,8 +139,19 @@ impl Studio {
             .overflow_hidden()
             .border_1().border_color(gpui::transparent_black())
             .focus_visible(move |s| s.border_color(rgb(t.focus)))
-            .on_key_down(move |event, window, cx| {
-                if event.keystroke.modifiers.modified() {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let mods = event.keystroke.modifiers;
+                if mods.control && !mods.alt && !mods.shift && event.keystroke.key == "a" && key_selecting {
+                    this.select_library_ids(key_all_ids.clone(), cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if !mods.modified() && event.keystroke.key == "delete" && key_selecting && key_has_sel {
+                    this.begin_library_edit(crate::library_admin::Begin::ForgetIcons, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if mods.modified() {
                     return;
                 }
                 let base = scroll.0.borrow().base_handle.clone();
@@ -155,7 +167,7 @@ impl Studio {
                 scroll.scroll_to_item_strict(target, gpui::ScrollStrategy::Top);
                 window.refresh();
                 cx.stop_propagation();
-            })
+            }))
             .child(list);
         let selected_pack_icon = if self.library_admin.selecting {
             None
@@ -175,59 +187,139 @@ impl Studio {
         } else {
             format!("{item_count} icons")
         };
+        let import_open = self.library_menu == Some(LibraryPopover::Import);
+        let menu_bg = if t.dark { 0x161c1b } else { 0xffffff };
+        let menu_shadow = gpui::BoxShadow {
+            color: hsla(0., 0., 0., if t.dark { 0.54 } else { 0.18 }),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(28.),
+            spread_radius: px(-2.),
+            inset: false,
+        };
+        let popover_row = |id: &'static str, text: String, cmd: Cmd, enabled: bool| {
+            let hover_bg = t.soft;
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(text.clone())
+                .when(enabled, |d| {
+                    d.focusable()
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(hover_bg)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.library_menu = None;
+                            this.command(cmd.clone(), w, cx);
+                        }))
+                })
+                .when(!enabled, |d| d.opacity(0.45))
+                .w_full()
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .text_size(px(13.))
+                .text_color(rgb(t.ink))
+                .child(text)
+        };
+        let import_trigger = div()
+            .relative()
+            .flex_none()
+            .child(
+                self.button(
+                    cx,
+                    "library-import-menu",
+                    if import_open {
+                        "Import ▴"
+                    } else {
+                        "Import ▾"
+                    },
+                    Cmd::ToggleLibraryPopover(LibraryPopover::Import),
+                    if import_open {
+                        Style::Active
+                    } else {
+                        Style::Normal
+                    },
+                    true,
+                )
+                .h(px(34.))
+                .aria_selected(import_open),
+            )
+            .when(import_open, |el| {
+                el.child(
+                    gpui::deferred(
+                        column()
+                            .id("library-import-popover")
+                            .absolute()
+                            .top(px(38.))
+                            .right_0()
+                            .occlude()
+                            .w(px(210.))
+                            .p(px(5.))
+                            .gap(px(2.))
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(rgb(t.hover))
+                            .bg(rgb(menu_bg))
+                            .shadow(vec![menu_shadow])
+                            .child(popover_row(
+                                "files",
+                                "Import files…".into(),
+                                Cmd::Pick(Pick::Import),
+                                true,
+                            ))
+                            .child(popover_row(
+                                "folder",
+                                import.into(),
+                                Cmd::Pick(Pick::ImportDirectory),
+                                true,
+                            ))
+                            .child(popover_row(
+                                "open-pack",
+                                self.tr("Open .folderpack…").into(),
+                                Cmd::Pick(Pick::LocalPack),
+                                true,
+                            )),
+                    )
+                    .with_priority(22),
+                )
+            });
         let controls = column()
             .id("saved-icon-controls")
             .flex_none()
-            .max_h(gpui::relative(if short { 0.45 } else { 0.64 }))
-            .overflow_y_scroll()
+            .gap(px(if short { 6. } else { 10. }))
             .child(
                 row()
                     .flex_none()
                     .justify_between()
-                    .flex_wrap()
                     .gap(px(10.))
                     .child(
                         row()
                             .flex_none()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(heading(self.tr("My Icons")))
-                            .child(self.hint(total_label))
-                            .child(self.thumb_size_selector(cx, "library-thumb")),
+                            .child(self.hint(total_label)),
                     )
-                    .child(
-                        row()
-                            .flex_none()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(self.button(
-                                cx,
-                                "files",
-                                "Import files…",
-                                Cmd::Pick(Pick::Import),
-                                Style::Normal,
-                                true,
-                            ))
-                            .child(self.button(
-                                cx,
-                                "folder",
-                                import,
-                                Cmd::Pick(Pick::ImportDirectory),
-                                Style::Normal,
-                                true,
-                            ))
-                            .child(self.button(
-                                cx,
-                                "open-pack",
-                                self.tr("Open .folderpack…"),
-                                Cmd::Pick(Pick::LocalPack),
-                                Style::Normal,
-                                true,
-                            )),
-                    ),
+                    .child(div().flex_1().min_w(px(120.)).child(self.search.clone()))
+                    .child(self.thumb_size_selector(cx, "library-thumb"))
+                    .child(import_trigger),
             )
-            .child(self.search.clone())
-            .child(filters)
-            .child(self.library_controls(cx, columns, all_ids))
+            .child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("library-filters-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .child(filters.flex_nowrap()),
+                    )
+                    .child(self.library_controls(cx, columns, all_ids.clone())),
+            )
             .when_some(selected_pack_icon, |el, (idx, icon)| {
                 el.child(
                     row()
@@ -256,8 +348,8 @@ impl Studio {
             .min_h_0()
             .overflow_hidden()
             .px(px(20.))
-            .py(px(if short { 6. } else { 20. }))
-            .gap(px(if short { 4. } else { 12. }))
+            .py(px(if short { 6. } else { 16. }))
+            .gap(px(if short { 4. } else { 10. }))
             .child(controls)
             .child(self.divider())
             .when(item_count == 0, |el| {
@@ -297,6 +389,9 @@ impl Studio {
                     t,
                 ))
             })
+            .when(self.library_admin.selecting, |el| {
+                el.child(self.library_organize_bar(cx, columns, all_ids))
+            })
     }
 
     fn library_card(&self, i: usize, icon: &LibraryIconView, cx: &Context<Self>) -> Div {
@@ -307,9 +402,19 @@ impl Studio {
         } else {
             matches!(&self.choice, Choice::Saved { id, .. } if id == &icon.id)
         };
-        let pic = self.library.previews.get(&i).cloned().flatten();
+        let preview_key = format!("{}:{}", icon.id, icon.sha256);
+        let pic = self.library.previews.get(&preview_key).cloned().flatten();
         let title = if icon.file_exists {
-            icon.display_name.clone()
+            if icon.source_type == "generated_color"
+                && !icon.display_name.contains('#')
+                && let Some(raw) = icon.design_json.as_deref()
+                && let Ok(design) = NativeBridge::load_design(raw)
+            {
+                let hex = color_for(&design).hex;
+                format!("{} · {hex}", icon.display_name)
+            } else {
+                icon.display_name.clone()
+            }
         } else {
             format!("{} · missing file", icon.display_name)
         };
@@ -345,17 +450,75 @@ impl Studio {
         } else {
             self.saved_icon_quick_actions(cx, icon)
         };
-        let card_select = self
-            .action(
-                cx,
-                ("item", i),
-                if self.library_admin.selecting {
-                    format!("Select {title}")
-                } else {
-                    title.clone()
-                },
-                Cmd::ChooseIcon(i),
-                icon.file_exists || self.library_admin.selecting,
+        let icon_exists = icon.file_exists;
+        let ctx_id = icon.id.clone();
+        let ctx_name = icon.display_name.clone();
+        let ctx_editable = icon.file_exists && icon.design_json.is_some();
+        let ctx_favorite = icon.is_favorite;
+        let ctx_pinned = icon.pinned_order.is_some();
+        let ctx_png_exportable = icon.file_exists
+            && !icon.provider_id.to_ascii_lowercase().contains("folder11")
+            && !icon
+                .provider_id
+                .to_ascii_lowercase()
+                .contains("minecraft11")
+            && !icon.source_type.to_ascii_lowercase().contains("personal");
+        let in_collection = matches!(self.library.filter, Filter::Collection(_));
+        let card_select = div()
+            .id(("item", i))
+            .role(Role::Button)
+            .aria_label(if self.library_admin.selecting {
+                format!("Select {title}")
+            } else {
+                title.clone()
+            })
+            .focusable()
+            .tab_index(0)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                let mods = e.modifiers();
+                if icon_exists || this.library_admin.selecting || mods.control || mods.shift {
+                    this.command(
+                        Cmd::LibraryCardClick {
+                            index: i,
+                            ctrl: mods.control || mods.platform,
+                            shift: mods.shift,
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if !event.is_held
+                    && !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    this.command(Cmd::ChooseIcon(i), w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                    this.command(
+                        Cmd::OpenContextMenu(
+                            e.position,
+                            ContextMenu::MyIcon {
+                                id: ctx_id.clone(),
+                                name: ctx_name.clone(),
+                                in_collection,
+                                editable: ctx_editable,
+                                is_favorite: ctx_favorite,
+                                is_pinned: ctx_pinned,
+                                png_exportable: ctx_png_exportable,
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
             )
             .flex_1()
             .w_full()
@@ -368,13 +531,33 @@ impl Studio {
             .justify_center()
             .gap(px(4.))
             .border_0()
+            .tooltip(super::symbols_grid::caption(title.clone(), t))
             .aria_selected(selected)
             .when_some(pic, |el, p| {
-                el.child(img(p).size(px(thumb.icon_size())).flex_none())
+                el.child(
+                    div()
+                        .size(px(thumb.icon_size() + 8.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .bg(rgb(if t.dark { 0x1d2322 } else { 0xffffff }))
+                        .border_1()
+                        .border_color(rgb(t.edge))
+                        .child(img(p).size(px(thumb.icon_size())).flex_none()),
+                )
             })
-            .when(!icon.file_exists, |el| {
-                el.child(glyph(Glyph::Photo, t.dim, thumb.icon_size() * 0.56))
-            })
+            .when(
+                !icon.file_exists || !self.library.previews.contains_key(&preview_key),
+                |el| {
+                    el.child(glyph(
+                        Glyph::Photo,
+                        t.dim,
+                        thumb.icon_size() * if icon.file_exists { 0.42 } else { 0.56 },
+                    ))
+                },
+            )
             .child(
                 label(title)
                     .text_size(px(12.5))
@@ -428,6 +611,12 @@ impl Studio {
             format!(
                 "{} didn't finish. No recovery is available in this build.",
                 step.name()
+            )
+        } else if cfg!(feature = "installed-shell") {
+            format!(
+                "{} change{} available to undo",
+                h.undo_count,
+                if h.undo_count == 1 { "" } else { "s" }
             )
         } else {
             format!(
@@ -732,16 +921,31 @@ impl Studio {
                 )),
         );
         if let Some(status) = &self.explorer_status {
-            panel = panel.child(self.hint(format!(
-                "Mode: {:?} · Classic: {:?} · Modern package: {}",
-                status.preference,
-                status.classic,
-                if status.modern_registered {
-                    "registered"
-                } else {
-                    "not registered"
-                },
-            )));
+            let mode_label = explorer_preference_label(status.preference);
+            let classic_label = classic_surface_label(status.classic);
+            panel = panel
+                .child(self.hint(format!(
+                    "Mode: {mode_label} · Classic: {classic_label} · Windows 11 menu: {}",
+                    if status.modern_registered {
+                        "Registered"
+                    } else {
+                        "Not registered"
+                    },
+                )))
+                .when(status.missing_pinned_icons > 0, |el| {
+                    el.child(
+                        self.hint(format!(
+                            "{} pinned icon file{} missing. Open Customize menu… to unpin or fix.",
+                            status.missing_pinned_icons,
+                            if status.missing_pinned_icons == 1 {
+                                " is"
+                            } else {
+                                "s are"
+                            }
+                        ))
+                        .text_color(rgb(self.theme.warning)),
+                    )
+                });
             let mut actions = row().gap(px(8.)).flex_wrap();
             let buttons: &[(&str, &str, NativeExplorerAction)] = if status.modern_registered {
                 &[
@@ -918,6 +1122,8 @@ impl Studio {
         };
         let mut language_menu = column()
             .id("language-menu-popover")
+            .role(Role::ListBox)
+            .aria_label(tr("Language"))
             .absolute()
             .top(px(42.))
             .right_0()
@@ -930,7 +1136,22 @@ impl Studio {
             .border_1()
             .border_color(rgb(t.hover))
             .bg(rgb(menu_bg))
-            .shadow(vec![menu_shadow]);
+            .shadow(vec![menu_shadow])
+            .on_key_down(|event: &KeyDownEvent, w, cx| {
+                if !event.keystroke.modifiers.modified() {
+                    match event.keystroke.key.as_str() {
+                        "down" => {
+                            w.focus_next(cx);
+                            cx.stop_propagation();
+                        }
+                        "up" => {
+                            w.focus_prev(cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                }
+            });
         for (idx, option) in i18n::SUPPORTED_LANGUAGES.iter().enumerate() {
             let active = lang == option.lang;
             let hover_bg = if active { t.tint } else { t.soft };
@@ -938,7 +1159,7 @@ impl Studio {
             language_menu = language_menu.child(
                 div()
                     .id(("lang", idx))
-                    .role(Role::Button)
+                    .role(Role::ListItem)
                     .aria_label(option.native_name)
                     .aria_selected(active)
                     .focusable()
@@ -1049,12 +1270,23 @@ impl Studio {
                     .h(px(29.))
                     .on_key_down(cx.listener(
                         move |this, event: &KeyDownEvent, w, cx| {
-                            if !event.is_held
-                                && !event.keystroke.modifiers.modified()
-                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                this.command(Cmd::SettingsTab(tab), w, cx);
-                                cx.stop_propagation();
+                            if event.is_held || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" => {
+                                    this.command(Cmd::SettingsTab(tab), w, cx);
+                                    cx.stop_propagation();
+                                }
+                                "right" => {
+                                    w.focus_next(cx);
+                                    cx.stop_propagation();
+                                }
+                                "left" => {
+                                    w.focus_prev(cx);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
                             }
                         },
                     ))
@@ -1099,13 +1331,30 @@ impl Studio {
                     Cmd::AutoCheckUpdates,
                     settings.auto_check_updates,
                 ))
+                .when(settings.disable_all_online_providers, |el| {
+                    el.child(
+                        self.hint("Paused while Offline mode is on.")
+                            .text_size(px(12.))
+                            .text_color(rgb(t.warning)),
+                    )
+                })
                 .child(switch(
-                    "Make icons permanent (copy into folder)",
+                    "Copy icon into folder (permanent)",
                     Cmd::DefaultPermanentIcon,
                     settings.default_copy_icon_to_folder,
                 ))
                 .child(self.hint(
                     "Copies the .ico inside each painted folder so custom icons survive moves or app removal.",
+                ))
+                .child(self.divider())
+                .child(label("Privacy & Network").font_weight(FontWeight::SEMIBOLD))
+                .child(switch(
+                    "Offline mode (block updates & remote icons)",
+                    Cmd::ToggleOfflineLock,
+                    settings.disable_all_online_providers,
+                ))
+                .child(self.hint(
+                    "When on, update checks and uncached Community previews pause. Saved icons, Symbols, and cached artwork stay available offline.",
                 ))
                 .child(self.divider())
                 .child(label(self.tr("Import to My Icons")).font_weight(FontWeight::SEMIBOLD))
@@ -1125,22 +1374,72 @@ impl Studio {
                 .child(self.divider())
                 .child(label("Offline PNG Downloads").font_weight(FontWeight::SEMIBOLD))
                 .child(
+                    switch(
+                        "Also add downloaded icons to My Icons",
+                        Cmd::ToggleAddDownloadsToLibrary,
+                        settings.add_downloads_to_library,
+                    ),
+                )
+                .child(
                     row()
                         .justify_between()
                         .flex_wrap()
                         .gap(px(10.))
-                        .child(self.hint(match self.community.offline_stats.as_ref() {
-                            Some(s) => format!(
-                                "{} PNG{} · {}",
-                                s.files,
-                                if s.files == 1 { "" } else { "s" },
-                                super::community_gallery::bytes_label(s.bytes)
-                            ),
-                            None => "Size not checked yet.".to_owned(),
-                        }))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(self.hint(match self.community.offline_stats.as_ref() {
+                                    Some(s) => format!(
+                                        "{} PNG{} · {}",
+                                        s.files,
+                                        if s.files == 1 { "" } else { "s" },
+                                        super::community_gallery::bytes_label(s.bytes)
+                                    ),
+                                    None => "Size not checked yet.".to_owned(),
+                                }))
+                                .child({
+                                    let resolved = self
+                                        .settings
+                                        .offline_png_dir
+                                        .clone()
+                                        .or_else(|| {
+                                            self.community
+                                                .offline_stats
+                                                .as_ref()
+                                                .map(|s| s.path.display().to_string())
+                                        })
+                                        .unwrap_or_else(|| "Checking default folder…".to_owned());
+                                    self.hint(resolved.clone())
+                                        .id("offline-png-path")
+                                        .text_size(px(11.5))
+                                        .truncate()
+                                        .tooltip(super::symbols_grid::caption(resolved, t))
+                                }),
+                        )
                         .child(
                             row()
+                                .flex_wrap()
                                 .gap(px(6.))
+                                .child(self.button(
+                                    cx,
+                                    "settings-choose-pngs",
+                                    "Choose folder…",
+                                    Cmd::Pick(Pick::OfflinePngDir),
+                                    Style::Normal,
+                                    self.bridge.is_some(),
+                                ))
+                                .when(settings.offline_png_dir.is_some(), |el| {
+                                    el.child(self.button(
+                                        cx,
+                                        "settings-reset-pngs",
+                                        "Reset default",
+                                        Cmd::ResetOfflinePngDir,
+                                        Style::Ghost,
+                                        self.bridge.is_some(),
+                                    ))
+                                })
                                 .child(self.button(
                                     cx,
                                     "settings-refresh-pngs",
@@ -1160,7 +1459,7 @@ impl Studio {
                         ),
                 )
                 .child(self.hint(
-                    "Saved under your Data folder in offline_icons, organized by source and category.",
+                    "Organized by source and category subfolders. Change the destination folder above at any time.",
                 )),
             SettingsTab::Explorer => column()
                 .flex_none()
@@ -1174,7 +1473,7 @@ impl Studio {
                     ("Ctrl+H", "Open History"),
                     (
                         "Ctrl+1-5",
-                        "Switch between Colors, Create, My Icons, Icons & Packs, and Community",
+                        "Switch between Colors, Create, My Icons, Community (Icons & Packs), and Symbols",
                     ),
                     (
                         "Ctrl+Z / Ctrl+Y",
@@ -1185,6 +1484,15 @@ impl Studio {
                     (
                         "Escape",
                         "Close open menus, dialogs, or placement edit mode",
+                    ),
+                    (
+                        "Home / End / PgUp / PgDn",
+                        "Navigate icon and symbol grids",
+                    ),
+                    ("Ctrl+Click / Shift+Click", "Multi-select icons in My Icons"),
+                    (
+                        "Arrows / Q / E / + / - / Del",
+                        "Move, rotate, resize, or remove active layer in Create (Shift for larger steps)",
                     ),
                 ] {
                     rows = rows.child(
@@ -1234,5 +1542,65 @@ impl Studio {
             .child(header)
             .child(self.divider())
             .child(body)
+    }
+}
+
+pub(super) fn explorer_preference_label(
+    pref: folderpainter_core::commands::context_menu::native::MenuPreference,
+) -> &'static str {
+    use folderpainter_core::commands::context_menu::native::MenuPreference;
+    match pref {
+        MenuPreference::Automatic => "Automatic",
+        MenuPreference::Off => "Off",
+        MenuPreference::Classic => "Classic",
+        MenuPreference::Modern => "Windows 11",
+    }
+}
+
+pub(super) fn classic_surface_label(
+    surface: folderpainter_core::commands::context_menu::native::ClassicSurface,
+) -> &'static str {
+    use folderpainter_core::commands::context_menu::native::ClassicSurface;
+    match surface {
+        ClassicSurface::Absent => "Not installed",
+        ClassicSurface::Current => "Active",
+        ClassicSurface::Outdated => "Update available",
+        ClassicSurface::NeedsRepair => "Needs repair",
+    }
+}
+
+#[cfg(test)]
+mod explorer_label_tests {
+    use super::*;
+    use folderpainter_core::commands::context_menu::native::{ClassicSurface, MenuPreference};
+
+    #[test]
+    fn explorer_status_formats_human_labels() {
+        assert_eq!(
+            explorer_preference_label(MenuPreference::Automatic),
+            "Automatic"
+        );
+        assert_eq!(explorer_preference_label(MenuPreference::Off), "Off");
+        assert_eq!(
+            explorer_preference_label(MenuPreference::Classic),
+            "Classic"
+        );
+        assert_eq!(
+            explorer_preference_label(MenuPreference::Modern),
+            "Windows 11"
+        );
+        assert_eq!(
+            classic_surface_label(ClassicSurface::Absent),
+            "Not installed"
+        );
+        assert_eq!(classic_surface_label(ClassicSurface::Current), "Active");
+        assert_eq!(
+            classic_surface_label(ClassicSurface::Outdated),
+            "Update available"
+        );
+        assert_eq!(
+            classic_surface_label(ClassicSurface::NeedsRepair),
+            "Needs repair"
+        );
     }
 }

@@ -110,6 +110,7 @@ impl Studio {
         replacing: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        self.push_design_snapshot(cx);
         let stack = self.design.sticker_layers.get_or_insert_with(Vec::new);
         let index = if let Some(index) = replacing {
             let (Some(previous), Some(previous_shape)) = (
@@ -159,6 +160,8 @@ impl Studio {
         let Some(next) = next.filter(|value| *value < stack.len()) else {
             return;
         };
+        self.push_design_snapshot(cx);
+        let stack = self.design.sticker_layers.as_mut().expect("checked above");
         stack.swap(index, next);
         self.layer_assets.stickers.swap(index, next);
         self.active_sticker = Some(next);
@@ -170,6 +173,7 @@ impl Studio {
         if self.page != Page::Create {
             return;
         }
+        let snapshot = self.capture_design_snapshot(cx);
         let removed = match layer {
             Layer::Sticker => {
                 let (Some(index), Some(stack)) =
@@ -224,6 +228,7 @@ impl Studio {
             }
             Layer::Color => return,
         };
+        self.design_history.push(snapshot);
         self.removed_layer = Some(removed);
         self.placement_undo = None;
         self.placement_edit = None;
@@ -291,6 +296,11 @@ impl Studio {
     }
 
     pub(super) fn channel_value(&self, ch: Channel) -> f32 {
+        if ch.is_gradient()
+            && let Some(g) = &self.design.gradient
+        {
+            return ch.read_gradient(g, self.gradient_stop);
+        }
         self.sticker()
             .and_then(|s| ch.read_sticker(s))
             .unwrap_or_else(|| ch.read_exact(&self.design))

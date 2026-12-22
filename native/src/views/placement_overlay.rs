@@ -290,11 +290,18 @@ impl Studio {
 
     pub(super) fn placement_help(&self, cx: &Context<Self>) -> Div {
         row()
+            .w_full()
+            .min_w_0()
+            .px(px(6.))
             .justify_center()
             .flex_wrap()
             .gap(px(6.))
             .child(
                 self.hint("Drag to move · Square handle resizes · Round handle rotates")
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_center()
                     .text_size(px(12.)),
             )
             .when(self.can_undo_placement(), |e| {

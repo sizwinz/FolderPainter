@@ -48,6 +48,7 @@ pub(super) const DESIGN_FIELDS: &[(&str, &str)] = &[
     ("hue", "hue"),
     ("saturation", "saturation"),
     ("lightness", "lightness"),
+    ("gradient", "gradient"),
     ("custom_cover_data_url", "coverDataUrl"),
     ("cover_fit_mode", "coverFitMode"),
     ("cover_scale", "coverScale"),

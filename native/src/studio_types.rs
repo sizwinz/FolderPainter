@@ -1,11 +1,14 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Pick {
     Destination,
     AddDestinations,
     Import,
     ImportDirectory,
+    OfflinePngDir,
+    ExportPngDir(Vec<String>),
+    ExportCollectionPngDir(String),
     LocalPack,
     Cover,
     Sticker,
@@ -38,6 +41,12 @@ pub(super) enum Layer {
     Sticker,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LibraryPopover {
+    Import,
+    Export,
+}
+
 #[derive(Clone)]
 pub(super) enum Cmd {
     Layer(Layer),
@@ -62,10 +71,25 @@ pub(super) enum Cmd {
     ToggleReviewPermanent,
     SelectColor(usize),
     CommitHex,
+    ToggleGradient,
+    SetGradientKind(GradientKind),
+    SelectGradientStop(usize),
+    AddGradientStop,
+    RemoveGradientStop,
+    CommitGradientHex,
     BadgeColor(&'static str),
     CommitBadgeColor,
     Save,
     ChooseIcon(usize),
+    LibraryCardClick {
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+    },
+    OpenContextMenu(gpui::Point<Pixels>, ContextMenu),
+    CloseContextMenu,
+    ExportPngIds(Vec<String>),
+    ExportCollectionPng(String),
     EditIcon(String),
     EditCurrent,
     Favorite(String, bool),
@@ -77,6 +101,8 @@ pub(super) enum Cmd {
     ClearLibrarySelection,
     BeginLibraryEdit(library_admin::Begin),
     LibraryDestination(String),
+    ExcludeCollectionIcon(String),
+    QuickCreateCollection,
     ConfirmLibraryReview,
     CancelLibraryReview,
     Section(symbols::Section),
@@ -130,6 +156,8 @@ pub(super) enum Cmd {
     UpdateSavedDesign,
     RemoveLabel,
     NewDesign,
+    UndoDesign,
+    RedoDesign,
     TrySample,
     UndoSample,
     Paint,
@@ -141,6 +169,12 @@ pub(super) enum Cmd {
     Theme(&'static str),
     ToggleLanguageMenu,
     CloseLanguageMenu,
+    ToggleLibraryPopover(LibraryPopover),
+    CloseLibraryPopover,
+    TogglePinIcon(String, bool),
+    ViewLastSaved,
+    ContextLibraryEdit(String, library_admin::Begin),
+    ToggleSinglePaintConfirm,
     SettingsTab(SettingsTab),
     Language(crate::i18n::AppLanguage),
     FocusContrast,
@@ -150,6 +184,9 @@ pub(super) enum Cmd {
     SkipDuplicates,
     ImportRecursive,
     DefaultPermanentIcon,
+    ToggleOfflineLock,
+    ToggleAddDownloadsToLibrary,
+    ResetOfflinePngDir,
     OpenOfflineFolder,
     RefreshOfflineStats,
     Reload,
@@ -167,7 +204,8 @@ pub(super) struct Library {
     pub(super) collections: Vec<LibraryCollection>,
     pub(super) filter: Filter,
     pub(super) scroll: gpui::UniformListScrollHandle,
-    pub(super) previews: std::collections::HashMap<usize, Option<Picture>>,
+    pub(super) previews: std::collections::HashMap<String, Option<Picture>>,
+    pub(super) loading_previews: std::collections::HashSet<String>,
 }
 #[derive(Default)]
 pub(super) struct Packs {
@@ -211,6 +249,26 @@ pub(super) struct LabelRaster {
     pub(super) fill: String,
     pub(super) png: String,
     pub(super) shape: AssetShape,
+}
+
+#[derive(Clone)]
+pub(super) enum ContextMenu {
+    MyIcon {
+        id: String,
+        name: String,
+        in_collection: bool,
+        editable: bool,
+        is_favorite: bool,
+        is_pinned: bool,
+        png_exportable: bool,
+    },
+    Sameera {
+        id: &'static str,
+        ready: bool,
+        online: bool,
+    },
+    #[cfg(feature = "personal-community-testing")]
+    Personal { index: usize },
 }
 
 pub(super) enum Modal {

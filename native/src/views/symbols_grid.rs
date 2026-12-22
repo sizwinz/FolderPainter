@@ -37,6 +37,12 @@ impl Studio {
             return review;
         }
         let section = self.symbols.section;
+        let packs_count = self.pack_hub.installed.len();
+        let packs_label = if packs_count > 0 {
+            format!("{} · {packs_count}", self.tr("Installed Packs"))
+        } else {
+            self.tr("Installed Packs").to_owned()
+        };
         let tabs = self
             .segmented()
             .id("catalog-sections")
@@ -46,26 +52,35 @@ impl Studio {
                 [
                     (
                         "Community",
+                        self.tr("Community").to_owned(),
                         Cmd::Go(Page::Community),
                         self.page == Page::Community,
                     ),
                     (
                         "Starter & Pack Artwork",
+                        self.tr("Starter & Pack Artwork").to_owned(),
                         Cmd::Go(Page::Gallery),
                         self.page == Page::Gallery,
                     ),
                     (
                         "Symbols",
+                        self.tr("Symbols").to_owned(),
                         Cmd::Section(Section::Symbols),
                         self.page == Page::Packs && section == Section::Symbols,
                     ),
+                    (
+                        "Installed Packs",
+                        packs_label,
+                        Cmd::Section(Section::Packs),
+                        self.page == Page::Packs && section == Section::Packs,
+                    ),
                 ]
-                .map(|(title, cmd, on)| {
+                .map(|(id, title, cmd, on)| {
                     let keyboard_cmd = cmd.clone();
                     self.button(
                         cx,
+                        id,
                         title,
-                        self.tr(title),
                         cmd,
                         if on { Style::Active } else { Style::Ghost },
                         true,
@@ -75,12 +90,23 @@ impl Studio {
                     .h(px(29.))
                     .on_key_down(cx.listener(
                         move |this, event: &KeyDownEvent, w, cx| {
-                            if !event.is_held
-                                && !event.keystroke.modifiers.modified()
-                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                this.command(keyboard_cmd.clone(), w, cx);
-                                cx.stop_propagation();
+                            if event.is_held || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" => {
+                                    this.command(keyboard_cmd.clone(), w, cx);
+                                    cx.stop_propagation();
+                                }
+                                "right" => {
+                                    w.focus_next(cx);
+                                    cx.stop_propagation();
+                                }
+                                "left" => {
+                                    w.focus_prev(cx);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
                             }
                         },
                     ))

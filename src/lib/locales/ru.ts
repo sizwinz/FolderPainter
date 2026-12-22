@@ -917,4 +917,8 @@ export const ru: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "Включена автономная блокировка; проверка обновлений отклонена.",
   "The icon stays in My Icons and in its other collections.": "Иконка останется в «Моих иконках» и в других коллекциях.",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "Запись будет удалена из «Моих иконок» и всех коллекций. Файл иконки, оформление папок и история не изменятся.",
+  "Copy icon into folder (permanent)": "Копировать значок в папку (постоянно)",
+  "Installed Packs": "Установленные наборы",
+  "Keyboard shortcuts": "Сочетания клавиш",
+  "No folder selected": "Папка не выбрана",
 };

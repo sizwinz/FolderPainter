@@ -28,6 +28,8 @@ pub(super) enum Form {
         icons: Vec<IconStamp>,
         from: Option<CollectionStamp>,
         destination: Option<String>,
+        query: Entity<TextInput>,
+        new_name: Entity<TextInput>,
     },
     Confirm {
         title: String,
@@ -46,6 +48,7 @@ pub(super) enum NameItem {
 pub(super) struct LibraryAdmin {
     pub selecting: bool,
     pub selected: BTreeSet<String>,
+    pub selection_anchor: Option<usize>,
     pub review: Option<Form>,
 }
 
@@ -54,26 +57,41 @@ impl LibraryAdmin {
         self.selecting || self.review.is_some()
     }
     pub(super) fn has_focus(&self, w: &Window, cx: &Context<Studio>) -> bool {
-        if let Some(Form::Name {
-            name, description, ..
-        }) = &self.review
-        {
-            return gpui::Focusable::focus_handle(name, cx).is_focused(w)
-                || description
-                    .as_ref()
-                    .is_some_and(|x| gpui::Focusable::focus_handle(x, cx).is_focused(w));
+        match &self.review {
+            Some(Form::Name {
+                name, description, ..
+            }) => {
+                gpui::Focusable::focus_handle(name, cx).is_focused(w)
+                    || description
+                        .as_ref()
+                        .is_some_and(|x| gpui::Focusable::focus_handle(x, cx).is_focused(w))
+            }
+            Some(Form::Collection {
+                query, new_name, ..
+            }) => {
+                gpui::Focusable::focus_handle(query, cx).is_focused(w)
+                    || gpui::Focusable::focus_handle(new_name, cx).is_focused(w)
+            }
+            _ => false,
         }
-        false
     }
     pub(super) fn theme_fields(&self, dark: bool, cx: &mut Context<Studio>) {
-        if let Some(Form::Name {
-            name, description, ..
-        }) = &self.review
-        {
-            name.update(cx, |f, cx| f.set_dark(dark, cx));
-            if let Some(description) = description {
-                description.update(cx, |f, cx| f.set_dark(dark, cx));
+        match &self.review {
+            Some(Form::Name {
+                name, description, ..
+            }) => {
+                name.update(cx, |f, cx| f.set_dark(dark, cx));
+                if let Some(description) = description {
+                    description.update(cx, |f, cx| f.set_dark(dark, cx));
+                }
             }
+            Some(Form::Collection {
+                query, new_name, ..
+            }) => {
+                query.update(cx, |f, cx| f.set_dark(dark, cx));
+                new_name.update(cx, |f, cx| f.set_dark(dark, cx));
+            }
+            _ => {}
         }
     }
 }
@@ -106,6 +124,78 @@ impl Studio {
             .iter()
             .find(|c| &c.id == id)
             .map(CollectionStamp::from)
+    }
+    pub(super) fn select_library_click(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(icon) = self.library.icons.get(index) else {
+            return;
+        };
+        if ctrl {
+            if !self.library_admin.selecting
+                && let Choice::Saved { id: active_id, .. } = &self.choice
+            {
+                self.library_admin.selected.insert(active_id.clone());
+            }
+            self.library_admin.selecting = true;
+            let id = icon.id.clone();
+            if !self.library_admin.selected.remove(&id) {
+                if self.library_admin.selected.len() >= 250 {
+                    self.notice = Notice::Hint("Organize up to 250 icons at a time.".into());
+                } else {
+                    self.library_admin.selected.insert(id);
+                }
+            }
+            self.library_admin.selection_anchor = Some(index);
+            cx.notify();
+            return;
+        }
+        if shift && let Some(anchor) = self.library_admin.selection_anchor {
+            if !self.library_admin.selecting
+                && let Choice::Saved { id: active_id, .. } = &self.choice
+            {
+                self.library_admin.selected.insert(active_id.clone());
+            }
+            self.library_admin.selecting = true;
+            let query = self.search.read(cx).value().trim().to_lowercase();
+            let visible: Vec<usize> = self
+                .library
+                .icons
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| query.is_empty() || i.display_name.to_lowercase().contains(&query))
+                .map(|(i, _)| i)
+                .collect();
+            if let (Some(a), Some(b)) = (
+                visible.iter().position(|&i| i == anchor),
+                visible.iter().position(|&i| i == index),
+            ) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                let ids: Vec<String> = visible[lo..=hi]
+                    .iter()
+                    .filter_map(|&idx| self.library.icons.get(idx).map(|i| i.id.clone()))
+                    .collect();
+                self.select_library_ids(ids, cx);
+                return;
+            }
+        }
+        if self.library_admin.selecting {
+            self.library_admin.selection_anchor = Some(index);
+            self.mark_library_icon(index, cx);
+            return;
+        }
+        self.library_admin.selection_anchor = Some(index);
+        match Choice::saved(icon) {
+            Ok(choice) => {
+                self.choice = choice;
+                self.refresh_preview(cx);
+            }
+            Err(e) => self.notice = Notice::Warn(e),
+        }
     }
     pub(super) fn mark_library_icon(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(icon) = self.library.icons.get(index) else {
@@ -164,10 +254,14 @@ impl Studio {
             })
         });
         for input in std::iter::once(&name).chain(description.iter()) {
-            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Changed) {
-                    cx.notify();
+            cx.subscribe(input, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Changed => cx.notify(),
+                InputEvent::Submitted if this.busy.is_none() => {
+                    if let Some(edit) = this.reviewed_library_edit(cx) {
+                        this.commit_library_edit(edit, cx);
+                    }
                 }
+                _ => {}
             })
             .detach();
         }
@@ -180,6 +274,24 @@ impl Studio {
         });
         w.on_next_frame(move |w, cx| gpui::Focusable::focus_handle(&focus, cx).focus(w, cx));
     }
+    pub(super) fn begin_library_edit_for(
+        &mut self,
+        target_id: String,
+        begin: Begin,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library_admin.selecting && self.library_admin.selected.contains(&target_id) {
+            self.begin_library_edit(begin, w, cx);
+            return;
+        }
+        let saved_sel = self.library_admin.selected.clone();
+        self.library_admin.selected.clear();
+        self.library_admin.selected.insert(target_id);
+        self.begin_library_edit(begin, w, cx);
+        self.library_admin.selected = saved_sel;
+    }
+
     pub(super) fn begin_library_edit(
         &mut self,
         begin: Begin,
@@ -207,11 +319,13 @@ impl Studio {
             }
             Begin::RemoveCollection => {
                 if let Some(collection) = current {
-                    self.library_admin.review=Some(Form::Confirm {
-                        title:format!("Remove the {} collection?",collection.name),
-                        summary:"Only the collection is removed. Its icons and their files remain available in My Icons.".into(),
-                        edit:Box::new(Edit::DeleteCollection(collection)),
-                    })
+                    self.library_admin.review = Some(Form::Confirm {
+                        title: format!("Remove the {} collection?", collection.name),
+                        summary: "Only the collection is removed. Its icons and their files remain available in My Icons.".into(),
+                        edit: Box::new(Edit::DeleteCollection(collection)),
+                    });
+                    let focus = self.library_modal_focus.clone();
+                    w.on_next_frame(move |w, cx| focus.focus(w, cx));
                 }
             }
             Begin::AddToCollection | Begin::MoveToCollection if !icons.is_empty() => {
@@ -219,6 +333,35 @@ impl Studio {
                 if moving && current.is_none() {
                     return;
                 }
+                let query = cx.new(|cx| {
+                    let mut f = TextInput::new("Filter collections", "", cx);
+                    f.set_label("Filter collections", cx);
+                    f
+                });
+                let new_name = cx.new(|cx| {
+                    let mut f = TextInput::new("New collection name", "", cx);
+                    f.set_label("New collection", cx);
+                    f
+                });
+                cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Changed) {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                cx.subscribe(&new_name, |this, _, event: &InputEvent, cx| match event {
+                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Submitted if this.busy.is_none() => {
+                        this.quick_create_collection_in_modal(cx);
+                    }
+                    _ => {}
+                })
+                .detach();
+                let focus = if self.library.collections.is_empty() {
+                    new_name.clone()
+                } else {
+                    query.clone()
+                };
                 self.library_admin.review = Some(Form::Collection {
                     title: if moving {
                         "Move icons to a collection"
@@ -228,6 +371,11 @@ impl Studio {
                     icons,
                     from: if moving { current } else { None },
                     destination: None,
+                    query,
+                    new_name,
+                });
+                w.on_next_frame(move |w, cx| {
+                    gpui::Focusable::focus_handle(&focus, cx).focus(w, cx)
                 });
             }
             Begin::RemoveFromCollection if !icons.is_empty() => {
@@ -239,7 +387,9 @@ impl Studio {
                             icons.len()
                         ),
                         edit: Box::new(Edit::Remove { icons, from }),
-                    })
+                    });
+                    let focus = self.library_modal_focus.clone();
+                    w.on_next_frame(move |w, cx| focus.focus(w, cx));
                 }
             }
             Begin::ForgetIcons if !icons.is_empty() => {
@@ -251,6 +401,8 @@ impl Studio {
                     ),
                     edit: Box::new(Edit::Forget(icons)),
                 });
+                let focus = self.library_modal_focus.clone();
+                w.on_next_frame(move |w, cx| focus.focus(w, cx));
             }
             Begin::Reorder(raise) => {
                 if let Some(collection) = current {
@@ -280,6 +432,40 @@ impl Studio {
             _ => {}
         }
         cx.notify();
+    }
+
+    pub(super) fn quick_create_collection_in_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(Form::Collection { new_name, .. }) = &self.library_admin.review else {
+            return;
+        };
+        let name = new_name.read(cx).value().trim().to_owned();
+        if name.is_empty() || name.chars().count() > 120 {
+            self.notice = Notice::Warn("Enter a short collection name first.".into());
+            cx.notify();
+            return;
+        }
+        self.run(
+            "Creating collection…",
+            false,
+            cx,
+            move |b| b.organize_library(Edit::CreateCollection(name, String::new())),
+            |this, outcome, cx| {
+                let created_id = outcome.highlight.clone();
+                if let Some(Form::Collection {
+                    destination,
+                    new_name,
+                    ..
+                }) = &mut this.library_admin.review
+                {
+                    if let Some(id) = created_id.clone() {
+                        *destination = Some(id);
+                    }
+                    new_name.update(cx, |f, cx| f.set_value("", cx));
+                }
+                let filter = this.library.filter.clone();
+                this.load_library(filter, cx);
+            },
+        );
     }
 
     pub(super) fn reviewed_library_edit(&self, cx: &Context<Self>) -> Option<Edit> {
@@ -313,6 +499,9 @@ impl Studio {
                 destination,
                 ..
             } => {
+                if icons.is_empty() {
+                    return None;
+                }
                 let to = self
                     .library
                     .collections

@@ -252,10 +252,27 @@ impl Studio {
                                                 },
                                             )
                                             .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .truncate()
-                                                    .child(custom_name.to_owned()),
+                                                row()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .truncate()
+                                                            .child(custom_name.to_owned()),
+                                                    )
+                                                    .when(
+                                                        icon.is_none_or(|i| !i.file_exists),
+                                                        |el| {
+                                                            el.child(
+                                                                self.hint("Missing file")
+                                                                    .text_size(px(11.))
+                                                                    .text_color(rgb(t.warning))
+                                                                    .flex_none(),
+                                                            )
+                                                        },
+                                                    ),
                                             ),
                                     )
                                     .child(
@@ -311,15 +328,29 @@ impl Studio {
                             card = card.child(pin_row);
                         }
                     }
+                    let pin_filter = ed
+                        .pin_query
+                        .as_ref()
+                        .map(|q| q.read(cx).value().trim().to_lowercase())
+                        .unwrap_or_default();
                     let unpinned: Vec<&LibraryIconView> = ed
                         .icons
                         .iter()
-                        .filter(|icon| icon.file_exists && !ed.pinned_ids.contains(&icon.id))
-                        .take(12)
+                        .filter(|icon| {
+                            icon.file_exists
+                                && !ed.pinned_ids.contains(&icon.id)
+                                && (pin_filter.is_empty()
+                                    || icon.display_name.to_lowercase().contains(&pin_filter))
+                        })
                         .collect();
-                    if !unpinned.is_empty() {
+                    let total_unpinned = ed
+                        .icons
+                        .iter()
+                        .filter(|icon| icon.file_exists && !ed.pinned_ids.contains(&icon.id))
+                        .count();
+                    if total_unpinned > 0 {
                         let mut tiles = row().flex_wrap().gap(px(6.));
-                        for (u_idx, icon) in unpinned.into_iter().enumerate() {
+                        for (u_idx, icon) in unpinned.iter().enumerate() {
                             let label = format!("Pin {}", icon.display_name);
                             let pic = icon.preview_data_url.as_deref().and_then(from_url);
                             tiles = tiles.child(
@@ -362,7 +393,21 @@ impl Studio {
                                 ),
                             );
                         }
-                        card = card.child(self.hint("Add from My Icons:")).child(tiles);
+                        card = card
+                            .child(self.hint(format!("Add from My Icons ({total_unpinned}):")))
+                            .when_some(ed.pin_query.as_ref(), |el, query| el.child(query.clone()))
+                            .child(if unpinned.is_empty() {
+                                self.hint("No matching icons to pin.")
+                                    .text_size(px(12.))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id("menu-editor-unpinned-scroll")
+                                    .max_h(px(164.))
+                                    .overflow_y_scroll()
+                                    .child(tiles)
+                                    .into_any_element()
+                            });
                     }
                 }
                 "presets" if sec.enabled => {

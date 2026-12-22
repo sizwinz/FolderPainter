@@ -296,8 +296,7 @@ pub fn sanitize_segment(raw: &str) -> String {
 
 fn offline_png_path(store: &StorageStore, asset: Entry) -> Result<PathBuf, String> {
     let dir = store
-        .paths
-        .offline_png_dir()
+        .effective_offline_png_dir()
         .join(sanitize_segment(asset.source.namespace))
         .join(sanitize_segment(asset.group.title()));
     check_local_directory(&dir)?;
@@ -983,12 +982,25 @@ impl NativeBridge {
 
     /// An explicit category save; opening or searching never calls this.
     pub fn cache_community_group(&self, group: Group) -> Result<DownloadReport, String> {
+        self.cache_community_group_with_progress(group, |_, _| {})
+    }
+
+    pub fn cache_community_group_with_progress(
+        &self,
+        group: Group,
+        on_progress: impl Fn(usize, usize),
+    ) -> Result<DownloadReport, String> {
         let assets = catalog()?
             .iter()
             .copied()
             .filter(|e| e.source.id == SAMEERA.id && e.group == group)
             .collect::<Vec<_>>();
-        self.download_community_assets(&assets, true, reviewed_github_bytes)
+        self.download_community_assets_with_progress(
+            &assets,
+            true,
+            reviewed_github_bytes,
+            on_progress,
+        )
     }
 
     fn download_community_assets(
@@ -996,6 +1008,16 @@ impl NativeBridge {
         assets: &[Entry],
         automatic_reviewed: bool,
         fetch: impl Fn(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+    ) -> Result<DownloadReport, String> {
+        self.download_community_assets_with_progress(assets, automatic_reviewed, fetch, |_, _| {})
+    }
+
+    fn download_community_assets_with_progress(
+        &self,
+        assets: &[Entry],
+        automatic_reviewed: bool,
+        fetch: impl Fn(&str, &DownloadPolicy) -> Result<Vec<u8>, String>,
+        on_progress: impl Fn(usize, usize),
     ) -> Result<DownloadReport, String> {
         let _guard = self.lock()?;
         let Some(source) = assets.first().map(|entry| entry.source) else {
@@ -1011,24 +1033,41 @@ impl NativeBridge {
         if !automatic_reviewed && !state.can_fetch() {
             return Err(state.blocked_reason().into());
         }
+        let sync_library = self
+            .store()
+            .get_library_settings()
+            .ok()
+            .is_some_and(|s| s.add_downloads_to_library);
         let cancel = self.cancellation.reset();
         let mut report = DownloadReport::default();
-        for &asset in assets {
+        let total = assets.len();
+        for (idx, &asset) in assets.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 report.cancelled = true;
                 break;
             }
+            on_progress(idx + 1, total);
             match ensure_cached_with(self.store(), asset, true, automatic_reviewed, &fetch) {
                 Ok((bytes, true)) => {
                     report.downloaded += 1;
                     if let Err(err) = write_asset_png(self.store(), asset, &bytes) {
                         report.failures.push(format!("{} (PNG): {err}", asset.name));
                     }
+                    if sync_library && let Err(err) = self.save_cached_community_icon(asset) {
+                        report
+                            .failures
+                            .push(format!("{} (My Icons): {err}", asset.name));
+                    }
                 }
                 Ok((bytes, false)) => {
                     report.already_downloaded += 1;
                     if let Err(err) = write_asset_png(self.store(), asset, &bytes) {
                         report.failures.push(format!("{} (PNG): {err}", asset.name));
+                    }
+                    if sync_library && let Err(err) = self.save_cached_community_icon(asset) {
+                        report
+                            .failures
+                            .push(format!("{} (My Icons): {err}", asset.name));
                     }
                 }
                 Err(error) => report.failures.push(format!("{}: {error}", asset.name)),
@@ -1047,11 +1086,20 @@ impl NativeBridge {
         let asset = entry(id)?;
         let (bytes, _) = ensure_cached_with(self.store(), asset, true, true, reviewed_github_bytes)
             .map_err(|e| format!("{e} Cached icons can still be saved offline."))?;
-        write_asset_png(self.store(), asset, &bytes)
+        let path = write_asset_png(self.store(), asset, &bytes)?;
+        if self
+            .store()
+            .get_library_settings()
+            .ok()
+            .is_some_and(|s| s.add_downloads_to_library)
+        {
+            self.save_cached_community_icon(asset)?;
+        }
+        Ok(path)
     }
 
     pub fn offline_png_stats(&self) -> Result<OfflinePngStats, String> {
-        let path = self.store().paths.offline_png_dir();
+        let path = self.store().effective_offline_png_dir();
         check_local_directory(&path)?;
         let mut files = 0usize;
         let mut bytes = 0u64;
@@ -1060,7 +1108,7 @@ impl NativeBridge {
     }
 
     pub fn ensure_offline_png_dir(&self) -> Result<PathBuf, String> {
-        let path = self.store().paths.offline_png_dir();
+        let path = self.store().effective_offline_png_dir();
         check_local_directory(&path)?;
         fs::create_dir_all(&path)
             .map_err(|e| format!("Couldn't create offline PNG folder: {e}"))?;
@@ -1549,5 +1597,25 @@ mod tests {
         assert!(stats.bytes > 0);
         assert_eq!(sanitize_segment("CON"), "_CON");
         assert_eq!(sanitize_segment("Work & Study"), "Work & Study");
+    }
+
+    #[test]
+    fn custom_offline_png_dir_and_library_sync_on_download() {
+        let (dir, bridge) = fixture();
+        opt_in(&bridge);
+        let custom = dir.path().join("custom_pngs");
+        let mut settings = bridge.store().get_library_settings().unwrap();
+        settings.offline_png_dir = Some(custom.to_string_lossy().into_owned());
+        settings.add_downloads_to_library = true;
+        bridge.store().save_library_settings(&settings).unwrap();
+
+        let (asset, bytes) = synthetic(33, "fixture-sync", "ICO/fixture-sync.ico");
+        let report = bridge
+            .download_community_assets(&[asset], true, |_, _| Ok(bytes.clone()))
+            .unwrap();
+        assert_eq!(report.downloaded, 1);
+        let stats = bridge.offline_png_stats().unwrap();
+        assert_eq!(stats.path, custom);
+        assert_eq!(stats.files, 1);
     }
 }

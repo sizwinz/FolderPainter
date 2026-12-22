@@ -917,4 +917,8 @@ export const ptBR: Record<string, string> = {
   "Offline lock is enabled; refusing to check for updates.": "Bloqueio offline ativo; verificação recusada.",
   "The icon stays in My Icons and in its other collections.": "O ícone continuará em Meus ícones e nas outras coleções.",
   "This deletes the saved entry from My Icons and all collections. Its icon file, painted folders, and history stay unchanged.": "A entrada salva será excluída de Meus ícones e de todas as coleções. O arquivo do ícone, as pastas personalizadas e o histórico não serão alterados.",
+  "Copy icon into folder (permanent)": "Copiar ícone para a pasta (permanente)",
+  "Installed Packs": "Pacotes instalados",
+  "Keyboard shortcuts": "Atalhos de teclado",
+  "No folder selected": "Nenhuma pasta selecionada",
 };

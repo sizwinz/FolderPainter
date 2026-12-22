@@ -27,6 +27,7 @@ pub(crate) struct MenuEditor {
     pub open: bool,
     pub draft: Option<ContextMenuConfig>,
     pub title_input: Option<Entity<TextInput>>,
+    pub pin_query: Option<Entity<TextInput>>,
     pub pinned_ids: Vec<String>,
     pub original_pinned_ids: Vec<String>,
     pub icons: Vec<LibraryIconView>,
@@ -38,6 +39,7 @@ impl MenuEditor {
         self.open = false;
         self.draft = None;
         self.title_input = None;
+        self.pin_query = None;
         self.pinned_ids.clear();
         self.original_pinned_ids.clear();
         self.icons.clear();
@@ -49,6 +51,10 @@ impl MenuEditor {
             .as_ref()
             .is_some_and(|field| gpui::Focusable::focus_handle(field, cx).is_focused(w))
             || self
+                .pin_query
+                .as_ref()
+                .is_some_and(|field| gpui::Focusable::focus_handle(field, cx).is_focused(w))
+            || self
                 .editing_pin
                 .as_ref()
                 .is_some_and(|(_, field)| gpui::Focusable::focus_handle(field, cx).is_focused(w))
@@ -56,6 +62,9 @@ impl MenuEditor {
 
     pub(crate) fn theme_fields(&self, dark: bool, cx: &mut Context<Studio>) {
         if let Some(field) = &self.title_input {
+            field.update(cx, |input, cx| input.set_dark(dark, cx));
+        }
+        if let Some(field) = &self.pin_query {
             field.update(cx, |input, cx| input.set_dark(dark, cx));
         }
         if let Some((_, field)) = &self.editing_pin {
@@ -93,6 +102,17 @@ impl Studio {
                             field.set_label("Right-click menu title", cx);
                             field
                         });
+                        let pin_query = cx.new(|cx| {
+                            let mut field = TextInput::new("Search icons to pin", "", cx);
+                            field.set_label("Search icons to pin", cx);
+                            field
+                        });
+                        cx.subscribe(&pin_query, |_, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Changed) {
+                                cx.notify();
+                            }
+                        })
+                        .detach();
                         let mut pinned: Vec<&LibraryIconView> = icons
                             .iter()
                             .filter(|icon| icon.pinned_order.is_some())
@@ -109,6 +129,7 @@ impl Studio {
                             open: true,
                             draft: Some(config),
                             title_input: Some(title_input),
+                            pin_query: Some(pin_query),
                             original_pinned_ids: pinned_ids.clone(),
                             pinned_ids,
                             icons,

@@ -1,7 +1,7 @@
 # Centralized release configuration for FolderPainter.
 # Update values here instead of editing workflow steps directly.
 
-version: "0.5.4"
+version: "0.6.0"
 tag_prefix: "v"
 artifact_prefix: "FolderPainter"
 

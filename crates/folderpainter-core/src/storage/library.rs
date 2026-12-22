@@ -165,6 +165,10 @@ pub struct LibrarySettings {
     pub show_preview_backdrop: bool,
     #[serde(default = "default_thumbnail_size")]
     pub thumbnail_size: String,
+    #[serde(default)]
+    pub offline_png_dir: Option<String>,
+    #[serde(default)]
+    pub add_downloads_to_library: bool,
     pub hide_legacy_discovery_banner: bool,
 }
 
@@ -187,6 +191,8 @@ impl Default for LibrarySettings {
             high_contrast_focus: false,
             show_preview_backdrop: false,
             thumbnail_size: default_thumbnail_size(),
+            offline_png_dir: None,
+            add_downloads_to_library: false,
             hide_legacy_discovery_banner: false,
         }
     }
@@ -1767,6 +1773,15 @@ impl StorageStore {
         )
         .map_err(|e| format!("Failed registering provider '{provider_id}': {e}"))?;
         tx.commit().map_err(|e| format!("Commit failed: {e}"))
+    }
+
+    pub fn effective_offline_png_dir(&self) -> PathBuf {
+        self.get_library_settings()
+            .ok()
+            .and_then(|s| s.offline_png_dir)
+            .map(|raw| PathBuf::from(raw.trim()))
+            .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
+            .unwrap_or_else(|| self.paths.offline_png_dir())
     }
 
     pub fn get_library_settings(&self) -> Result<LibrarySettings, String> {

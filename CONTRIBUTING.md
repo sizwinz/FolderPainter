@@ -39,7 +39,14 @@ python -B scripts/test_verify_native_installer.py -v
 python -B native/tests/test_windows_smoke.py -v
 ```
 
-The current app lives in `native/` and shares behavior with the CLI through `crates/folderpainter-core/`. Keep legacy compatibility code in place unless its replacement is verified. The React/Tauri frontend is retained as a legacy reference; it is not where new GPUI UI work goes.
+The current desktop app lives in `native/` and shares core behavior with the CLI through `crates/folderpainter-core/`.
+
+### Active vs Legacy Surface Boundary
+
+- **Active UI (`native/`):** All new screens, workflows, accessibility fixes, and UX changes belong exclusively in `native/src/`.
+- **Shared Core (`crates/folderpainter-core/`):** Storage, icon rendering, `.folderpack`, Explorer shell integration, updater verification, and Community Gallery clients.
+- **Packaging & Shared Locales (`src-tauri/`, `src/lib/`):** Retained for NSIS/WiX/MSIX installer config, `folderpainter-cli`, and canonical locale dictionaries (`src/lib/zh.ts`, `src/lib/locales/*.ts`) enforced by `tests/frontend-regression.test.mjs`.
+- **Archived Reference (`src/components/`, `src/App.tsx`):** Legacy v0.4.x React/Tauri frontend kept as a historical reference; do not implement new product features there.
 
 - Use disposable folders and isolated profiles for tests. Do not write to a real library or the user's Explorer registration in automated checks.
 - Preserve compatibility with existing SQLite profiles, `desktop.ini`, and Explorer integration. Use the [maintainer runbooks](docs/maintainers/README.md) for release and migration checks.
