@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
-use semver::Version;
+pub use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -128,8 +128,9 @@ fn resolve_platform(
     bundle: Option<BundleKind>,
 ) -> Result<(String, String, String), String> {
     let candidates = match bundle {
-        // Portable must never silently fall back to an installer URL.
+        // Never fall back from Portable or MSI to the default NSIS installer URL.
         Some(BundleKind::Portable) => vec![format!("{os}-{arch}-portable")],
+        Some(BundleKind::Msi) => vec![format!("{os}-{arch}-msi")],
         Some(kind) => vec![
             format!("{os}-{arch}-{}", kind.suffix()),
             format!("{os}-{arch}"),
@@ -374,6 +375,19 @@ mod tests {
             .is_err()
         );
 
+        // MSI must NOT silently fall back to the default NSIS installer URL.
+        let nsis_only = manifest.replace("windows-x86_64-msi", "windows-x86_64-other");
+        assert!(
+            evaluate_manifest_update(
+                &nsis_only,
+                "0.4.1",
+                "windows",
+                "x86_64",
+                Some(BundleKind::Msi)
+            )
+            .is_err()
+        );
+
         // Same or older remote version returns Ok(None), never a downgrade.
         assert_eq!(
             evaluate_manifest_update(
@@ -454,6 +468,11 @@ mod tests {
         assert!(fetch_update_manifest("http://example.com/latest.json", false).is_err());
     }
 }
+
+mod install_kind;
+pub use install_kind::{
+    InstallChannel, MSI_UPGRADE_CODE, MsiLanguage, classify_install_channel, detect_install_channel,
+};
 
 mod payload;
 pub use payload::{VerifiedUpdate, download_verified_update, verify_local_update};

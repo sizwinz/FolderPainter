@@ -70,8 +70,8 @@ impl Studio {
             return false;
         }
         self.slider = None;
-        self.design_history
-            .begin_gesture(self.capture_design_snapshot(cx));
+        let snapshot = self.capture_design_snapshot(cx);
+        self.design_history.begin_gesture(snapshot);
         self.canvas_drag = Some(CanvasDrag {
             gesture: Gesture::new(layer, handle, placement, to_canvas(bounds, position)),
             sticker: self.placement_sticker(layer),
@@ -117,15 +117,12 @@ impl Studio {
             }
             if cancel {
                 self.write_placement(g.layer, g.start, false, cx);
-                self.design_history
-                    .commit_gesture(&self.capture_design_snapshot(cx));
+                self.commit_design_gesture(cx);
             } else if self.active_placement(g.layer) != Some(g.start) {
                 self.placement_undo = Some((g.layer, drag.sticker, g.start));
-                self.design_history
-                    .commit_gesture(&self.capture_design_snapshot(cx));
+                self.commit_design_gesture(cx);
             } else {
-                self.design_history
-                    .commit_gesture(&self.capture_design_snapshot(cx));
+                self.commit_design_gesture(cx);
             }
             cx.notify();
         }

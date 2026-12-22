@@ -333,7 +333,7 @@ impl Studio {
                 self.button(
                     cx,
                     "icons-export-png",
-                    "Export PNG…",
+                    self.tr("Export PNG…"),
                     Cmd::ExportPngIds(a.selected.iter().cloned().collect()),
                     Style::Normal,
                     n > 0,

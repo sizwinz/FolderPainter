@@ -89,7 +89,7 @@ impl Studio {
                     self.action(
                         cx,
                         "community-sync-library",
-                        "Also add downloaded icons to My Icons",
+                        self.tr("Also add downloaded icons to My Icons"),
                         Cmd::ToggleAddDownloadsToLibrary,
                         self.busy.is_none(),
                     )
@@ -112,7 +112,7 @@ impl Studio {
                                     .child(glyph(Glyph::Check, t.primary_text, 13.))
                             }),
                     )
-                    .child(self.hint("Also add downloaded icons to My Icons")),
+                    .child(self.hint(self.tr("Also add downloaded icons to My Icons"))),
                 )
             })
             .child(
@@ -232,9 +232,9 @@ impl Studio {
                     .border_1()
                     .border_color(rgb(t.edge))
                     .child(
-                        self.hint(
+                        self.hint(self.tr(
                             "Offline mode is on. Cached icons still work; turn it off to load new previews.",
-                        )
+                        ))
                         .text_size(px(12.5))
                         .flex_1()
                         .min_w_0(),
@@ -243,7 +243,7 @@ impl Studio {
                         self.button(
                             cx,
                             "community-disable-offline",
-                            "Turn off Offline mode",
+                            self.tr("Turn off Offline mode"),
                             Cmd::ToggleOfflineLock,
                             Style::Normal,
                             self.busy.is_none(),
@@ -587,7 +587,7 @@ impl Studio {
                             .child(if ready {
                                 quick(
                                     "save",
-                                    "Save to My Icons",
+                                    self.tr("Save to My Icons"),
                                     Glyph::Save,
                                     Action::SaveToLibrary,
                                     true,

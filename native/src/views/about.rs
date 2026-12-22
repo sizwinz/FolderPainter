@@ -42,13 +42,78 @@ fn notices() -> String {
 }
 
 use folderpainter_core::updater::{
-    AvailableUpdate, BundleKind, DEFAULT_UPDATE_ENDPOINT, VerifiedUpdate, download_verified_update,
-    evaluate_manifest_update, fetch_update_manifest,
+    AvailableUpdate, BundleKind, DEFAULT_UPDATE_ENDPOINT, InstallChannel, MsiLanguage,
+    VerifiedUpdate, detect_install_channel, download_verified_update, evaluate_manifest_update,
+    fetch_update_manifest,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
+
+fn cached_install_channel(portable: bool) -> InstallChannel {
+    if portable {
+        return InstallChannel::Portable;
+    }
+    static CHANNEL: std::sync::OnceLock<InstallChannel> = std::sync::OnceLock::new();
+    *CHANNEL.get_or_init(|| detect_install_channel(false))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateRoute {
+    DownloadNsis,
+    OpenUrl { url: String, notice: String },
+}
+
+fn update_route(channel: InstallChannel, update: &AvailableUpdate) -> UpdateRoute {
+    match channel {
+        InstallChannel::Nsis
+            if matches!(
+                update.target.as_str(),
+                "windows-x86_64" | "windows-x86_64-nsis"
+            ) =>
+        {
+            UpdateRoute::DownloadNsis
+        }
+        InstallChannel::Msi {
+            language: MsiLanguage::EnUs,
+        } => {
+            let url = if update.target == "windows-x86_64-msi" && update.url.ends_with("_en-US.msi")
+            {
+                update.url.clone()
+            } else {
+                RELEASES_PAGE.to_owned()
+            };
+            UpdateRoute::OpenUrl {
+                url,
+                notice:
+                    "Opening matching en-US MSI download. In-app MSI upgrading is not enabled yet."
+                        .into(),
+            }
+        }
+        InstallChannel::Msi {
+            language: MsiLanguage::ZhCn,
+        } => UpdateRoute::OpenUrl {
+            url: RELEASES_PAGE.to_owned(),
+            notice: format!(
+                "Open Releases to download FolderPainter_{}_x64_zh-CN.msi. In-app MSI upgrading is not enabled yet.",
+                update.version
+            ),
+        },
+        InstallChannel::Portable => UpdateRoute::OpenUrl {
+            url: RELEASES_PAGE.to_owned(),
+            notice: format!(
+                "Open Releases to download FolderPainter_{}_x64-portable.zip.",
+                update.version
+            ),
+        },
+        _ => UpdateRoute::OpenUrl {
+            url: RELEASES_PAGE.to_owned(),
+            notice: "Could not confirm install type. Open Releases to pick the matching installer."
+                .into(),
+        },
+    }
+}
 
 pub(super) fn should_auto_check_updates(settings: &LibrarySettings, already_checked: bool) -> bool {
     !already_checked && settings.auto_check_updates && !settings.disable_all_online_providers
@@ -56,30 +121,28 @@ pub(super) fn should_auto_check_updates(settings: &LibrarySettings, already_chec
 
 fn check_latest_update(
     offline_locked: bool,
-    portable: bool,
+    channel: InstallChannel,
 ) -> Result<Option<AvailableUpdate>, String> {
     let manifest_json = fetch_update_manifest(DEFAULT_UPDATE_ENDPOINT, offline_locked)?;
-    if portable {
-        match evaluate_manifest_update(
-            &manifest_json,
-            VERSION,
-            "windows",
-            "x86_64",
-            Some(BundleKind::Portable),
-        ) {
-            Ok(update) => Ok(update),
-            // Still notify portable users about a newer release without
-            // falling back to an installer URL.
-            Err(_) => evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", None),
+    let preferred = match channel {
+        InstallChannel::Portable => Some(BundleKind::Portable),
+        InstallChannel::Nsis => Some(BundleKind::Nsis),
+        InstallChannel::Msi { .. } => Some(BundleKind::Msi),
+        InstallChannel::Unknown => None,
+    };
+    match evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", preferred) {
+        Ok(update) => Ok(update),
+        // Still notify Portable/MSI users about a newer release without
+        // resolving to an NSIS installer URL for download.
+        Err(_)
+            if matches!(
+                channel,
+                InstallChannel::Portable | InstallChannel::Msi { .. }
+            ) =>
+        {
+            evaluate_manifest_update(&manifest_json, VERSION, "windows", "x86_64", None)
         }
-    } else {
-        evaluate_manifest_update(
-            &manifest_json,
-            VERSION,
-            "windows",
-            "x86_64",
-            Some(BundleKind::Nsis),
-        )
+        Err(err) => Err(err),
     }
 }
 
@@ -118,7 +181,8 @@ fn stage_verified_installer(verified: &VerifiedUpdate) -> Result<PathBuf, String
 /// or executing an installer.
 #[cfg(test)]
 fn check_latest_manifest_outcome(offline_locked: bool) -> Result<Option<String>, String> {
-    check_latest_update(offline_locked, false).map(|u| u.map(|u| u.version.to_string()))
+    check_latest_update(offline_locked, InstallChannel::Nsis)
+        .map(|u| u.map(|u| u.version.to_string()))
 }
 
 fn format_update_notice(
@@ -181,7 +245,9 @@ impl AboutAction {
                 let portable = studio.is_portable_app();
                 studio.busy = Some(i18n::translate(lang, "Checking…"));
                 cx.notify();
-                let job = cx.background_spawn(async move { check_latest_update(false, portable) });
+                let job = cx.background_spawn(async move {
+                    check_latest_update(false, cached_install_channel(portable))
+                });
                 cx.spawn(async move |this, cx| {
                     let result = job.await;
                     let _ = this.update(cx, |this, cx| {
@@ -210,9 +276,15 @@ impl AboutAction {
                 let Some(update) = studio.available_update.clone() else {
                     return;
                 };
-                if studio.is_portable_app() {
-                    cx.open_url(RELEASES_PAGE);
-                    return;
+                let channel = cached_install_channel(studio.is_portable_app());
+                match update_route(channel, &update) {
+                    UpdateRoute::OpenUrl { url, notice } => {
+                        studio.notice = Notice::Hint(notice);
+                        cx.open_url(&url);
+                        cx.notify();
+                        return;
+                    }
+                    UpdateRoute::DownloadNsis => {}
                 }
                 let lang = studio.language();
                 if studio.settings.disable_all_online_providers {
@@ -266,7 +338,9 @@ impl Studio {
         }
         self.update_checked_startup = true;
         let portable = self.is_portable_app();
-        let job = cx.background_spawn(async move { check_latest_update(false, portable) });
+        let job = cx.background_spawn(async move {
+            check_latest_update(false, cached_install_channel(portable))
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(update)) = job.await {
                 let _ = this.update(cx, |this, cx| {
@@ -318,13 +392,22 @@ impl Studio {
                     let text = update_label
                         .clone()
                         .unwrap_or_else(|| "Update now".to_owned());
-                    let portable_app = self.is_portable_app();
-                    let accessible = if portable_app {
-                        format!("{text} (opens Releases page)")
-                    } else {
-                        format!("{text} (downloads, verifies signature, and runs installer)")
+                    let channel = cached_install_channel(self.is_portable_app());
+                    let external = !matches!(channel, InstallChannel::Nsis);
+                    let accessible = match channel {
+                        InstallChannel::Nsis => {
+                            format!(
+                                "{text} (downloads, verifies signature, and runs NSIS installer)"
+                            )
+                        }
+                        InstallChannel::Msi { .. } => {
+                            format!("{text} (opens matching MSI download)")
+                        }
+                        InstallChannel::Portable | InstallChannel::Unknown => {
+                            format!("{text} (opens Releases page)")
+                        }
                     };
-                    ("about-install-update", text, accessible, portable_app, true)
+                    ("about-install-update", text, accessible, external, true)
                 }
                 AboutAction::Releases => (
                     "about-releases",
@@ -441,7 +524,7 @@ impl Studio {
                         .border_1()
                         .border_color(rgb(t.edge))
                         .child(
-                            self.hint("Offline mode is on. Update checks are paused.")
+                            self.hint(self.tr("Offline mode is on. Update checks are paused."))
                                 .text_size(px(12.5))
                                 .flex_1()
                                 .min_w_0(),
@@ -450,7 +533,7 @@ impl Studio {
                             self.button(
                                 cx,
                                 "about-disable-offline",
-                                "Turn off Offline mode",
+                                self.tr("Turn off Offline mode"),
                                 Cmd::ToggleOfflineLock,
                                 Style::Normal,
                                 self.busy.is_none(),
@@ -545,5 +628,57 @@ mod tests {
         assert!(!should_auto_check_updates(&settings, true));
         settings.auto_check_updates = false;
         assert!(!should_auto_check_updates(&settings, false));
+    }
+
+    #[test]
+    fn install_update_routes_msi_portable_and_unknown_away_from_nsis() {
+        let msi_update = AvailableUpdate {
+            version: folderpainter_core::updater::Version::new(0, 6, 1),
+            target: "windows-x86_64-msi".into(),
+            url: "https://github.com/sizwinz/FolderPainter/releases/download/v0.6.1/FolderPainter_0.6.1_x64_en-US.msi".into(),
+            signature: "sig".into(),
+            notes: None,
+            pub_date: None,
+        };
+        let nsis_update = AvailableUpdate {
+            target: "windows-x86_64".into(),
+            url: "https://github.com/sizwinz/FolderPainter/releases/download/v0.6.1/FolderPainter_0.6.1_x64-setup.exe".into(),
+            ..msi_update.clone()
+        };
+
+        assert_eq!(
+            update_route(InstallChannel::Nsis, &nsis_update),
+            UpdateRoute::DownloadNsis
+        );
+        assert!(matches!(
+            update_route(InstallChannel::Nsis, &msi_update),
+            UpdateRoute::OpenUrl { url, .. } if url == RELEASES_PAGE
+        ));
+        assert!(matches!(
+            update_route(
+                InstallChannel::Msi {
+                    language: MsiLanguage::EnUs
+                },
+                &msi_update
+            ),
+            UpdateRoute::OpenUrl { url, .. } if url.ends_with("_en-US.msi")
+        ));
+        assert!(matches!(
+            update_route(
+                InstallChannel::Msi {
+                    language: MsiLanguage::ZhCn
+                },
+                &msi_update
+            ),
+            UpdateRoute::OpenUrl { url, .. } if url == RELEASES_PAGE
+        ));
+        assert!(matches!(
+            update_route(InstallChannel::Portable, &nsis_update),
+            UpdateRoute::OpenUrl { url, .. } if url == RELEASES_PAGE
+        ));
+        assert!(matches!(
+            update_route(InstallChannel::Unknown, &nsis_update),
+            UpdateRoute::OpenUrl { url, .. } if url == RELEASES_PAGE
+        ));
     }
 }

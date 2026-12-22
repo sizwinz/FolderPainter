@@ -830,8 +830,7 @@ impl Render for Studio {
                     this.splitter_drag = None;
                     if let Some(drag) = this.slider.take() {
                         this.set_channel(drag.channel, drag.value(event.position.x), cx);
-                        this.design_history
-                            .commit_gesture(&this.capture_design_snapshot(cx));
+                        this.commit_design_gesture(cx);
                     }
                 }),
             )

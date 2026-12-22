@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [features]
-msi-rehearsal = ["windows/Win32_System_ApplicationInstallationAndServicing"]
+msi-rehearsal = []
 default = []
 bundled-catalog = ["dep:resvg"]
 personal-community-testing = ["dep:ring"]
@@ -42,6 +42,7 @@ windows = { version = "0.60", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Console",
+    "Win32_System_ApplicationInstallationAndServicing",
 ] }
 ureq = { version = "3.5.0" }
 url = "2"

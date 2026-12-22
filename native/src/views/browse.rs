@@ -1260,7 +1260,7 @@ impl Studio {
                     self.button(
                         cx,
                         id,
-                        title,
+                        tr(title),
                         Cmd::SettingsTab(tab),
                         if active { Style::Active } else { Style::Ghost },
                         true,
@@ -1347,7 +1347,7 @@ impl Studio {
                     "Copies the .ico inside each painted folder so custom icons survive moves or app removal.",
                 ))
                 .child(self.divider())
-                .child(label("Privacy & Network").font_weight(FontWeight::SEMIBOLD))
+                .child(label(tr("Privacy & Network")).font_weight(FontWeight::SEMIBOLD))
                 .child(switch(
                     "Offline mode (block updates & remote icons)",
                     Cmd::ToggleOfflineLock,
@@ -1372,7 +1372,7 @@ impl Studio {
                     self.hint("Painting starts with selected folders only. Subfolders are opt-in."),
                 )
                 .child(self.divider())
-                .child(label("Offline PNG Downloads").font_weight(FontWeight::SEMIBOLD))
+                .child(label(tr("Offline PNG Downloads")).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     switch(
                         "Also add downloaded icons to My Icons",
@@ -1425,7 +1425,7 @@ impl Studio {
                                 .child(self.button(
                                     cx,
                                     "settings-choose-pngs",
-                                    "Choose folder…",
+                                    tr("Choose folder…"),
                                     Cmd::Pick(Pick::OfflinePngDir),
                                     Style::Normal,
                                     self.bridge.is_some(),
@@ -1434,7 +1434,7 @@ impl Studio {
                                     el.child(self.button(
                                         cx,
                                         "settings-reset-pngs",
-                                        "Reset default",
+                                        tr("Reset default"),
                                         Cmd::ResetOfflinePngDir,
                                         Style::Ghost,
                                         self.bridge.is_some(),
@@ -1443,7 +1443,7 @@ impl Studio {
                                 .child(self.button(
                                     cx,
                                     "settings-refresh-pngs",
-                                    "Refresh size",
+                                    tr("Refresh size"),
                                     Cmd::RefreshOfflineStats,
                                     Style::Ghost,
                                     self.bridge.is_some(),
@@ -1451,7 +1451,7 @@ impl Studio {
                                 .child(self.button(
                                     cx,
                                     "settings-open-pngs",
-                                    "Open folder",
+                                    tr("Open folder"),
                                     Cmd::OpenOfflineFolder,
                                     Style::Normal,
                                     self.bridge.is_some(),

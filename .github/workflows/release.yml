@@ -84,6 +84,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.cfg.outputs.rust_toolchain }}
+          components: clippy, rustfmt
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -97,6 +98,21 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.cfg.outputs.version }}
         run: node --test tests/release-version.test.mjs tests/packaging-contract.test.mjs tests/frontend-regression.test.mjs tests/release-staging.test.mjs
+
+      - name: Run native GPUI Clippy and tests
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p ${{ steps.cfg.outputs.gui_package }} --no-default-features --features ${{ steps.cfg.outputs.gui_features }} --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw "GPUI Clippy failed" }
+          cargo test --locked -p ${{ steps.cfg.outputs.gui_package }} --no-default-features --features ${{ steps.cfg.outputs.gui_features }} --tests
+          if ($LASTEXITCODE) { throw "GPUI tests failed" }
+
+      - name: Exercise Windows launch handoff between two synthetic test processes
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          cargo test --locked -p ${{ steps.cfg.outputs.gui_package }} --no-default-features --features ${{ steps.cfg.outputs.gui_features }} --test launch_contract -- --ignored --exact launch::tests::handoff_between_two_test_processes --test-threads=1
+          if ($LASTEXITCODE) { throw "launch_contract two-process handoff failed" }
 
       - name: Build native GUI and CLI binaries
         shell: pwsh

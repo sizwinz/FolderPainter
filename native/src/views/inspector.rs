@@ -85,8 +85,8 @@ impl Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.design_history
-                        .begin_gesture(this.capture_design_snapshot(cx));
+                    let snapshot = this.capture_design_snapshot(cx);
+                    this.design_history.begin_gesture(snapshot);
                     let drag = SliderDrag {
                         channel: ch,
                         bounds: geometry.get(),
@@ -299,7 +299,7 @@ impl Studio {
                 .w_full()
                 .min_w_0()
                 .justify_between()
-                .child(label("Gradient").font_weight(FontWeight::SEMIBOLD))
+                .child(label(self.tr("Gradient")).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     self.button(
                         cx,
@@ -1050,7 +1050,7 @@ impl Studio {
                 e.child(self.button(
                     cx,
                     "reset",
-                    "Start over",
+                    self.tr("Start over"),
                     Cmd::NewDesign,
                     Style::Ghost,
                     true,

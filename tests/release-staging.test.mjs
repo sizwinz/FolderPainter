@@ -31,3 +31,21 @@ test('staged GUI keeps the opt-in Folder11 and Minecraft11 providers', () => {
   assert.ok(features?.includes('installed-shell'));
   assert.ok(features?.includes('personal-community-testing'));
 });
+
+test('native GPUI Clippy, tests, and launch_contract run on main and gate release staging', () => {
+  const nativeWorkflow = readFileSync(
+    new URL('../.github/workflows/native-windows.yml', import.meta.url),
+    'utf8',
+  );
+  const pushSection = nativeWorkflow.match(/push:\r?\n([\s\S]*?)pull_request:/)?.[1] ?? '';
+  assert.match(pushSection, /branches:\s*\[[^\]]*['"]main['"][^\]]*\]/);
+  assert.match(nativeWorkflow, /refs\/heads\/main/);
+
+  const sign = workflow.indexOf('Sign release artifacts');
+  const buildGui = workflow.indexOf('Build native GUI and CLI binaries');
+  assert.ok(buildGui >= 0 && sign > buildGui);
+  const preSign = workflow.slice(0, sign);
+  assert.match(preSign, /cargo clippy .*--all-targets -- -D warnings/);
+  assert.match(preSign, /cargo test .*--tests/);
+  assert.match(preSign, /--test launch_contract[\s\S]*handoff_between_two_test_processes/);
+});

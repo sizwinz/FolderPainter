@@ -610,7 +610,7 @@ impl Studio {
                     .child(self.button(
                         cx,
                         "save-symbol",
-                        "Save to My Icons",
+                        self.tr("Save to My Icons"),
                         Cmd::Save,
                         Style::Normal,
                         self.preview_ready() && !self.showing_before && self.bridge.is_some(),

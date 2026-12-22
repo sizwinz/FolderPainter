@@ -643,9 +643,9 @@ impl Studio {
                     .border_1()
                     .border_color(rgb(self.theme.edge))
                     .child(
-                        self.hint(
+                        self.hint(self.tr(
                             "Offline mode is on. Cached icons still work; turn it off to load new previews.",
-                        )
+                        ))
                         .text_size(px(12.5))
                         .flex_1()
                         .min_w_0(),
@@ -654,7 +654,7 @@ impl Studio {
                         self.button(
                             cx,
                             "personal-disable-offline",
-                            "Turn off Offline mode",
+                            self.tr("Turn off Offline mode"),
                             Cmd::ToggleOfflineLock,
                             Style::Normal,
                             self.busy.is_none(),

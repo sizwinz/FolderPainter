@@ -810,15 +810,27 @@ impl Studio {
         cx.notify();
     }
 
-    fn capture_design_snapshot(&self, cx: &Context<Self>) -> design_history::DesignSnapshot {
-        design_history::DesignSnapshot {
-            design: self.design.clone(),
-            badge: self.badge.read(cx).value().to_owned(),
-            active_sticker: self.active_sticker,
-            layer: self.layer,
-            layer_assets: self.layer_assets.clone(),
-            edit_origin: self.edit_origin.clone(),
-        }
+    fn capture_design_snapshot(&mut self, cx: &Context<Self>) -> design_history::DesignSnapshot {
+        let badge = self.badge.read(cx).value().to_owned();
+        self.design_history.capture(
+            &self.design,
+            &badge,
+            self.active_sticker,
+            self.layer,
+            self.layer_assets.clone(),
+            self.edit_origin.clone(),
+        )
+    }
+
+    fn commit_design_gesture(&mut self, cx: &Context<Self>) {
+        let badge = self.badge.read(cx).value();
+        self.design_history.commit_gesture_state(
+            &self.design,
+            badge,
+            self.active_sticker,
+            self.layer,
+            self.edit_origin.as_ref(),
+        );
     }
 
     fn push_design_snapshot(&mut self, cx: &Context<Self>) {
@@ -833,16 +845,17 @@ impl Studio {
         snap: design_history::DesignSnapshot,
         cx: &mut Context<Self>,
     ) {
-        self.design = snap.design;
-        self.active_sticker = snap.active_sticker;
-        self.layer = snap.layer;
-        self.layer_assets = snap.layer_assets;
-        self.edit_origin = snap.edit_origin;
+        let (design, badge, active_sticker, layer, layer_assets, edit_origin) = snap.take_parts();
+        self.design = design;
+        self.active_sticker = active_sticker;
+        self.layer = layer;
+        self.layer_assets = layer_assets;
+        self.edit_origin = edit_origin;
         self.hex_error = None;
         self.gradient_hex_error = None;
         self.placement_edit = None;
         self.emoji_picker = None;
-        self.badge.update(cx, |i, cx| i.set_value(&snap.badge, cx));
+        self.badge.update(cx, |i, cx| i.set_value(&badge, cx));
         self.sync_badge_color(cx);
         self.sync_hex(cx);
         self.sync_gradient_hex(cx);

@@ -1,6 +1,6 @@
 //! Policy for an explicit, offline MSI→MSI disposable-machine rehearsal.
 //! Not linked into the shipping updater by default.
-use super::{BundleKind, VerifiedUpdate};
+use super::{BundleKind, MSI_UPGRADE_CODE as UPGRADE_CODE, VerifiedUpdate};
 use semver::Version;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -9,8 +9,6 @@ struct Installed {
     version: String,
     language: String,
 }
-
-const UPGRADE_CODE: &str = "{DFB90A72-8879-5CF7-9972-9B28E88C46CA}";
 
 fn msi_version(value: &str) -> Result<Version, String> {
     // Windows Installer compares only the first three numeric fields.
