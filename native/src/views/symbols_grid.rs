@@ -541,7 +541,7 @@ impl Studio {
         let t = self.theme;
         let mut colors = row().flex_wrap().gap(px(3.));
         for (index, preset) in self.presets.iter().enumerate() {
-            let active = preset.hex == selected.color.hex;
+            let active = !self.using_windows_accent && preset.hex == selected.color.hex;
             colors = colors.child(
                 self.action(
                     cx,
@@ -563,6 +563,33 @@ impl Studio {
                     preset.hue / 360.,
                     preset.saturation,
                     preset.lightness,
+                    1.,
+                ))),
+            );
+        }
+        if let Some(accent) = &self.windows_accent {
+            let active = self.using_windows_accent && accent.hex == selected.color.hex;
+            colors = colors.child(
+                self.action(
+                    cx,
+                    "base-windows-accent",
+                    format!("Folder color: Windows Accent {}", accent.hex),
+                    Cmd::SelectWindowsAccent,
+                    true,
+                )
+                .tooltip(caption(format!("Windows Accent · {}", accent.hex), t))
+                .flex_none()
+                .size(px(26.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .aria_selected(active)
+                .when(active, |e| e.border_color(rgb(t.ink)))
+                .child(div().size(px(18.)).rounded_full().bg(hsla(
+                    accent.hue / 360.,
+                    accent.saturation,
+                    accent.lightness,
                     1.,
                 ))),
             );

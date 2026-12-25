@@ -178,7 +178,8 @@ impl Studio {
         let t = self.theme;
         let mut body = row().w_full().min_w_0().flex_wrap().gap(px(6.));
         for (i, p) in self.presets.iter().enumerate() {
-            let on = self.design.hue == p.hue
+            let on = !self.using_windows_accent
+                && self.design.hue == p.hue
                 && self.design.saturation == p.saturation
                 && self.design.lightness == p.lightness;
             let mut cell = self
@@ -219,16 +220,96 @@ impl Studio {
         body
     }
 
+    fn windows_accent_row(&self, cx: &Context<Self>) -> Option<Div> {
+        let accent = self.windows_accent.as_ref()?;
+        let t = self.theme;
+        let on = self.using_windows_accent && self.design.gradient.is_none();
+        let preview = if let Some(pic) = &self.windows_accent_swatch {
+            img(pic.clone())
+                .size(px(28.))
+                .flex_none()
+                .into_any_element()
+        } else {
+            div()
+                .size(px(20.))
+                .flex_none()
+                .rounded_full()
+                .bg(hsla(
+                    accent.hue / 360.,
+                    accent.saturation,
+                    accent.lightness,
+                    1.,
+                ))
+                .into_any_element()
+        };
+        Some(
+            div().w_full().min_w_0().child(
+                self.action(
+                    cx,
+                    "windows-accent-preset",
+                    format!("Windows Accent {}", accent.hex),
+                    Cmd::SelectWindowsAccent,
+                    true,
+                )
+                .aria_selected(on)
+                .tooltip(super::symbols_grid::caption(
+                    "Follows your Windows accent color while FolderPainter is open. Painted folders keep their icon until you re-apply."
+                        .into(),
+                    t,
+                ))
+                .w_full()
+                .h(px(42.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(if on { t.ink } else { t.edge }))
+                .bg(rgb(if on { t.soft } else { t.surface }))
+                .child(preview)
+                .child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(0.))
+                        .child(
+                            label(self.tr("Windows Accent"))
+                                .text_size(px(12.5))
+                                .truncate(),
+                        )
+                        .child(self.hint(&accent.hex).text_size(px(11.))),
+                )
+                .when(on, |el| {
+                    el.child(
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(t.ink))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(glyph(Glyph::Check, t.panel, 12.)),
+                    )
+                }),
+            ),
+        )
+    }
+
     fn color_fields(&self, cx: &Context<Self>) -> Div {
-        let label_text = self
-            .presets
-            .iter()
-            .find(|p| {
-                self.design.hue == p.hue
-                    && self.design.saturation == p.saturation
-                    && self.design.lightness == p.lightness
-            })
-            .map_or("Custom", |p| p.name.as_str());
+        let label_text = if self.using_windows_accent && self.design.gradient.is_none() {
+            "Windows Accent"
+        } else {
+            self.presets
+                .iter()
+                .find(|p| {
+                    self.design.hue == p.hue
+                        && self.design.saturation == p.saturation
+                        && self.design.lightness == p.lightness
+                })
+                .map_or("Custom", |p| p.name.as_str())
+        };
         column()
             .w_full()
             .min_w_0()
@@ -243,6 +324,7 @@ impl Studio {
                     .child(self.hint(label_text)),
             )
             .child(self.swatches(cx))
+            .when_some(self.windows_accent_row(cx), |col, row| col.child(row))
             .child(self.divider())
             .child(
                 column()

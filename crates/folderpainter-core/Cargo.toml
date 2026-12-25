@@ -1,6 +1,6 @@
 [package]
 name = "folderpainter-core"
-version = "0.6.0"
+version = "0.6.1"
 description = "Shared core engine for FolderPainter"
 authors = ["FolderPainter Team"]
 edition = "2024"

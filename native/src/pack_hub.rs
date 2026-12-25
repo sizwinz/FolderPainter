@@ -14,9 +14,10 @@ fn export_directory(home: PathBuf) -> PathBuf {
     if downloads.is_dir() { downloads } else { home }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExportScope {
     Icon { id: String, name: String },
+    Icons { ids: Vec<String>, name: String },
     Collection { id: String, name: String },
     Everything,
 }
@@ -24,7 +25,9 @@ pub(super) enum ExportScope {
 impl ExportScope {
     pub fn label(&self) -> &str {
         match self {
-            Self::Icon { name, .. } | Self::Collection { name, .. } => name,
+            Self::Icon { name, .. } | Self::Icons { name, .. } | Self::Collection { name, .. } => {
+                name
+            }
             Self::Everything => "All of My Icons",
         }
     }
@@ -32,9 +35,53 @@ impl ExportScope {
     fn selector(&self) -> (Option<String>, Vec<String>, bool) {
         match self {
             Self::Icon { id, .. } => (None, vec![id.clone()], false),
+            Self::Icons { ids, .. } => (None, ids.clone(), false),
             Self::Collection { id, .. } => (Some(id.clone()), vec![], false),
             Self::Everything => (None, vec![], true),
         }
+    }
+}
+
+pub(super) fn is_png_exportable(icon: &LibraryIconView) -> bool {
+    icon.file_exists
+        && !icon.provider_id.to_ascii_lowercase().contains("folder11")
+        && !icon
+            .provider_id
+            .to_ascii_lowercase()
+            .contains("minecraft11")
+        && !icon.source_type.to_ascii_lowercase().contains("personal")
+}
+
+pub(super) fn selected_export_ids_for_mode(
+    selecting: bool,
+    checked: &std::collections::BTreeSet<String>,
+    active_id: Option<&str>,
+) -> Option<Vec<String>> {
+    if selecting {
+        (!checked.is_empty()).then(|| checked.iter().cloned().collect())
+    } else {
+        active_id.map(|id| vec![id.to_owned()])
+    }
+}
+
+pub(super) fn export_scope_for_ids(
+    icons: &[LibraryIconView],
+    ids: &[String],
+) -> Option<ExportScope> {
+    let chosen: Vec<&LibraryIconView> = ids
+        .iter()
+        .filter_map(|id| icons.iter().find(|icon| &icon.id == id))
+        .collect();
+    match chosen.as_slice() {
+        [] => None,
+        [only] => Some(ExportScope::Icon {
+            id: only.id.clone(),
+            name: only.display_name.clone(),
+        }),
+        many => Some(ExportScope::Icons {
+            ids: many.iter().map(|icon| icon.id.clone()).collect(),
+            name: "Selected icons".to_owned(),
+        }),
     }
 }
 
@@ -104,6 +151,113 @@ const EXAMPLES: [&str; 7] = [
     "What’s included",
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ExportFieldNote {
+    Info(String),
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExportValidation {
+    pub normalized_pack_id: String,
+    pub field_notes: [Option<ExportFieldNote>; 7],
+    pub blocker: Option<String>,
+}
+
+impl ExportValidation {
+    pub fn is_valid(&self) -> bool {
+        self.blocker.is_none()
+    }
+}
+
+pub(super) fn validate_export_draft(values: [&str; 7], rights: bool) -> ExportValidation {
+    let [
+        name,
+        raw_pack_id,
+        version,
+        author_name,
+        license_id,
+        attribution,
+        description,
+    ] = values.map(str::trim);
+    let normalized_pack_id = raw_pack_id.to_ascii_lowercase();
+    let mut field_notes: [Option<ExportFieldNote>; 7] = std::array::from_fn(|_| None);
+    let mut missing = Vec::new();
+    let mut first_error: Option<String> = None;
+
+    if name.is_empty() {
+        missing.push("Pack name");
+    } else if name.chars().count() > 120 {
+        let msg = "Pack name must be 120 characters or fewer.".to_owned();
+        first_error = Some(msg.clone());
+        field_notes[0] = Some(ExportFieldNote::Error(msg));
+    }
+
+    if raw_pack_id.is_empty() {
+        missing.push("Pack ID");
+    } else if !folderpainter_core::commands::packs::is_valid_slug(&normalized_pack_id) {
+        let msg = "Pack ID must start with a letter or number and use only letters, numbers, '-', '_', or '.' (max 64, no '..').".to_owned();
+        if first_error.is_none() {
+            first_error = Some("Fix the Pack ID format.".to_owned());
+        }
+        field_notes[1] = Some(ExportFieldNote::Error(msg));
+    } else if raw_pack_id != normalized_pack_id {
+        field_notes[1] = Some(ExportFieldNote::Info(format!(
+            "Will be saved in lowercase as \"{normalized_pack_id}\"."
+        )));
+    }
+
+    for (idx, value, label) in [
+        (2, version, "Version"),
+        (3, author_name, "Author"),
+        (4, license_id, "License ID"),
+    ] {
+        if value.is_empty() {
+            missing.push(label);
+        } else if value.chars().count() > 120 {
+            let msg = format!("{label} must be 120 characters or fewer.");
+            if first_error.is_none() {
+                first_error = Some(msg.clone());
+            }
+            field_notes[idx] = Some(ExportFieldNote::Error(msg));
+        }
+    }
+
+    if attribution.is_empty() {
+        missing.push("Attribution");
+    } else if attribution.chars().count() > 700 {
+        let msg = "Attribution must be 700 characters or fewer.".to_owned();
+        if first_error.is_none() {
+            first_error = Some(msg.clone());
+        }
+        field_notes[5] = Some(ExportFieldNote::Error(msg));
+    }
+
+    if description.chars().count() > 1500 {
+        let msg = "Description must be 1500 characters or fewer.".to_owned();
+        if first_error.is_none() {
+            first_error = Some(msg.clone());
+        }
+        field_notes[6] = Some(ExportFieldNote::Error(msg));
+    }
+
+    let blocker = if !missing.is_empty() {
+        Some(format!("Complete required fields: {}.", missing.join(", ")))
+    } else if let Some(err) = first_error {
+        Some(err)
+    } else if !rights {
+        Some("Confirm you have permission to share these icons.".to_owned())
+    } else {
+        None
+    };
+
+    ExportValidation {
+        normalized_pack_id,
+        field_notes,
+        blocker,
+    }
+}
+
 impl ExportDraft {
     fn new(scope: ExportScope, review: LocalPackExportReview, cx: &mut Context<Studio>) -> Self {
         let values = [
@@ -137,10 +291,17 @@ impl ExportDraft {
             rights: false,
         }
     }
+    pub fn validation(&self, cx: &Context<Studio>) -> ExportValidation {
+        let values = self
+            .fields
+            .each_ref()
+            .map(|field| field.read(cx).value().trim().to_owned());
+        validate_export_draft(values.each_ref().map(String::as_str), self.rights)
+    }
     pub fn options(&self, cx: &Context<Studio>) -> Option<PackExportOptions> {
         let [
             name,
-            pack_id,
+            raw_pack_id,
             version,
             author_name,
             license_id,
@@ -150,17 +311,19 @@ impl ExportDraft {
             .fields
             .each_ref()
             .map(|field| field.read(cx).value().trim().to_owned());
-        if !self.rights
-            || !folderpainter_core::commands::packs::is_valid_slug(&pack_id)
-            || [&name, &version, &author_name, &license_id, &attribution]
-                .into_iter()
-                .any(|s| s.is_empty())
-            || [&name, &version, &author_name, &license_id]
-                .into_iter()
-                .any(|s| s.chars().count() > 120)
-            || attribution.chars().count() > 700
-            || description.chars().count() > 1500
-        {
+        let validation = validate_export_draft(
+            [
+                name.as_str(),
+                raw_pack_id.as_str(),
+                version.as_str(),
+                author_name.as_str(),
+                license_id.as_str(),
+                attribution.as_str(),
+                description.as_str(),
+            ],
+            self.rights,
+        );
+        if !validation.is_valid() {
             return None;
         }
         let (collection_id, icon_ids, include_entire_library) = self.scope.selector();
@@ -169,7 +332,7 @@ impl ExportDraft {
             icon_ids,
             include_entire_library,
             output_path: String::new(),
-            pack_id,
+            pack_id: validation.normalized_pack_id,
             name,
             description,
             version,
@@ -300,6 +463,11 @@ impl Studio {
     }
 
     pub(super) fn review_pack_export(&mut self, scope: ExportScope, cx: &mut Context<Self>) {
+        if matches!(&scope, ExportScope::Icons { ids, .. } if ids.is_empty()) {
+            self.notice = Notice::Hint("Select at least one icon to export.".into());
+            cx.notify();
+            return;
+        }
         let (collection, ids, entire) = scope.selector();
         self.run(
             "Checking which icons and credits can be exported…",
@@ -439,7 +607,9 @@ impl Studio {
 
 #[cfg(test)]
 mod export_directory_tests {
-    use super::export_directory;
+    use super::{
+        ExportFieldNote, export_directory, selected_export_ids_for_mode, validate_export_draft,
+    };
     use std::fs;
 
     #[test]
@@ -452,5 +622,93 @@ mod export_directory_tests {
         fs::remove_file(&downloads).unwrap();
         fs::create_dir(&downloads).unwrap();
         assert_eq!(export_directory(home.path().to_path_buf()), downloads);
+    }
+
+    #[test]
+    fn multi_selected_export_uses_checked_ids_and_never_stale_active_icon() {
+        let mut selected = std::collections::BTreeSet::new();
+        assert!(selected_export_ids_for_mode(true, &selected, Some("stale-active")).is_none());
+
+        selected.insert("id-silver".into());
+        assert_eq!(
+            selected_export_ids_for_mode(true, &selected, Some("stale-active")),
+            Some(vec!["id-silver".to_owned()])
+        );
+
+        selected.insert("id-coral".into());
+        assert_eq!(
+            selected_export_ids_for_mode(true, &selected, Some("stale-active")),
+            Some(vec!["id-coral".to_owned(), "id-silver".to_owned()])
+        );
+
+        assert_eq!(
+            selected_export_ids_for_mode(false, &selected, Some("active-only")),
+            Some(vec!["active-only".to_owned()])
+        );
+    }
+
+    #[test]
+    fn export_draft_normalizes_uppercase_pack_id_and_reports_field_errors() {
+        let valid_upper = validate_export_draft(
+            [
+                "Pastelles",
+                "PSTL",
+                "1.0.0",
+                "Zacchino",
+                "MIT",
+                "Zacchino",
+                "10 classic pastelle folder icons",
+            ],
+            true,
+        );
+        assert!(valid_upper.is_valid());
+        assert_eq!(valid_upper.normalized_pack_id, "pstl");
+        assert_eq!(
+            valid_upper.field_notes[1],
+            Some(ExportFieldNote::Info(
+                "Will be saved in lowercase as \"pstl\".".to_owned()
+            ))
+        );
+        assert_eq!(valid_upper.blocker, None);
+
+        let invalid_id = validate_export_draft(
+            [
+                "Pastelles",
+                "My Pack!",
+                "1.0.0",
+                "Zacchino",
+                "MIT",
+                "Zacchino",
+                "",
+            ],
+            true,
+        );
+        assert!(!invalid_id.is_valid());
+        assert!(matches!(
+            invalid_id.field_notes[1],
+            Some(ExportFieldNote::Error(_))
+        ));
+        assert_eq!(
+            invalid_id.blocker.as_deref(),
+            Some("Fix the Pack ID format.")
+        );
+
+        let missing_rights = validate_export_draft(
+            [
+                "Pastelles",
+                "pstl",
+                "1.0.0",
+                "Zacchino",
+                "MIT",
+                "Zacchino",
+                "",
+            ],
+            false,
+        );
+        assert!(!missing_rights.is_valid());
+        assert_eq!(
+            missing_rights.blocker.as_deref(),
+            Some("Confirm you have permission to share these icons.")
+        );
     }
 }

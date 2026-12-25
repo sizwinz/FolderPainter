@@ -119,16 +119,32 @@ impl Studio {
             .icons
             .iter()
             .find(|icon| matches!(&self.choice, Choice::Saved { id, .. } if id == &icon.id));
+        let export_ids = pack_hub::selected_export_ids_for_mode(
+            a.selecting,
+            &a.selected,
+            selected_icon.map(|icon| icon.id.as_str()),
+        );
+        let export_scope = export_ids
+            .as_deref()
+            .and_then(|ids| pack_hub::export_scope_for_ids(&lib.icons, ids));
+        let export_png_enabled = export_ids.as_ref().is_some_and(|ids| {
+            ids.iter().any(|id| {
+                lib.icons
+                    .iter()
+                    .find(|icon| &icon.id == id)
+                    .is_some_and(pack_hub::is_png_exportable)
+            })
+        });
         let active_collection = lib
             .collections
             .iter()
             .find(|c| matches!(&lib.filter, Filter::Collection(id) if id == &c.id));
-        let pop_item = |id: &'static str, text: &'static str, cmd: Cmd, enabled: bool| {
+        let pop_item = |id: &'static str, text: String, cmd: Cmd, enabled: bool| {
             let hover_bg = t.soft;
             div()
                 .id(id)
                 .role(Role::Button)
-                .aria_label(text)
+                .aria_label(text.clone())
                 .when(enabled, |d| {
                     d.focusable()
                         .tab_index(0)
@@ -188,29 +204,37 @@ impl Studio {
                     .border_color(rgb(t.hover))
                     .bg(rgb(menu_bg))
                     .shadow(vec![menu_shadow]);
-                if let Some(icon) = selected_icon {
+                if let (Some(ids), Some(scope)) = (export_ids.clone(), export_scope.clone()) {
+                    let count = ids.len();
+                    let pack_label = if count > 1 {
+                        format!("Export {count} selected (.folderpack)…")
+                    } else {
+                        "Export selected (.folderpack)…".into()
+                    };
+                    let png_label = if count > 1 {
+                        format!("Export {count} selected (PNG)…")
+                    } else {
+                        "Export selected (PNG)…".into()
+                    };
                     menu = menu
                         .child(pop_item(
                             "export-selected-icon",
-                            "Export selected (.folderpack)…",
-                            Cmd::ReviewPackExport(pack_hub::ExportScope::Icon {
-                                id: icon.id.clone(),
-                                name: icon.display_name.clone(),
-                            }),
+                            pack_label,
+                            Cmd::ReviewPackExport(scope),
                             true,
                         ))
                         .child(pop_item(
                             "export-selected-png",
-                            "Export selected (PNG)…",
-                            Cmd::ExportPngIds(vec![icon.id.clone()]),
-                            icon.file_exists,
+                            png_label,
+                            Cmd::ExportPngIds(ids),
+                            export_png_enabled,
                         ));
                 }
                 if let Some(c) = active_collection {
                     menu = menu
                         .child(pop_item(
                             "export-collection",
-                            "Export collection (.folderpack)…",
+                            "Export collection (.folderpack)…".into(),
                             Cmd::ReviewPackExport(pack_hub::ExportScope::Collection {
                                 id: c.id.clone(),
                                 name: c.name.clone(),
@@ -219,14 +243,14 @@ impl Studio {
                         ))
                         .child(pop_item(
                             "export-collection-png",
-                            "Export collection (PNGs)…",
+                            "Export collection (PNGs)…".into(),
                             Cmd::ExportCollectionPng(c.id.clone()),
                             c.icon_count > 0,
                         ));
                 }
                 menu = menu.child(pop_item(
                     "export-entire-library",
-                    "Export entire library…",
+                    "Export entire library…".into(),
                     Cmd::ReviewPackExport(pack_hub::ExportScope::Everything),
                     !lib.icons.is_empty(),
                 ));
@@ -293,6 +317,9 @@ impl Studio {
             _ => None,
         };
 
+        let selected_ids: Vec<String> = a.selected.iter().cloned().collect();
+        let pack_scope = pack_hub::export_scope_for_ids(&lib.icons, &selected_ids);
+        let can_export_pack = pack_scope.is_some();
         let mut actions = row()
             .flex_none()
             .flex_wrap()
@@ -332,9 +359,28 @@ impl Studio {
             .child(
                 self.button(
                     cx,
+                    "icons-export-pack",
+                    self.tr("Export .folderpack…"),
+                    Cmd::ReviewPackExport(pack_scope.unwrap_or(pack_hub::ExportScope::Icons {
+                        ids: Vec::new(),
+                        name: "Selected icons".to_owned(),
+                    })),
+                    Style::Normal,
+                    can_export_pack,
+                )
+                .when(!can_export_pack, |b| {
+                    b.tooltip(super::symbols_grid::caption(
+                        "Select at least one icon first.".into(),
+                        t,
+                    ))
+                }),
+            )
+            .child(
+                self.button(
+                    cx,
                     "icons-export-png",
                     self.tr("Export PNG…"),
-                    Cmd::ExportPngIds(a.selected.iter().cloned().collect()),
+                    Cmd::ExportPngIds(selected_ids),
                     Style::Normal,
                     n > 0,
                 )

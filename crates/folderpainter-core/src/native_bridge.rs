@@ -10,6 +10,7 @@ pub mod library_edits;
 pub mod local_packs;
 pub mod png_export;
 pub mod saved_workspace;
+pub mod system_accent;
 
 mod design;
 mod scope;

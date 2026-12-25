@@ -456,13 +456,7 @@ impl Studio {
         let ctx_editable = icon.file_exists && icon.design_json.is_some();
         let ctx_favorite = icon.is_favorite;
         let ctx_pinned = icon.pinned_order.is_some();
-        let ctx_png_exportable = icon.file_exists
-            && !icon.provider_id.to_ascii_lowercase().contains("folder11")
-            && !icon
-                .provider_id
-                .to_ascii_lowercase()
-                .contains("minecraft11")
-            && !icon.source_type.to_ascii_lowercase().contains("personal");
+        let ctx_png_exportable = pack_hub::is_png_exportable(icon);
         let in_collection = matches!(self.library.filter, Filter::Collection(_));
         let card_select = div()
             .id(("item", i))

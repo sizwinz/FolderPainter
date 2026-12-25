@@ -70,6 +70,7 @@ pub(super) enum Cmd {
     TogglePortable,
     ToggleReviewPermanent,
     SelectColor(usize),
+    SelectWindowsAccent,
     CommitHex,
     ToggleGradient,
     SetGradientKind(GradientKind),

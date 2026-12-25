@@ -507,6 +507,11 @@ impl Render for Studio {
                 window.on_next_frame(move |w, _| {
                     window_chrome::apply(w, dark, chrome.2, chrome.3);
                 });
+                let view = cx.weak_entity();
+                cx.defer(move |cx| {
+                    view.update(cx, |this, cx| this.refresh_windows_accent(cx))
+                        .ok();
+                });
             }
         }
         if new_ink && self.page == Page::Packs && self.symbols.section == symbols::Section::Symbols
@@ -1017,17 +1022,29 @@ impl Render for Studio {
                             ),
                             true,
                         ));
-                        rows.push((
-                            if multi_selected {
-                                "Export this icon (.folderpack)…"
-                            } else {
-                                "Export .folderpack…"
-                            }
-                            .into(),
-                            Cmd::ReviewPackExport(pack_hub::ExportScope::Icon {
+                        let pack_scope = pack_hub::export_scope_for_ids(&self.library.icons, &ids)
+                            .unwrap_or_else(|| pack_hub::ExportScope::Icon {
                                 id: id.clone(),
                                 name,
-                            }),
+                            });
+                        let any_png_exportable = if multi_selected {
+                            ids.iter().any(|sel_id| {
+                                self.library
+                                    .icons
+                                    .iter()
+                                    .find(|icon| &icon.id == sel_id)
+                                    .is_some_and(pack_hub::is_png_exportable)
+                            })
+                        } else {
+                            png_exportable
+                        };
+                        rows.push((
+                            if multi_selected {
+                                format!("Export {} icons (.folderpack)…", ids.len())
+                            } else {
+                                "Export .folderpack…".into()
+                            },
+                            Cmd::ReviewPackExport(pack_scope),
                             true,
                         ));
                         rows.push((
@@ -1037,7 +1054,7 @@ impl Render for Studio {
                                 "Export PNG…".into()
                             },
                             Cmd::ExportPngIds(ids),
-                            png_exportable,
+                            any_png_exportable,
                         ));
                         if in_collection {
                             rows.push((

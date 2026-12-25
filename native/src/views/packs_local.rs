@@ -1,5 +1,7 @@
 use super::*;
-use crate::pack_hub::{EXPORT_LABELS, ExportDraft, ImportDestination, ImportDraft, Screen};
+use crate::pack_hub::{
+    EXPORT_LABELS, ExportDraft, ExportFieldNote, ImportDestination, ImportDraft, Screen,
+};
 use local_packs::InstalledPackSummary;
 
 fn icons(n: usize) -> String {
@@ -293,6 +295,8 @@ impl Studio {
 
     fn pack_export_review(&self, draft: &ExportDraft, cx: &Context<Self>) -> Div {
         let info = draft.review.inspection();
+        let validation = draft.validation(cx);
+        let t = self.theme;
         let mut body=column().gap(px(14.)).flex_none().p(px(21.))
             .child(row().justify_between().flex_wrap().child(heading(self.tr("Export a folder pack"))).child(self.pack_back(cx, "export-cancel-top")))
             .child(self.group().p(px(12.)).gap(px(4.))
@@ -300,7 +304,7 @@ impl Studio {
                 .child(self.hint(format!("{} · {} distinct ICO asset(s)",icons(info.total_icons),info.unique_asset_count)))
                 .child(self.hint("The archive contains finished ICO files and license notices, not editable layers. Your library and Explorer folders stay unchanged.")));
         for warning in &info.warnings {
-            body = body.child(self.hint(warning).text_color(rgb(self.theme.warning)));
+            body = body.child(self.hint(warning).text_color(rgb(t.warning)));
         }
         body = body.child(
             column()
@@ -310,11 +314,24 @@ impl Studio {
                         .gap(px(4.))
                         .child(label(EXPORT_LABELS[i]))
                         .child(field.clone())
+                        .when_some(validation.field_notes[i].as_ref(), |col, note| {
+                            let (text, color) = match note {
+                                ExportFieldNote::Info(msg) => (msg.clone(), t.accent),
+                                ExportFieldNote::Error(msg) => (msg.clone(), t.warning),
+                            };
+                            col.child(
+                                self.hint(text)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(color))
+                                    .whitespace_normal(),
+                            )
+                        })
                 })),
         );
+        let blocker = validation.blocker.clone();
         body.child(
             self.hint(
-                "Use a lowercase pack ID such as project-icons. Preserve the original credits.",
+                "Pack IDs use lowercase letters, numbers, '-', '_', or '.'. Uppercase letters are converted automatically. Preserve the original credits.",
             ),
         )
         .child(
@@ -334,16 +351,35 @@ impl Studio {
         )
         .child(
             row()
-                .justify_end()
-                .child(self.pack_back(cx, "export-cancel-bottom"))
-                .child(self.button(
-                    cx,
-                    "save-reviewed-pack",
-                    self.tr("Choose where to save…"),
-                    Cmd::SaveReviewedPack,
-                    Style::Primary,
-                    draft.options(cx).is_some(),
-                )),
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    self.hint(blocker.clone().unwrap_or_default())
+                        .text_size(px(12.))
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal(),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .gap(px(8.))
+                        .child(self.pack_back(cx, "export-cancel-bottom"))
+                        .child(
+                            self.button(
+                                cx,
+                                "save-reviewed-pack",
+                                self.tr("Choose where to save…"),
+                                Cmd::SaveReviewedPack,
+                                Style::Primary,
+                                blocker.is_none(),
+                            )
+                            .when_some(blocker, |b, reason| {
+                                b.tooltip(super::symbols_grid::caption(reason, t))
+                            }),
+                        ),
+                ),
         )
     }
 

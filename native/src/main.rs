@@ -124,6 +124,9 @@ struct Studio {
     showing_before: bool,
     presets: Vec<PresetColor>,
     swatches: Vec<Picture>,
+    windows_accent: Option<PresetColor>,
+    windows_accent_swatch: Option<Picture>,
+    using_windows_accent: bool,
     default_icon: Picture,
     logo: Picture,
     design: DesignOptions,
@@ -245,7 +248,9 @@ impl Studio {
         })
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
-            if !w.is_window_active() {
+            if w.is_window_active() {
+                this.refresh_windows_accent(cx);
+            } else {
                 this.finish_canvas_drag(false, w, cx);
                 this.slider = None;
                 this.splitter_drag = None;
@@ -337,6 +342,9 @@ impl Studio {
             selection_page: None,
             presets,
             swatches: vec![],
+            windows_accent: None,
+            windows_accent_swatch: None,
+            using_windows_accent: false,
             page: Page::Colors,
             layer: Layer::Color,
             emoji_picker: None,
@@ -519,6 +527,74 @@ impl Studio {
             }
         })
         .detach();
+        self.refresh_windows_accent(cx);
+    }
+
+    fn refresh_windows_accent(&mut self, cx: &mut Context<Self>) {
+        let Some(accent) = folderpainter_core::native_bridge::system_accent::read_system_accent()
+        else {
+            return;
+        };
+        let prev_hex = self.windows_accent.as_ref().map(|p| p.hex.clone());
+        let changed = prev_hex.as_deref() != Some(accent.hex.as_str());
+        if !changed && self.windows_accent_swatch.is_some() {
+            return;
+        }
+        self.windows_accent = Some(accent.clone());
+        let preview_color = accent.clone();
+        let expected_hex = accent.hex.clone();
+        let job =
+            cx.background_spawn(async move { NativeBridge::preview(&preview_color).map(picture) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(swatch) = job.await {
+                this.update(cx, |this, cx| {
+                    if this
+                        .windows_accent
+                        .as_ref()
+                        .is_some_and(|p| p.hex == expected_hex)
+                    {
+                        this.windows_accent_swatch = Some(swatch);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        if changed
+            && self.using_windows_accent
+            && self.design.gradient.is_none()
+            && self.modal.is_none()
+            && self.busy.is_none()
+        {
+            let should_sync_choice = self.page == Page::Create
+                || matches!(self.choice, Choice::Color(_))
+                || matches!(&self.choice, Choice::Symbol(s) if prev_hex.as_deref() == Some(s.color.hex.as_str()));
+            if should_sync_choice {
+                self.apply_windows_accent(accent, cx);
+            }
+        }
+    }
+
+    fn apply_windows_accent(&mut self, accent: PresetColor, cx: &mut Context<Self>) {
+        self.using_windows_accent = true;
+        self.design.gradient = None;
+        self.gradient_stop = 0;
+        tint(&mut self.design, &accent);
+        self.hex
+            .update(cx, |input, cx| input.set_value(&accent.hex, cx));
+        self.hex_error = None;
+        if self.page == Page::Create {
+            self.choose_design(cx);
+        } else if self.page == Page::Packs
+            && let Choice::Symbol(s) = &mut self.choice
+        {
+            s.color = accent;
+            self.refresh_preview(cx);
+        } else {
+            self.choice = Choice::Color(accent);
+            self.refresh_preview(cx);
+        }
     }
 
     fn run<T: Send + 'static>(
@@ -1092,6 +1168,17 @@ impl Studio {
         self.hex.update(cx, |i, cx| i.set_value(&hex, cx));
     }
     fn committed_color(&self) -> PresetColor {
+        if self.using_windows_accent
+            && let Some(accent) = &self.windows_accent
+            && (accent.hue, accent.saturation, accent.lightness)
+                == (
+                    self.design.hue,
+                    self.design.saturation,
+                    self.design.lightness,
+                )
+        {
+            return accent.clone();
+        }
         // Named presets use rounded HSL. Keep their published color code
         // consistent across the palette, editable field and Layers list.
         self.presets
@@ -1109,6 +1196,7 @@ impl Studio {
     }
     fn try_apply_hex(&mut self, cx: &mut Context<Self>) {
         if let Ok(c) = from_hex(self.hex.read(cx).value()) {
+            self.using_windows_accent = false;
             self.hex_error = None;
             self.design.gradient = None;
             self.design.hue = c.h * 360.;
@@ -1129,6 +1217,7 @@ impl Studio {
         match from_hex(self.hex.read(cx).value()) {
             Ok(c) => {
                 self.push_design_snapshot(cx);
+                self.using_windows_accent = false;
                 self.hex_error = None;
                 self.design.gradient = None;
                 self.design.hue = c.h * 360.;
@@ -1188,6 +1277,7 @@ impl Studio {
             self.placement_undo = Some((self.layer, self.placement_sticker(self.layer), previous));
         }
         if matches!(ch, Channel::Hue | Channel::Saturation | Channel::Lightness) {
+            self.using_windows_accent = false;
             self.sync_hex(cx);
         }
         if self.page == Page::Create {

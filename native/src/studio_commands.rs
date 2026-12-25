@@ -219,6 +219,7 @@ impl Studio {
             Cmd::SelectColor(i) => {
                 if let Some(p) = self.presets.get(i).cloned() {
                     self.push_design_snapshot(cx);
+                    self.using_windows_accent = false;
                     self.design.gradient = None;
                     self.gradient_stop = 0;
                     tint(&mut self.design, &p);
@@ -237,9 +238,47 @@ impl Studio {
                     }
                 }
             }
+            Cmd::SelectWindowsAccent => {
+                let Some(accent) =
+                    folderpainter_core::native_bridge::system_accent::read_system_accent()
+                else {
+                    self.notice =
+                        Notice::Hint("Windows accent color is unavailable on this system.".into());
+                    return;
+                };
+                self.push_design_snapshot(cx);
+                let changed = self.windows_accent.as_ref().map(|p| p.hex.as_str())
+                    != Some(accent.hex.as_str());
+                if changed || self.windows_accent_swatch.is_none() {
+                    self.windows_accent = Some(accent.clone());
+                    let preview_color = accent.clone();
+                    let expected_hex = accent.hex.clone();
+                    let job = cx.background_spawn(async move {
+                        NativeBridge::preview(&preview_color).map(picture)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(swatch) = job.await {
+                            this.update(cx, |this, cx| {
+                                if this
+                                    .windows_accent
+                                    .as_ref()
+                                    .is_some_and(|p| p.hex == expected_hex)
+                                {
+                                    this.windows_accent_swatch = Some(swatch);
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }
+                    })
+                    .detach();
+                }
+                self.apply_windows_accent(accent, cx);
+            }
             Cmd::CommitHex => self.commit_hex(cx),
             Cmd::ToggleGradient => {
                 self.push_design_snapshot(cx);
+                self.using_windows_accent = false;
                 if self.design.gradient.is_some() {
                     self.design.gradient = None;
                     self.gradient_stop = 0;
@@ -276,6 +315,7 @@ impl Studio {
             }
             Cmd::SetGradientKind(kind) => {
                 self.push_design_snapshot(cx);
+                self.using_windows_accent = false;
                 if let Some(g) = &mut self.design.gradient {
                     g.kind = kind;
                     if self.page == Page::Create {
@@ -727,6 +767,7 @@ impl Studio {
                 let snapshot = self.capture_design_snapshot(cx);
                 self.design_history.push(snapshot);
                 let c = color_for(&self.design);
+                self.using_windows_accent = false;
                 self.design = Default::default();
                 self.edit_origin = None;
                 self.active_sticker = None;
@@ -746,6 +787,7 @@ impl Studio {
             Cmd::UndoDesign => {
                 let current = self.capture_design_snapshot(cx);
                 if let Some(prev) = self.design_history.undo(current) {
+                    self.using_windows_accent = false;
                     self.apply_design_snapshot(prev, cx);
                     if self.notice.text() == "Cleared design." {
                         self.notice = Notice::Good("Design restored.".into());
@@ -755,6 +797,7 @@ impl Studio {
             Cmd::RedoDesign => {
                 let current = self.capture_design_snapshot(cx);
                 if let Some(next) = self.design_history.redo(current) {
+                    self.using_windows_accent = false;
                     self.apply_design_snapshot(next, cx);
                 }
             }
