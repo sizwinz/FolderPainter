@@ -267,4 +267,4 @@ jobs:
           name: FolderPainter-${{ steps.cfg.outputs.tag }}-candidate
           path: release-out/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3

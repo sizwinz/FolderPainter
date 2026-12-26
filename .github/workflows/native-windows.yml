@@ -53,7 +53,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-windows-${{ github.event.pull_request.number || github.run_id }}
+  group: native-windows-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -192,4 +192,4 @@ jobs:
           path: ${{ runner.temp }}/FolderPainter-GPUI-preview-x64/
           archive: true
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
