@@ -8,9 +8,7 @@
 
 A free app for Windows 10 and 11 (64-bit). Color-code your folders, add a photo or emoji, or pick an icon you like.
 
-[![Download FolderPainter for Windows](https://img.shields.io/badge/Download_for_Windows-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/sizwinz/FolderPainter/releases/latest)
-
-[Official website](https://sizwinz.github.io/FolderPainter/)
+[![Download FolderPainter for Windows](https://img.shields.io/badge/Download_for_Windows-2563eb?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/sizwinz/FolderPainter/releases/latest) [![Official Website](https://img.shields.io/badge/Official_Website-1000?style=for-the-badge&labelColor=800040&color=804000)](https://sizwinz.github.io/FolderPainter/)
 
 https://github.com/user-attachments/assets/4d822597-00ab-4149-882b-6ebdac207f91
 
