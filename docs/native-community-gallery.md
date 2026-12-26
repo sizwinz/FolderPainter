@@ -18,7 +18,7 @@ Open **Icons & Packs → Community**. Search and filters use shipped metadata. V
 
 Save Offline remains available for a deliberately selected category. A tile's **Save to My Icons** action creates an independent library copy with source and license attribution. It does not paint a folder. To use the icon without saving it, select it and use the ordinary Apply and Undo workflow.
 
-Folder11 and Minecraft11 are available alongside Sameera in the [unsigned rewrite-branch test build](maintainers/native-community-personal-testing.md), behind per-source opt-ins. They are not enabled in the installed build. They start in click-to-load mode. Automatic previews are a separate choice for each source and revision; older visible-only permissions do not silently expand.
+The [historical personal-testing design](https://github.com/sizwinz/FolderPainter/blob/b482eabf97799c4c14f690d3e6b3aa6febeae537/docs/maintainers/native-community-personal-testing.md) records Folder11 and Minecraft11 source pins, consent and cache restrictions for the earlier test builds. For current provider availability and terms, see [Community Gallery sources](third-party-assets.md#community-gallery).
 
 The approved-source registry binds origin, revision, reviewed index, consent key, cache namespace and attribution together. Adding a provider requires its own reviewed manifest and licensing/asset evidence; neither a settings key nor a legacy cache can activate a held source. A future source update should revalidate and review exact asset paths rather than fetch a moving main branch or relax the existing strict pack/gallery parser.
 
