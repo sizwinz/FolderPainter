@@ -89,19 +89,25 @@ fn test_builtin_clean_room_packs_validate_and_install_cleanly() {
     let store = StorageStore::open(paths).unwrap();
 
     let builtins = list_builtin_packs_with_store(&store).unwrap();
-    assert_eq!(builtins.len(), 3);
+    assert_eq!(builtins.len(), 4);
     for spec in &builtins {
-        assert_eq!(spec.icon_count, 6);
+        let expected_icons = if spec.id == "pastelle-folders" { 10 } else { 6 };
+        assert_eq!(spec.icon_count, expected_icons);
         assert!(spec.preview_data_url.starts_with("data:image/png;base64,"));
         let bytes = builtin_packs::build_builtin_pack_archive_bytes(&spec.id).unwrap();
         let preview = preview_pack_bytes_with_store(&store, &bytes).unwrap();
         assert!(preview.valid);
+        let expected_clause = if spec.id == "pastelle-folders" {
+            "MIT License"
+        } else {
+            "ISC"
+        };
         assert!(
             preview
                 .license_text
                 .as_deref()
                 .unwrap_or_default()
-                .contains("ISC")
+                .contains(expected_clause)
         );
     }
 
@@ -115,6 +121,63 @@ fn test_builtin_clean_room_packs_validate_and_install_cleanly() {
     assert_eq!(report.status, "installed");
     assert_eq!(report.imported_count, 6);
     assert_eq!(list_installed_packs_with_store(&store).unwrap().len(), 1);
+}
+
+#[test]
+fn test_pastelle_folders_builtin_pack_validates_and_installs_ten_solid_folders() {
+    let tmp = tempdir().unwrap();
+    let paths = AppPaths::with_roots(tmp.path().join("data"), tmp.path().join("legacy"));
+    let store = StorageStore::open(paths).unwrap();
+
+    let builtins = list_builtin_packs_with_store(&store).unwrap();
+    let pastelle = builtins
+        .iter()
+        .find(|p| p.id == "pastelle-folders")
+        .expect("pastelle-folders starter pack should be listed");
+    assert_eq!(pastelle.name, "Pastelle Folders");
+    assert_eq!(pastelle.icon_count, 10);
+    assert_eq!(pastelle.license_id, "MIT");
+    assert!(
+        pastelle
+            .preview_data_url
+            .starts_with("data:image/png;base64,")
+    );
+
+    let bytes = builtin_packs::build_builtin_pack_archive_bytes("pastelle-folders").unwrap();
+    let preview = preview_pack_bytes_with_store(&store, &bytes).unwrap();
+    assert!(preview.valid);
+    assert_eq!(preview.icon_count, 10);
+    assert_eq!(preview.manifest.author.name, "Zacchino");
+    assert_eq!(preview.manifest.license.id, "MIT");
+    assert!(
+        !preview
+            .license_text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Lucide")
+    );
+    assert_eq!(
+        preview
+            .manifest
+            .icons
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Raven", "Silver", "Coral", "Mocha", "Blush", "Aqua", "Peach", "Azure", "Violet",
+            "Cyan"
+        ]
+    );
+
+    let report = install_builtin_pack_with_store(
+        &store,
+        "pastelle-folders",
+        "update",
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.status, "installed");
+    assert_eq!(report.imported_count, 10);
 }
 
 #[test]

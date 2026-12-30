@@ -110,6 +110,6 @@ mod tests {
         assert!(!mask.hides(&installed[1].id));
         assert_eq!(mask.visible_count(&starter), Some(2));
         assert_eq!(bridge.library(&LibraryQuery::default()).unwrap().len(), 7);
-        assert_eq!(bridge.gallery_items(None, "", 0, 24).unwrap().0, 18);
+        assert_eq!(bridge.gallery_items(None, "", 0, 24).unwrap().0, 28);
     }
 }

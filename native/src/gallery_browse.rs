@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::Arc;
 
-const PER_PAGE: usize = 18;
+const PER_PAGE: usize = 48;
 
 #[derive(Default)]
 pub(super) struct Gallery {
@@ -183,10 +183,12 @@ mod tests {
     use super::*;
     #[test]
     fn artwork_paging_handles_one_result_and_exact_boundary() {
-        assert!(!next_available(0, 18));
-        assert!(next_available(0, 19));
-        assert!(!next_available(1, 19));
+        assert!(!next_available(0, 28));
+        assert_eq!(range(0, 28), "28 finished folder icons · Offline");
+        assert!(!next_available(0, 48));
+        assert!(next_available(0, 49));
+        assert!(!next_available(1, 49));
         assert_eq!(range(0, 1), "1 finished folder icon · Offline");
-        assert!(range(1, 19).starts_with("19–19 of 19"));
+        assert!(range(1, 49).starts_with("49–49 of 49"));
     }
 }

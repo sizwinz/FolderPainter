@@ -577,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn official_gallery_has_eighteen_full_color_folders_without_installing_packs() {
+    fn official_gallery_has_twenty_eight_full_color_folders_without_installing_packs() {
         let tmp = tempfile::tempdir().unwrap();
         let bridge = isolated(tmp.path());
         let collections = bridge.gallery_collections().unwrap();
@@ -587,22 +587,32 @@ mod tests {
                 .map(|pack| pack.name.as_str())
                 .collect::<Vec<_>>(),
             [
+                "Pastelle Folders",
                 "Developer Workspaces",
                 "Creative & Media",
-                "Workspace & Security"
+                "Workspace & Security",
             ]
         );
-        assert!(
-            collections
-                .iter()
-                .all(|pack| pack.is_builtin && pack.icon_count == 6)
-        );
+        assert!(collections.iter().all(|pack| {
+            pack.is_builtin
+                && pack.icon_count
+                    == if pack.id == "builtin:pastelle-folders" {
+                        10
+                    } else {
+                        6
+                    }
+        }));
         let (total, page) = bridge.gallery_items(None, "", 0, 200).unwrap();
-        assert_eq!((total, page.len()), (18, 18));
-        assert!(
-            page.iter()
-                .all(|tile| !tile.editable && tile.author == "FolderPainter")
-        );
+        assert_eq!((total, page.len()), (28, 28));
+        assert!(page.iter().all(|tile| {
+            !tile.editable
+                && tile.author
+                    == if tile.source_id == "builtin:pastelle-folders" {
+                        "Zacchino"
+                    } else {
+                        "FolderPainter"
+                    }
+        }));
         let (_, git) = bridge
             .gallery_items(Some("builtin:developer-essentials"), "Git", 0, 24)
             .unwrap();
@@ -725,7 +735,7 @@ mod tests {
         let collections = bridge.gallery_installed_collections().unwrap();
         assert_eq!(collections.len(), 1);
         assert_eq!(collections[0].id, "local:local-test");
-        assert_eq!(bridge.gallery_items(None, "", 0, 30).unwrap().0, 18);
+        assert_eq!(bridge.gallery_items(None, "", 0, 30).unwrap().0, 28);
         let (_, items) = bridge
             .gallery_items(Some("local:local-test"), "", 0, 1)
             .unwrap();

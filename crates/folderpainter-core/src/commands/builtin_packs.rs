@@ -49,6 +49,15 @@ struct BuiltinIconTemplate {
     ops: &'static [GlyphOp],
 }
 
+struct BuiltinLicenseMeta {
+    author_name: &'static str,
+    author_url: Option<&'static str>,
+    license_id: &'static str,
+    pack_attribution: &'static str,
+    icon_attribution: &'static str,
+    license_text: &'static str,
+}
+
 struct BuiltinPackTemplate {
     id: &'static str,
     name: &'static str,
@@ -57,6 +66,7 @@ struct BuiltinPackTemplate {
     collection_id: &'static str,
     collection_name: &'static str,
     tags: &'static [&'static str],
+    meta: &'static BuiltinLicenseMeta,
     icons: &'static [BuiltinIconTemplate],
 }
 
@@ -82,7 +92,142 @@ notice appear in all copies.
 NO WARRANTY IS PROVIDED FOR ANY PURPOSE.
 ";
 
+pub const BUILTIN_PASTELLE_MIT_LICENSE_TEXT: &str = "\
+FolderPainter Built-In Starter Pack License Notice (Pastelle Folders)
+
+Clean-Room 3D Folder Artwork & Pack Packaging
+Copyright (c) FolderPainter Contributors
+Palette curation contributed via Issue #17 by Zacchino
+
+Licensed under the MIT License:
+Permission is hereby granted, free of charge, to any person obtaining a copy of this artwork
+and associated files, to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the artwork under the terms of the MIT License, without warranty of any kind.
+
+NO WARRANTY IS PROVIDED FOR ANY PURPOSE.
+";
+
+const DUAL_LICENSE_META: BuiltinLicenseMeta = BuiltinLicenseMeta {
+    author_name: "FolderPainter",
+    author_url: Some("https://github.com/sizwinz/FolderPainter"),
+    license_id: "MIT AND ISC",
+    pack_attribution: "Folder Base: FolderPainter (MIT) | Symbol Geometry: Lucide/Feather (ISC/MIT)",
+    icon_attribution: "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)",
+    license_text: BUILTIN_DUAL_LICENSE_TEXT,
+};
+
+const PASTELLE_LICENSE_META: BuiltinLicenseMeta = BuiltinLicenseMeta {
+    author_name: "Zacchino",
+    author_url: None,
+    license_id: "MIT",
+    pack_attribution: "Folder Base: FolderPainter (MIT) | Pastelle Palette: Zacchino (MIT)",
+    icon_attribution: "3D Folder Base: FolderPainter (MIT); Pastelle Palette: Zacchino (MIT)",
+    license_text: BUILTIN_PASTELLE_MIT_LICENSE_TEXT,
+};
+
 const BUILTIN_PACK_TEMPLATES: &[BuiltinPackTemplate] = &[
+    BuiltinPackTemplate {
+        id: "pastelle-folders",
+        name: "Pastelle Folders",
+        description: "Ten soft pastel 3D folders designed for both light and dark themes (palette contributed by Zacchino).",
+        version: "1.0.0",
+        collection_id: "pastelle-folders",
+        collection_name: "Pastelle Folders",
+        tags: &["pastel", "colors", "minimal", "light-dark"],
+        meta: &PASTELLE_LICENSE_META,
+        icons: &[
+            BuiltinIconTemplate {
+                id: "raven",
+                name: "Raven",
+                hue: 212.6087,
+                sat: 0.2091,
+                lit: 0.5686,
+                tags: &["blue", "gray", "slate", "neutral"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "silver",
+                name: "Silver",
+                hue: 208.3333,
+                sat: 0.3529,
+                lit: 0.8000,
+                tags: &["gray", "silver", "light", "neutral"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "coral",
+                name: "Coral",
+                hue: 355.3846,
+                sat: 0.6364,
+                lit: 0.7196,
+                tags: &["red", "coral", "pink", "warm"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "mocha",
+                name: "Mocha",
+                hue: 1.5789,
+                sat: 0.2405,
+                lit: 0.6902,
+                tags: &["brown", "mocha", "neutral", "warm"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "blush",
+                name: "Blush",
+                hue: 334.6988,
+                sat: 0.6241,
+                lit: 0.7392,
+                tags: &["pink", "blush", "rose", "warm"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "aqua",
+                name: "Aqua",
+                hue: 174.8837,
+                sat: 0.7207,
+                lit: 0.6490,
+                tags: &["aqua", "mint", "teal", "cool"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "peach",
+                name: "Peach",
+                hue: 19.6721,
+                sat: 1.0000,
+                lit: 0.7608,
+                tags: &["orange", "peach", "warm"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "azure",
+                name: "Azure",
+                hue: 212.126,
+                sat: 1.0000,
+                lit: 0.7510,
+                tags: &["blue", "azure", "sky", "cool"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "violet",
+                name: "Violet",
+                hue: 233.2584,
+                sat: 0.7607,
+                lit: 0.7706,
+                tags: &["purple", "violet", "indigo", "cool"],
+                ops: &[],
+            },
+            BuiltinIconTemplate {
+                id: "cyan",
+                name: "Cyan",
+                hue: 197.0769,
+                sat: 0.9155,
+                lit: 0.7216,
+                tags: &["cyan", "sky", "blue", "cool"],
+                ops: &[],
+            },
+        ],
+    },
     BuiltinPackTemplate {
         id: "developer-essentials",
         name: "Developer Workspaces",
@@ -91,6 +236,7 @@ const BUILTIN_PACK_TEMPLATES: &[BuiltinPackTemplate] = &[
         collection_id: "dev-essentials",
         collection_name: "Developer Workspaces",
         tags: &["developer", "code", "git", "database"],
+        meta: &DUAL_LICENSE_META,
         icons: &[
             BuiltinIconTemplate {
                 id: "terminal",
@@ -195,6 +341,7 @@ const BUILTIN_PACK_TEMPLATES: &[BuiltinPackTemplate] = &[
         collection_id: "creative-media",
         collection_name: "Creative & Media",
         tags: &["media", "design", "audio", "video"],
+        meta: &DUAL_LICENSE_META,
         icons: &[
             BuiltinIconTemplate {
                 id: "camera-photos",
@@ -302,6 +449,7 @@ const BUILTIN_PACK_TEMPLATES: &[BuiltinPackTemplate] = &[
         collection_id: "personal-workspace",
         collection_name: "Workspace & Security",
         tags: &["documents", "archive", "security", "work"],
+        meta: &DUAL_LICENSE_META,
         icons: &[
             BuiltinIconTemplate {
                 id: "documents-notes",
@@ -514,6 +662,9 @@ fn glyph_coverage_at(gx: f32, gy: f32, ops: &[GlyphOp]) -> (f32, f32) {
 
 fn render_builtin_icon_canvas(tpl: &BuiltinIconTemplate) -> RgbaImage {
     let mut canvas = tint_windows_folder(tpl.hue, tpl.sat, tpl.lit);
+    if tpl.ops.is_empty() {
+        return canvas;
+    }
     let box_x0 = 80.0f32;
     let box_y0 = 92.0f32;
     let box_size = 96.0f32;
@@ -613,11 +764,8 @@ fn build_pack_internal(tpl: &BuiltinPackTemplate) -> Result<(BuiltinPackSummary,
             sha256: sha,
             collection_ids: vec![tpl.collection_id.to_string()],
             tags: icon.tags.iter().map(|s| (*s).to_string()).collect(),
-            license: Some("MIT AND ISC".to_string()),
-            attribution: Some(
-                "3D Folder Base: FolderPainter (MIT); Glyph Path: Lucide/Feather (ISC/MIT)"
-                    .to_string(),
-            ),
+            license: Some(tpl.meta.license_id.to_string()),
+            attribution: Some(tpl.meta.icon_attribution.to_string()),
             preview: None,
         });
         icon_files.push((rel_path, ico_bytes));
@@ -637,16 +785,14 @@ fn build_pack_internal(tpl: &BuiltinPackTemplate) -> Result<(BuiltinPackSummary,
         description: tpl.description.to_string(),
         version: tpl.version.to_string(),
         author: PackAuthor {
-            name: "FolderPainter".to_string(),
-            url: Some("https://github.com/sizwinz/FolderPainter".to_string()),
+            name: tpl.meta.author_name.to_string(),
+            url: tpl.meta.author_url.map(str::to_string),
             email: None,
         },
         license: PackLicense {
-            id: "MIT AND ISC".to_string(),
+            id: tpl.meta.license_id.to_string(),
             text_file: Some("LICENSE".to_string()),
-            attribution:
-                "Folder Base: FolderPainter (MIT) | Symbol Geometry: Lucide/Feather (ISC/MIT)"
-                    .to_string(),
+            attribution: tpl.meta.pack_attribution.to_string(),
         },
         homepage: Some("https://github.com/sizwinz/FolderPainter".to_string()),
         preview: Some("preview.png".to_string()),
@@ -674,7 +820,7 @@ fn build_pack_internal(tpl: &BuiltinPackTemplate) -> Result<(BuiltinPackSummary,
 
         zw.start_file("LICENSE", opts)
             .map_err(|e| format!("Failed writing LICENSE to zip: {e}"))?;
-        zw.write_all(BUILTIN_DUAL_LICENSE_TEXT.as_bytes())
+        zw.write_all(tpl.meta.license_text.as_bytes())
             .map_err(|e| format!("Failed writing LICENSE bytes: {e}"))?;
 
         zw.start_file("preview.png", opts)
@@ -697,10 +843,9 @@ fn build_pack_internal(tpl: &BuiltinPackTemplate) -> Result<(BuiltinPackSummary,
         name: tpl.name.to_string(),
         description: tpl.description.to_string(),
         version: tpl.version.to_string(),
-        author_name: "FolderPainter".to_string(),
-        license_id: "MIT AND ISC".to_string(),
-        attribution: "Folder Base: FolderPainter (MIT) | Symbol Geometry: Lucide/Feather (ISC/MIT)"
-            .to_string(),
+        author_name: tpl.meta.author_name.to_string(),
+        license_id: tpl.meta.license_id.to_string(),
+        attribution: tpl.meta.pack_attribution.to_string(),
         tags: tpl.tags.iter().map(|s| (*s).to_string()).collect(),
         icon_count: tpl.icons.len(),
         preview_data_url,
