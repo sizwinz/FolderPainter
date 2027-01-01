@@ -1968,6 +1968,7 @@ impl Studio {
                 Ok((items, b.collections()?, mask))
             },
             move |this, (items, collections, starter_mask), _| {
+                let filters_scroll = this.library.filters_scroll.clone();
                 let scroll = if this.library.filter == filter {
                     this.library.scroll.clone()
                 } else {
@@ -1980,6 +1981,7 @@ impl Studio {
                     starter_mask,
                     collections,
                     filter,
+                    filters_scroll,
                     scroll,
                     previews,
                     loading_previews,

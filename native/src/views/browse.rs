@@ -1,5 +1,19 @@
 use super::*;
 
+const FILTER_TAB_HEIGHT: f32 = 32.;
+const FILTER_TAB_GAP: f32 = 5.;
+
+fn library_filter_row_max_height(viewport_height: f32) -> f32 {
+    let rows = if viewport_height >= 720. {
+        4.
+    } else if viewport_height >= 580. {
+        3.
+    } else {
+        2.
+    };
+    rows * FILTER_TAB_HEIGHT + (rows - 1.) * FILTER_TAB_GAP
+}
+
 impl Studio {
     pub(super) fn library_view(&self, pane_width: f32, height: f32, cx: &Context<Self>) -> Div {
         let lib = &self.library;
@@ -21,7 +35,7 @@ impl Studio {
         let thumb = self.thumb_size();
         let columns = saved_grid::columns_for_pane(pane_width, thumb);
         let item_count = items.len();
-        let mut filters = row().flex_wrap().gap(px(5.));
+        let mut filters = row().w_full().flex_wrap().gap(px(FILTER_TAB_GAP));
         for (id, title, filter) in [
             ("all", "All", Filter::All),
             ("stars", "Favorites", Filter::Favorites),
@@ -40,6 +54,7 @@ impl Studio {
                     },
                     true,
                 )
+                .h(px(FILTER_TAB_HEIGHT))
                 .aria_selected(lib.filter == filter),
             );
         }
@@ -48,11 +63,12 @@ impl Studio {
                 continue;
             };
             let f = Filter::Collection(c.id.clone());
+            let tab_label = format!("{} · {count}", c.name);
             filters = filters.child(
                 self.button(
                     cx,
                     ("collection", i),
-                    format!("{} · {count}", c.name),
+                    tab_label.clone(),
                     Cmd::Filter(f.clone()),
                     if lib.filter == f {
                         Style::Active
@@ -61,19 +77,24 @@ impl Studio {
                     },
                     true,
                 )
+                .h(px(FILTER_TAB_HEIGHT))
                 .max_w(px(205.))
                 .overflow_hidden()
+                .tooltip(super::symbols_grid::caption(tab_label, t))
                 .aria_selected(lib.filter == f),
             );
         }
-        filters = filters.child(self.button(
-            cx,
-            "collection-create",
-            self.tr("New collection…"),
-            Cmd::BeginLibraryEdit(crate::library_admin::Begin::NewCollection),
-            Style::Normal,
-            true,
-        ));
+        let new_collection_button = self
+            .button(
+                cx,
+                "collection-create",
+                self.tr("New collection…"),
+                Cmd::BeginLibraryEdit(crate::library_admin::Begin::NewCollection),
+                Style::Normal,
+                true,
+            )
+            .h(px(FILTER_TAB_HEIGHT));
+        let max_filter_h = library_filter_row_max_height(height);
         // GPUI asks only for the rows intersecting the viewport. Keep decoded
         // previews keyed by (id, sha256) and decode asynchronously off the UI thread.
         let list = gpui::uniform_list(
@@ -308,17 +329,34 @@ impl Studio {
             .child(
                 row()
                     .flex_none()
+                    .w_full()
                     .justify_between()
+                    .items_start()
+                    .flex_wrap()
                     .gap(px(8.))
-                    .child(
+                    .child(grid_scrollbar::bounded_viewport(
                         div()
                             .id("library-filters-scroll")
                             .flex_1()
                             .min_w_0()
-                            .overflow_x_scroll()
-                            .child(filters.flex_nowrap()),
-                    )
-                    .child(self.library_controls(cx, columns, all_ids.clone())),
+                            .max_h(px(max_filter_h))
+                            .overflow_y_scroll()
+                            .track_scroll(&lib.filters_scroll)
+                            .child(filters),
+                        lib.filters_scroll.clone(),
+                        "library-filters-scrollbar",
+                        220.,
+                        max_filter_h,
+                        t,
+                    ))
+                    .child(
+                        row()
+                            .flex_none()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(new_collection_button)
+                            .child(self.library_controls(cx, columns, all_ids.clone())),
+                    ),
             )
             .when_some(selected_pack_icon, |el, (idx, icon)| {
                 el.child(
@@ -1596,5 +1634,12 @@ mod explorer_label_tests {
             classic_surface_label(ClassicSurface::NeedsRepair),
             "Needs repair"
         );
+    }
+
+    #[test]
+    fn library_filter_bar_caps_wrapped_rows_by_viewport_height() {
+        assert_eq!(library_filter_row_max_height(520.), 69.);
+        assert_eq!(library_filter_row_max_height(640.), 106.);
+        assert_eq!(library_filter_row_max_height(746.), 143.);
     }
 }

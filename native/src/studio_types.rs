@@ -204,6 +204,7 @@ pub(super) struct Library {
     pub(super) starter_mask: saved_workspace::StarterMask,
     pub(super) collections: Vec<LibraryCollection>,
     pub(super) filter: Filter,
+    pub(super) filters_scroll: gpui::ScrollHandle,
     pub(super) scroll: gpui::UniformListScrollHandle,
     pub(super) previews: std::collections::HashMap<String, Option<Picture>>,
     pub(super) loading_previews: std::collections::HashSet<String>,

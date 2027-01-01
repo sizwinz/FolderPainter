@@ -16,12 +16,7 @@ fn scroll_to(handle: &ScrollHandle, offset: f32, window: &mut Window) {
     }
 }
 
-pub(super) fn viewport(
-    list: impl IntoElement,
-    handle: ScrollHandle,
-    id: &'static str,
-    theme: Theme,
-) -> Div {
+fn scrollbar_rail(handle: ScrollHandle, id: &'static str, theme: Theme) -> Stateful<Div> {
     let for_paint = handle.clone();
     let rail = canvas(
         move |b, w, cx| {
@@ -110,24 +105,50 @@ pub(super) fn viewport(
         },
     )
     .size_full();
-    let wheel = handle;
+    div()
+        .id(id)
+        .w(px(GUTTER))
+        .flex_none()
+        .on_scroll(move |e, w, cx| {
+            let y = e.delta.pixel_delta(w.line_height()).y;
+            scroll_to(&handle, -f32::from(handle.offset().y + y), w);
+            cx.stop_propagation();
+        })
+        .child(rail)
+}
+
+pub(super) fn viewport(
+    list: impl IntoElement,
+    handle: ScrollHandle,
+    id: &'static str,
+    theme: Theme,
+) -> Div {
     row()
         .flex_1()
         .min_h_0()
         .overflow_hidden()
         .gap(px(0.))
         .child(list)
-        .child(
-            div()
-                .id(id)
-                .h_full()
-                .w(px(GUTTER))
-                .flex_none()
-                .on_scroll(move |e, w, cx| {
-                    let y = e.delta.pixel_delta(w.line_height()).y;
-                    scroll_to(&wheel, -f32::from(wheel.offset().y + y), w);
-                    cx.stop_propagation();
-                })
-                .child(rail),
-        )
+        .child(scrollbar_rail(handle, id, theme).h_full())
+}
+
+pub(super) fn bounded_viewport(
+    content: impl IntoElement,
+    handle: ScrollHandle,
+    id: &'static str,
+    min_width: f32,
+    max_height: f32,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .flex_1()
+        .min_w(px(min_width))
+        .max_h(px(max_height))
+        .overflow_hidden()
+        .gap(px(0.))
+        .child(content)
+        .child(scrollbar_rail(handle, id, theme))
 }
