@@ -259,13 +259,15 @@ impl Studio {
                             ),
                     ),
             )
-            .child(
+            .child(grid_scrollbar::viewport(
                 column()
                     .id(("destination-page", page))
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(16.))
+                    .track_scroll(&self.ui_scrolls.folder_drawer)
+                    .pl(px(16.))
                     .pb(px(12.))
                     .gap(px(10.))
                     .when(pages > 1, |el| {
@@ -279,7 +281,10 @@ impl Studio {
                         .text_size(px(11.5))
                         .whitespace_normal(),
                     ),
-            )
+                self.ui_scrolls.folder_drawer.clone(),
+                "folder-drawer-scrollbar",
+                t,
+            ))
             .child(self.divider())
             .child({
                 let can_paint = self.can_change() && self.preview_ready() && !self.showing_before;

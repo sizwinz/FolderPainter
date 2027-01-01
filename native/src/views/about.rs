@@ -43,13 +43,26 @@ fn notices() -> String {
 
 use folderpainter_core::updater::{
     AvailableUpdate, BundleKind, DEFAULT_UPDATE_ENDPOINT, InstallChannel, MsiLanguage,
-    VerifiedUpdate, detect_install_channel, download_verified_update, evaluate_manifest_update,
-    fetch_update_manifest,
+    VerifiedUpdate, Version, detect_install_channel, download_verified_update,
+    evaluate_manifest_update, fetch_update_manifest, verify_local_update,
 };
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    Downloading(Version),
+    Ready {
+        version: Version,
+        path: PathBuf,
+    },
+    Failed(String),
+}
 
 fn cached_install_channel(portable: bool) -> InstallChannel {
     if portable {
@@ -117,6 +130,69 @@ fn update_route(channel: InstallChannel, update: &AvailableUpdate) -> UpdateRout
 
 pub(super) fn should_auto_check_updates(settings: &LibrarySettings, already_checked: bool) -> bool {
     !already_checked && settings.auto_check_updates && !settings.disable_all_online_providers
+}
+
+fn should_auto_download_update(
+    settings: &LibrarySettings,
+    channel: InstallChannel,
+    update: &AvailableUpdate,
+    state: &UpdateState,
+) -> bool {
+    settings.auto_check_updates
+        && !settings.disable_all_online_providers
+        && update_route(channel, update) == UpdateRoute::DownloadNsis
+        && !matches!(state, UpdateState::Downloading(v) if *v == update.version)
+        && !matches!(state, UpdateState::Ready { version, .. } if *version == update.version)
+}
+
+fn remove_staged_update(path: &Path) {
+    let _ = fs::remove_file(path);
+    if let Some(parent) = path.parent()
+        && parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("folderpainter-update-"))
+    {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+fn is_update_notice(notice: &Notice) -> bool {
+    match notice {
+        Notice::Quiet => true,
+        Notice::Good(msg) | Notice::Hint(msg) => {
+            msg.starts_with("Update available:")
+                || msg.starts_with("Downloading and verifying FolderPainter v")
+                || msg.starts_with("Update ready:")
+                || msg.starts_with("FolderPainter v")
+        }
+        Notice::Warn(_) | Notice::Conflict(_) => false,
+    }
+}
+
+fn verify_or_download_installer(
+    update: &AvailableUpdate,
+    staged: Option<PathBuf>,
+    offline_locked: bool,
+) -> Result<(PathBuf, bool), String> {
+    if let Some(path) = staged {
+        match File::open(&path) {
+            Ok(file) => match verify_local_update(file, update, BundleKind::Nsis) {
+                Ok(_) => return Ok((path, false)),
+                Err(err) => {
+                    remove_staged_update(&path);
+                    return Err(format!(
+                        "Refusing to launch staged installer after failed signature check: {err}"
+                    ));
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("Failed to open staged installer: {err}")),
+        }
+    }
+    let verified = download_verified_update(update, BundleKind::Nsis, offline_locked)?;
+    let path = stage_verified_installer(&verified)?;
+    Ok((path, true))
 }
 
 fn check_latest_update(
@@ -243,6 +319,7 @@ impl AboutAction {
                     return;
                 }
                 let portable = studio.is_portable_app();
+                studio.update_state = UpdateState::Checking;
                 studio.busy = Some(i18n::translate(lang, "Checking…"));
                 cx.notify();
                 let job = cx.background_spawn(async move {
@@ -252,18 +329,37 @@ impl AboutAction {
                     let result = job.await;
                     let _ = this.update(cx, |this, cx| {
                         this.busy = None;
+                        if this.settings.disable_all_online_providers {
+                            this.update_state = UpdateState::Idle;
+                            cx.notify();
+                            return;
+                        }
                         match result {
                             Ok(Some(update)) => {
                                 let ver = update.version.to_string();
-                                this.available_update = Some(update);
+                                this.available_update = Some(update.clone());
                                 this.notice =
                                     Notice::Good(format!("FolderPainter v{ver} is available."));
+                                let channel = cached_install_channel(this.is_portable_app());
+                                if should_auto_download_update(
+                                    &this.settings,
+                                    channel,
+                                    &update,
+                                    &this.update_state,
+                                ) {
+                                    this.start_background_update_download(update, cx);
+                                } else {
+                                    this.update_state = UpdateState::Idle;
+                                }
                             }
                             Ok(None) => {
+                                this.clear_staged_update();
                                 this.available_update = None;
+                                this.update_state = UpdateState::Idle;
                                 this.notice = format_update_notice(this.language(), Ok(None));
                             }
                             Err(err) => {
+                                this.update_state = UpdateState::Idle;
                                 this.notice = format_update_notice(this.language(), Err(err));
                             }
                         }
@@ -286,8 +382,20 @@ impl AboutAction {
                     }
                     UpdateRoute::DownloadNsis => {}
                 }
+                let ver = update.version.clone();
+                if matches!(&studio.update_state, UpdateState::Downloading(v) if *v == ver) {
+                    studio.notice = Notice::Hint(format!(
+                        "Already downloading and verifying FolderPainter v{ver}…"
+                    ));
+                    cx.notify();
+                    return;
+                }
+                let staged = match &studio.update_state {
+                    UpdateState::Ready { version, path } if *version == ver => Some(path.clone()),
+                    _ => None,
+                };
                 let lang = studio.language();
-                if studio.settings.disable_all_online_providers {
+                if staged.is_none() && studio.settings.disable_all_online_providers {
                     studio.notice = Notice::Warn(
                         i18n::translate(
                             lang,
@@ -298,26 +406,36 @@ impl AboutAction {
                     cx.notify();
                     return;
                 }
-                let ver = update.version.to_string();
-                studio.busy = Some("Downloading update…");
+                let offline_locked = studio.settings.disable_all_online_providers;
+                studio.busy = Some(if staged.is_some() {
+                    "Verifying update…"
+                } else {
+                    "Downloading update…"
+                });
                 cx.notify();
                 let job = cx.background_spawn(async move {
-                    let verified = download_verified_update(&update, BundleKind::Nsis, false)?;
-                    let path = stage_verified_installer(&verified)?;
+                    let (path, _redownloaded) =
+                        verify_or_download_installer(&update, staged, offline_locked)?;
                     Command::new(&path)
                         .spawn()
                         .map_err(|e| format!("Failed to launch installer: {e}"))?;
-                    Ok::<_, String>(())
+                    Ok::<_, String>(path)
                 });
                 cx.spawn(async move |this, cx| {
                     let result = job.await;
                     let _ = this.update(cx, |this, cx| {
                         this.busy = None;
                         this.notice = match result {
-                            Ok(()) => Notice::Good(format!(
-                                "Launching FolderPainter v{ver} installer. Close FolderPainter if prompted."
-                            )),
-                            Err(err) => Notice::Warn(err),
+                            Ok(path) => {
+                                this.update_state = UpdateState::Ready { version: ver.clone(), path };
+                                Notice::Good(format!(
+                                    "Launching FolderPainter v{ver} installer. Close FolderPainter if prompted."
+                                ))
+                            }
+                            Err(err) => {
+                                this.update_state = UpdateState::Failed(err.clone());
+                                Notice::Warn(err)
+                            }
                         };
                         cx.notify();
                     });
@@ -332,28 +450,124 @@ impl AboutAction {
 }
 
 impl Studio {
+    fn clear_staged_update(&mut self) {
+        if let UpdateState::Ready { path, .. } = &self.update_state {
+            remove_staged_update(path);
+        }
+    }
+
+    fn set_update_notice(&mut self, next: Notice) {
+        if is_update_notice(&self.notice) {
+            self.notice = next;
+        }
+    }
+
+    fn start_background_update_download(
+        &mut self,
+        update: AvailableUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        let channel = cached_install_channel(self.is_portable_app());
+        if !should_auto_download_update(&self.settings, channel, &update, &self.update_state) {
+            return;
+        }
+        self.clear_staged_update();
+        let ver = update.version.clone();
+        self.update_state = UpdateState::Downloading(ver.clone());
+        self.set_update_notice(Notice::Hint(format!(
+            "Downloading and verifying FolderPainter v{ver}…"
+        )));
+        let job = cx.background_spawn(async move {
+            let verified = download_verified_update(&update, BundleKind::Nsis, false)?;
+            stage_verified_installer(&verified)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let still_current = !this.settings.disable_all_online_providers
+                    && this
+                        .available_update
+                        .as_ref()
+                        .is_some_and(|u| u.version == ver);
+                match result {
+                    Ok(path) if still_current => {
+                        this.update_state = UpdateState::Ready {
+                            version: ver.clone(),
+                            path,
+                        };
+                        this.set_update_notice(Notice::Good(format!(
+                            "Update ready: FolderPainter v{ver} (verified). Open Settings -> About to install."
+                        )));
+                    }
+                    Ok(path) => {
+                        remove_staged_update(&path);
+                        if matches!(&this.update_state, UpdateState::Downloading(v) if *v == ver) {
+                            this.update_state = UpdateState::Idle;
+                        }
+                    }
+                    Err(err) => {
+                        if matches!(&this.update_state, UpdateState::Downloading(v) if *v == ver) {
+                            this.update_state = UpdateState::Failed(err.clone());
+                            this.set_update_notice(Notice::Warn(format!(
+                                "Update v{ver} failed to download or verify: {err}"
+                            )));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn auto_check_updates(&mut self, cx: &mut Context<Self>) {
         if !should_auto_check_updates(&self.settings, self.update_checked_startup) {
             return;
         }
         self.update_checked_startup = true;
+        self.update_state = UpdateState::Checking;
         let portable = self.is_portable_app();
         let job = cx.background_spawn(async move {
             check_latest_update(false, cached_install_channel(portable))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Some(update)) = job.await {
-                let _ = this.update(cx, |this, cx| {
-                    let ver = update.version.to_string();
-                    this.available_update = Some(update);
-                    if matches!(this.notice, Notice::Quiet) {
-                        this.notice = Notice::Good(format!(
-                            "Update available: FolderPainter v{ver} (Settings -> About)."
-                        ));
-                    }
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.settings.disable_all_online_providers {
+                    this.update_state = UpdateState::Idle;
                     cx.notify();
-                });
-            }
+                    return;
+                }
+                match result {
+                    Ok(Some(update)) => {
+                        let ver = update.version.to_string();
+                        this.available_update = Some(update.clone());
+                        let channel = cached_install_channel(this.is_portable_app());
+                        if should_auto_download_update(
+                            &this.settings,
+                            channel,
+                            &update,
+                            &this.update_state,
+                        ) {
+                            this.start_background_update_download(update, cx);
+                        } else {
+                            this.update_state = UpdateState::Idle;
+                            this.set_update_notice(Notice::Good(format!(
+                                "Update available: FolderPainter v{ver} (Settings -> About)."
+                            )));
+                        }
+                    }
+                    Ok(None) => {
+                        this.clear_staged_update();
+                        this.available_update = None;
+                        this.update_state = UpdateState::Idle;
+                    }
+                    Err(_) => {
+                        this.update_state = UpdateState::Idle;
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -364,7 +578,30 @@ impl Studio {
         let update_label = self
             .available_update
             .as_ref()
-            .map(|u| format!("Update to v{}", u.version));
+            .map(|u| match &self.update_state {
+                UpdateState::Ready { version, .. } if *version == u.version => {
+                    format!("Install verified v{}", u.version)
+                }
+                UpdateState::Downloading(version) if *version == u.version => {
+                    format!("Downloading v{}…", u.version)
+                }
+                _ => format!("Update to v{}", u.version),
+            });
+        let update_status = match &self.update_state {
+            UpdateState::Idle => None,
+            UpdateState::Checking => Some(("Checking for updates…".to_owned(), t.dim)),
+            UpdateState::Downloading(ver) => Some((
+                format!("Downloading and verifying FolderPainter v{ver}…"),
+                t.dim,
+            )),
+            UpdateState::Ready { version, .. } => Some((
+                format!(
+                    "FolderPainter v{version} downloaded and signature verified. Ready to install."
+                ),
+                t.accent,
+            )),
+            UpdateState::Failed(err) => Some((err.clone(), t.warning)),
+        };
         let control = |action: AboutAction| {
             let (id, name, accessible, external, primary) = match action {
                 AboutAction::Copy => (
@@ -394,16 +631,22 @@ impl Studio {
                         .unwrap_or_else(|| "Update now".to_owned());
                     let channel = cached_install_channel(self.is_portable_app());
                     let external = !matches!(channel, InstallChannel::Nsis);
-                    let accessible = match channel {
-                        InstallChannel::Nsis => {
+                    let accessible = match (channel, &self.update_state) {
+                        (InstallChannel::Nsis, UpdateState::Ready { .. }) => {
+                            format!("{text} (signature already verified; runs NSIS installer)")
+                        }
+                        (InstallChannel::Nsis, UpdateState::Downloading(_)) => {
+                            format!("{text} (verifying signature after download)")
+                        }
+                        (InstallChannel::Nsis, _) => {
                             format!(
                                 "{text} (downloads, verifies signature, and runs NSIS installer)"
                             )
                         }
-                        InstallChannel::Msi { .. } => {
+                        (InstallChannel::Msi { .. }, _) => {
                             format!("{text} (opens matching MSI download)")
                         }
-                        InstallChannel::Portable | InstallChannel::Unknown => {
+                        (InstallChannel::Portable | InstallChannel::Unknown, _) => {
                             format!("{text} (opens Releases page)")
                         }
                     };
@@ -540,6 +783,14 @@ impl Studio {
                             )
                             .h(px(30.)),
                         ),
+                )
+            })
+            .when_some(update_status, |el, (msg, color)| {
+                el.child(
+                    self.hint(msg)
+                        .text_size(px(12.5))
+                        .text_color(rgb(color))
+                        .whitespace_normal(),
                 )
             })
             .child(
@@ -679,6 +930,74 @@ mod tests {
         assert!(matches!(
             update_route(InstallChannel::Unknown, &nsis_update),
             UpdateRoute::OpenUrl { url, .. } if url == RELEASES_PAGE
+        ));
+    }
+
+    #[test]
+    fn auto_download_gate_requires_online_nsis_and_skips_active_or_ready_version() {
+        let ver = folderpainter_core::updater::Version::new(0, 6, 3);
+        let nsis_update = AvailableUpdate {
+            version: ver.clone(),
+            target: "windows-x86_64".into(),
+            url: "https://github.com/sizwinz/FolderPainter/releases/download/v0.6.3/FolderPainter_0.6.3_x64-setup.exe".into(),
+            signature: "sig".into(),
+            notes: None,
+            pub_date: None,
+        };
+        let msi_update = AvailableUpdate {
+            target: "windows-x86_64-msi".into(),
+            url: "https://github.com/sizwinz/FolderPainter/releases/download/v0.6.3/FolderPainter_0.6.3_x64_en-US.msi".into(),
+            ..nsis_update.clone()
+        };
+        let mut settings = LibrarySettings::default();
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Nsis,
+            &nsis_update,
+            &UpdateState::Idle,
+        ));
+        settings.disable_all_online_providers = false;
+        assert!(should_auto_download_update(
+            &settings,
+            InstallChannel::Nsis,
+            &nsis_update,
+            &UpdateState::Idle,
+        ));
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Msi {
+                language: MsiLanguage::EnUs
+            },
+            &msi_update,
+            &UpdateState::Idle,
+        ));
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Portable,
+            &nsis_update,
+            &UpdateState::Idle,
+        ));
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Nsis,
+            &nsis_update,
+            &UpdateState::Downloading(ver.clone()),
+        ));
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Nsis,
+            &nsis_update,
+            &UpdateState::Ready {
+                version: ver,
+                path: PathBuf::from("C:/temp/setup.exe"),
+            },
+        ));
+        settings.auto_check_updates = false;
+        assert!(!should_auto_download_update(
+            &settings,
+            InstallChannel::Nsis,
+            &nsis_update,
+            &UpdateState::Idle,
         ));
     }
 }

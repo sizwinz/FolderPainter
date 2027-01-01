@@ -1145,16 +1145,31 @@ impl Studio {
             .overflow_hidden()
             .child(title)
             .child(self.divider())
-            .child(
+            .child(if compact {
                 column()
                     .id(format!("fields-{create}-{:?}", self.layer))
                     .w_full()
                     .min_w_0()
                     .min_h_0()
-                    .when(!compact, |e| e.flex_1().overflow_y_scroll())
-                    .when(compact, |e| e.flex_none())
-                    .child(fields),
-            )
+                    .flex_none()
+                    .child(fields)
+                    .into_any_element()
+            } else {
+                grid_scrollbar::viewport(
+                    column()
+                        .id(format!("fields-{create}-{:?}", self.layer))
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.ui_scrolls.inspector_fields)
+                        .child(fields),
+                    self.ui_scrolls.inspector_fields.clone(),
+                    "inspector-fields-scrollbar",
+                    self.theme,
+                )
+                .into_any_element()
+            })
             .child(self.divider())
             .child({
                 let origin = self.edit_origin.as_ref().filter(|_| create);

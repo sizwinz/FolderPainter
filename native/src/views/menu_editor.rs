@@ -53,43 +53,48 @@ impl Studio {
                        value: usize,
                        min: usize,
                        max: usize| {
-            row().justify_between().child(self.hint(caption)).child(
-                row()
-                    .flex_none()
-                    .gap(px(6.))
-                    .child(
-                        menu_btn(
-                            format!("{id_prefix}-dec").into(),
-                            "-".into(),
-                            Action::StepLimit(kind, -1),
-                            Style::Normal,
-                            value > min,
+            row()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(self.hint(caption).min_w_0())
+                .child(
+                    row()
+                        .flex_none()
+                        .gap(px(6.))
+                        .child(
+                            menu_btn(
+                                format!("{id_prefix}-dec").into(),
+                                "-".into(),
+                                Action::StepLimit(kind, -1),
+                                Style::Normal,
+                                value > min,
+                            )
+                            .w(px(28.))
+                            .h(px(28.))
+                            .px(px(0.)),
                         )
-                        .w(px(28.))
-                        .h(px(28.))
-                        .px(px(0.)),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(26.))
-                            .text_center()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(value.to_string()),
-                    )
-                    .child(
-                        menu_btn(
-                            format!("{id_prefix}-inc").into(),
-                            "+".into(),
-                            Action::StepLimit(kind, 1),
-                            Style::Normal,
-                            value < max,
+                        .child(
+                            div()
+                                .min_w(px(26.))
+                                .text_center()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value.to_string()),
                         )
-                        .w(px(28.))
-                        .h(px(28.))
-                        .px(px(0.)),
-                    ),
-            )
+                        .child(
+                            menu_btn(
+                                format!("{id_prefix}-inc").into(),
+                                "+".into(),
+                                Action::StepLimit(kind, 1),
+                                Style::Normal,
+                                value < max,
+                            )
+                            .w(px(28.))
+                            .h(px(28.))
+                            .px(px(0.)),
+                        ),
+                )
         };
 
         let mut sections = column().gap(px(8.));
@@ -105,6 +110,7 @@ impl Studio {
                 .child(
                     row()
                         .justify_between()
+                        .flex_wrap()
                         .gap(px(8.))
                         .child(
                             self.action(
@@ -116,6 +122,7 @@ impl Studio {
                             )
                             .flex()
                             .flex_1()
+                            .min_w(px(140.))
                             .items_center()
                             .gap(px(8.))
                             .px(px(4.))
@@ -141,6 +148,9 @@ impl Studio {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(sec.label.clone()),
@@ -233,6 +243,7 @@ impl Studio {
                             } else {
                                 row()
                                     .justify_between()
+                                    .flex_wrap()
                                     .gap(px(6.))
                                     .px(px(8.))
                                     .py(px(4.))
@@ -241,7 +252,7 @@ impl Studio {
                                     .child(
                                         row()
                                             .flex_1()
-                                            .min_w_0()
+                                            .min_w(px(140.))
                                             .gap(px(8.))
                                             .when_some(
                                                 icon.and_then(|i| {
@@ -278,6 +289,7 @@ impl Studio {
                                     .child(
                                         row()
                                             .flex_none()
+                                            .flex_wrap()
                                             .gap(px(4.))
                                             .child(
                                                 menu_btn(
@@ -401,12 +413,20 @@ impl Studio {
                                     .text_size(px(12.))
                                     .into_any_element()
                             } else {
-                                div()
-                                    .id("menu-editor-unpinned-scroll")
-                                    .max_h(px(164.))
-                                    .overflow_y_scroll()
-                                    .child(tiles)
-                                    .into_any_element()
+                                grid_scrollbar::capped_viewport(
+                                    div()
+                                        .id("menu-editor-unpinned-scroll")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.ui_scrolls.menu_unpinned)
+                                        .child(tiles),
+                                    self.ui_scrolls.menu_unpinned.clone(),
+                                    "menu-editor-unpinned-scrollbar",
+                                    px(164.).into(),
+                                    t,
+                                )
+                                .into_any_element()
                             });
                     }
                 }
@@ -556,7 +576,14 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(label("Customize right-click menu").font_weight(FontWeight::SEMIBOLD))
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        label("Customize right-click menu")
+                            .min_w_0()
+                            .whitespace_normal()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(
                         menu_btn(
                             "menu-editor-close".into(),

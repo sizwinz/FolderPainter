@@ -123,7 +123,10 @@ pub(super) fn viewport(
     id: &'static str,
     theme: Theme,
 ) -> Div {
-    row()
+    div()
+        .flex()
+        .flex_row()
+        .items_stretch()
         .flex_1()
         .min_h_0()
         .overflow_hidden()
@@ -151,4 +154,112 @@ pub(super) fn bounded_viewport(
         .gap(px(0.))
         .child(content)
         .child(scrollbar_rail(handle, id, theme))
+}
+
+pub(super) fn capped_viewport(
+    content: impl IntoElement,
+    handle: ScrollHandle,
+    id: &'static str,
+    max_height: gpui::Length,
+    theme: Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .flex_none()
+        .w_full()
+        .max_h(max_height)
+        .overflow_hidden()
+        .gap(px(0.))
+        .child(content)
+        .child(scrollbar_rail(handle, id, theme))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_view_vertical_scroller_has_a_tracked_scrollbar_handle() {
+        let views_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views");
+        let mut files = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views.rs")];
+        for entry in std::fs::read_dir(views_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("grid_scrollbar.rs")
+            {
+                files.push(path);
+            }
+        }
+        let mut missing = Vec::new();
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains(".overflow_y_scroll()") {
+                    let end = (i + 3).min(lines.len());
+                    let start = i.saturating_sub(2);
+                    if !lines[start..end]
+                        .iter()
+                        .any(|l| l.contains(".track_scroll("))
+                    {
+                        missing.push(format!(
+                            "{}:{}",
+                            path.file_name().unwrap().to_string_lossy(),
+                            i + 1
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "overflow_y_scroll() without track_scroll() / scrollbar rail: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn scrollbar_viewports_stretch_vertically_and_avoid_nested_max_h() {
+        let self_src = include_str!("grid_scrollbar.rs");
+        let viewport_fn = self_src
+            .split("pub(super) fn viewport(")
+            .nth(1)
+            .and_then(|s| s.split("pub(super) fn bounded_viewport(").next())
+            .unwrap();
+        assert!(
+            viewport_fn.contains(".items_stretch()")
+                && viewport_fn.lines().all(|l| l.trim() != "row()"),
+            "viewport() must use items_stretch() instead of row() (which centers vertically)"
+        );
+
+        let views_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views");
+        let mut nested = Vec::new();
+        for entry in std::fs::read_dir(views_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || path.file_name().and_then(|n| n.to_str()) == Some("grid_scrollbar.rs")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if line.contains("grid_scrollbar::capped_viewport(")
+                    || line.contains("grid_scrollbar::bounded_viewport(")
+                {
+                    let end = (i + 10).min(lines.len());
+                    if lines[i + 1..end].iter().any(|l| l.contains(".max_h(")) {
+                        nested.push(format!(
+                            "{}:{}",
+                            path.file_name().unwrap().to_string_lossy(),
+                            i + 1
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            nested.is_empty(),
+            "nested .max_h() inside capped_viewport()/bounded_viewport() clamps inner content twice: {nested:?}"
+        );
+    }
 }

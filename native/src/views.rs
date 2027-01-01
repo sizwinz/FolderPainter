@@ -9,7 +9,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc};
 
-mod about;
+pub(super) mod about;
 mod browse;
 mod community_gallery;
 pub(super) mod folder_list;
@@ -326,6 +326,8 @@ impl Studio {
         }
         row()
             .flex_none()
+            .flex_wrap()
+            .gap(px(6.))
             .py(px(7.))
             .px(px(12.))
             .bg(rgb(t.surface))
@@ -336,7 +338,7 @@ impl Studio {
                 self.hint(text.clone())
                     .text_color(rgb(ink))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(120.))
                     .line_clamp(2),
             )
             .when_some(
@@ -619,11 +621,16 @@ impl Render for Studio {
             center_col = center_col.child(self.toolbar(cx, width, true));
         }
         let content_body = if compact {
-            column()
+            let body = column()
                 .id(format!("compact-{panel_key}"))
-                .size_full()
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .when(pinned_grid, |el| el.overflow_hidden())
-                .when(!pinned_grid, |el| el.overflow_y_scroll())
+                .when(!pinned_grid, |el| {
+                    el.overflow_y_scroll()
+                        .track_scroll(&self.ui_scrolls.main_pane)
+                })
                 .pb(px(12.))
                 .when(painting || browsing, |el| {
                     if pinned_grid && height < 600. {
@@ -632,7 +639,18 @@ impl Render for Studio {
                         el.child(self.compact_stage(cx))
                     }
                 })
-                .child(panel(self.page))
+                .child(panel(self.page));
+            if pinned_grid {
+                body.into_any_element()
+            } else {
+                grid_scrollbar::viewport(
+                    body,
+                    self.ui_scrolls.main_pane.clone(),
+                    "main-pane-scrollbar",
+                    t,
+                )
+                .into_any_element()
+            }
         } else if create_desktop {
             column()
                 .id("create-canvas-stage")
@@ -641,36 +659,60 @@ impl Render for Studio {
                 .w_full()
                 .overflow_hidden()
                 .child(self.create_canvas_pane(cx, center_w, height))
+                .into_any_element()
         } else if painting || browsing {
-            column()
+            let body = column()
                 .id(format!("list-{panel_key}"))
                 .flex_1()
+                .min_w_0()
                 .h_full()
-                .w_full()
                 .when(pinned_grid, |el| el.overflow_hidden())
-                .when(!pinned_grid, |el| el.overflow_y_scroll())
-                .child(panel(self.page))
-        } else {
-            column()
-                .id(format!(
-                    "page-{}-{:?}",
-                    self.page.name(),
-                    self.results.as_ref().map(|r| r.page)
-                ))
-                .size_full()
-                .overflow_y_scroll()
-                .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(if self.page == Page::Settings {
-                            720.
-                        } else {
-                            990.
-                        }))
-                        .flex_none()
-                        .child(panel(self.page)),
+                .when(!pinned_grid, |el| {
+                    el.overflow_y_scroll()
+                        .track_scroll(&self.ui_scrolls.main_pane)
+                })
+                .child(panel(self.page));
+            if pinned_grid {
+                body.into_any_element()
+            } else {
+                grid_scrollbar::viewport(
+                    body,
+                    self.ui_scrolls.main_pane.clone(),
+                    "main-pane-scrollbar",
+                    t,
                 )
+                .into_any_element()
+            }
+        } else {
+            grid_scrollbar::viewport(
+                column()
+                    .id(format!(
+                        "page-{}-{:?}",
+                        self.page.name(),
+                        self.results.as_ref().map(|r| r.page)
+                    ))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.ui_scrolls.main_pane)
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(if self.page == Page::Settings {
+                                720.
+                            } else {
+                                990.
+                            }))
+                            .flex_none()
+                            .child(panel(self.page)),
+                    ),
+                self.ui_scrolls.main_pane.clone(),
+                "main-pane-scrollbar",
+                t,
+            )
+            .into_any_element()
         };
         if let Some(target) = &self.target
             && target.multiple()

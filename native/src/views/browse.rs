@@ -313,7 +313,9 @@ impl Studio {
             .child(
                 row()
                     .flex_none()
+                    .w_full()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(10.))
                     .child(
                         row()
@@ -323,8 +325,14 @@ impl Studio {
                             .child(self.hint(total_label)),
                     )
                     .child(div().flex_1().min_w(px(120.)).child(self.search.clone()))
-                    .child(self.thumb_size_selector(cx, "library-thumb"))
-                    .child(import_trigger),
+                    .child(
+                        row()
+                            .flex_none()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(self.thumb_size_selector(cx, "library-thumb"))
+                            .child(import_trigger),
+                    ),
             )
             .child(
                 row()
@@ -339,7 +347,6 @@ impl Studio {
                             .id("library-filters-scroll")
                             .flex_1()
                             .min_w_0()
-                            .max_h(px(max_filter_h))
                             .overflow_y_scroll()
                             .track_scroll(&lib.filters_scroll)
                             .child(filters),
@@ -1530,6 +1537,7 @@ impl Studio {
                     rows = rows.child(
                         row()
                             .justify_between()
+                            .flex_wrap()
                             .gap(px(12.))
                             .px(px(12.))
                             .py(px(9.))
@@ -1551,7 +1559,13 @@ impl Studio {
                                     .text_color(rgb(t.ink))
                                     .child(keys),
                             )
-                            .child(self.hint(desc).text_right().whitespace_normal()),
+                            .child(
+                                self.hint(desc)
+                                    .flex_1()
+                                    .min_w(px(140.))
+                                    .text_right()
+                                    .whitespace_normal(),
+                            ),
                     );
                 }
                 column()

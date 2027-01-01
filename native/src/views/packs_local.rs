@@ -268,6 +268,10 @@ impl Studio {
                 )
                 .max_w(px(200.))
                 .overflow_hidden()
+                .tooltip(super::symbols_grid::caption(
+                    collection.name.clone(),
+                    self.theme,
+                ))
                 .aria_selected(selected),
             );
         }

@@ -199,6 +199,21 @@ pub(super) enum Cmd {
 }
 
 #[derive(Default)]
+pub(super) struct UiScrolls {
+    pub(super) collection_modal: gpui::ScrollHandle,
+    pub(super) library_modal: gpui::ScrollHandle,
+    pub(super) review_modal: gpui::ScrollHandle,
+    pub(super) menu_unpinned: gpui::ScrollHandle,
+    pub(super) symbol_controls: gpui::ScrollHandle,
+    pub(super) community_controls: gpui::ScrollHandle,
+    pub(super) community_non_grid: gpui::ScrollHandle,
+    pub(super) short_details: gpui::ScrollHandle,
+    pub(super) folder_drawer: gpui::ScrollHandle,
+    pub(super) inspector_fields: gpui::ScrollHandle,
+    pub(super) main_pane: gpui::ScrollHandle,
+}
+
+#[derive(Default)]
 pub(super) struct Library {
     pub(super) icons: Vec<LibraryIconView>,
     pub(super) starter_mask: saved_workspace::StarterMask,

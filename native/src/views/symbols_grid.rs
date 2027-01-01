@@ -300,11 +300,22 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .overflow_hidden();
+        let max_controls_h: gpui::Length = gpui::relative(if short { 0.42 } else { 0.60 }).into();
+        let wrap_controls = |el: Stateful<Div>| {
+            grid_scrollbar::capped_viewport(
+                el,
+                self.ui_scrolls.symbol_controls.clone(),
+                "symbol-controls-scrollbar",
+                max_controls_h,
+                t,
+            )
+        };
         let mut controls = column()
             .id("symbol-grid-controls")
-            .flex_none()
-            .max_h(gpui::relative(if short { 0.42 } else { 0.60 }))
+            .flex_1()
+            .min_w_0()
             .overflow_y_scroll()
+            .track_scroll(&self.ui_scrolls.symbol_controls)
             .gap(px(11.))
             .child(
                 row()
@@ -353,7 +364,7 @@ impl Studio {
         }
         if s.task.is_some() && s.total == 0 {
             return shell
-                .child(controls)
+                .child(wrap_controls(controls))
                 .child(self.hint("Finding offline symbols…").py(px(21.)));
         }
         if let Some(err) = &s.error {
@@ -371,11 +382,11 @@ impl Studio {
                     )),
             );
             if s.total == 0 {
-                return shell.child(controls);
+                return shell.child(wrap_controls(controls));
             }
         }
         if s.total == 0 {
-            return shell.child(controls).child(
+            return shell.child(wrap_controls(controls)).child(
                 column()
                     .py(px(26.))
                     .items_center()
@@ -529,12 +540,14 @@ impl Studio {
                 cx.stop_propagation();
             }))
             .child(measured_grid);
-        shell.child(controls).child(grid_scrollbar::viewport(
-            grid,
-            s.scroll.clone(),
-            "offline-symbols-scrollbar",
-            t,
-        ))
+        shell
+            .child(wrap_controls(controls))
+            .child(grid_scrollbar::viewport(
+                grid,
+                s.scroll.clone(),
+                "offline-symbols-scrollbar",
+                t,
+            ))
     }
 
     fn symbol_options(&self, cx: &Context<Self>, selected: &Symbol) -> Div {

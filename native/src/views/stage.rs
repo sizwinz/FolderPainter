@@ -1075,14 +1075,20 @@ impl Studio {
                 } else {
                     self.sample_tools(cx)
                 };
-                el.child(
+                el.child(grid_scrollbar::capped_viewport(
                     div()
                         .id("short-grid-preview-details")
-                        .max_h(px(74.))
+                        .flex_1()
+                        .min_w_0()
                         .overflow_y_scroll()
-                        .px(px(14.))
+                        .track_scroll(&self.ui_scrolls.short_details)
+                        .pl(px(14.))
                         .child(controls),
-                )
+                    self.ui_scrolls.short_details.clone(),
+                    "short-details-scrollbar",
+                    px(74.).into(),
+                    t,
+                ))
             })
     }
 

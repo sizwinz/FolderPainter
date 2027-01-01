@@ -98,6 +98,7 @@ struct Studio {
     review_toggle_focus: FocusHandle,
     drawer_focus: FocusHandle,
     library_modal_focus: FocusHandle,
+    ui_scrolls: UiScrolls,
     return_focus: Option<FocusHandle>,
     bridge: Option<NativeBridge>,
     active: Option<NativeBridge>,
@@ -168,6 +169,7 @@ struct Studio {
     busy: Option<&'static str>,
     can_cancel: bool,
     available_update: Option<folderpainter_core::updater::AvailableUpdate>,
+    update_state: views::about::UpdateState,
     update_checked_startup: bool,
     settings_tab: SettingsTab,
     lang_menu_open: bool,
@@ -328,6 +330,7 @@ impl Studio {
             review_toggle_focus: cx.focus_handle(),
             drawer_focus: cx.focus_handle(),
             library_modal_focus: cx.focus_handle(),
+            ui_scrolls: UiScrolls::default(),
             return_focus: None,
             explorer_status: None,
             explorer_review: None,
@@ -403,6 +406,7 @@ impl Studio {
             busy: None,
             can_cancel: false,
             available_update: None,
+            update_state: views::about::UpdateState::default(),
             update_checked_startup: false,
             settings_tab: SettingsTab::General,
             lang_menu_open: false,
@@ -975,6 +979,9 @@ impl Studio {
         }
         if went_online && self.page == Page::Community {
             self.open_community(cx);
+        }
+        if went_online {
+            self.auto_check_updates(cx);
         }
         cx.notify();
         let job = cx.background_spawn(async move {
@@ -2034,6 +2041,9 @@ impl Studio {
     }
 
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        if self.page != p {
+            self.ui_scrolls.main_pane = gpui::ScrollHandle::new();
+        }
         if self.page == Page::Community && p != Page::Community {
             self.close_community_thumbnails();
         }

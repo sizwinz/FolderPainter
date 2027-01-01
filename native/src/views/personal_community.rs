@@ -7,7 +7,7 @@ use folderpainter_core::native_bridge::community_gallery::{
     personal::{PersonalAccess, PersonalCatalog, PersonalPreview, PreviewRegion, Provider},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -15,16 +15,41 @@ use std::{
     time::Instant,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Action {
     Open(Provider),
     Sameera,
+    SelectCategory(Option<String>),
     Notice,
     Original(usize),
     OptIn(bool, bool),
     Retry,
     Preview(usize),
     Keep,
+}
+
+fn count_categories<'a>(categories: impl IntoIterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for category in categories {
+        *counts.entry(category.to_owned()).or_insert(0) += 1;
+    }
+    counts.into_iter().collect()
+}
+
+fn matches_category_and_query(
+    selected_category: Option<&str>,
+    name: &str,
+    category: &str,
+    tags: &[String],
+    filter: &str,
+) -> bool {
+    if selected_category.is_some_and(|selected| category != selected) {
+        return false;
+    }
+    filter.is_empty()
+        || name.to_lowercase().contains(filter)
+        || category.to_lowercase().contains(filter)
+        || tags.iter().any(|tag| tag.to_lowercase().contains(filter))
 }
 
 #[derive(Default)]
@@ -42,6 +67,8 @@ type TileId = (Provider, usize);
 pub(crate) struct State {
     pub(super) provider: Option<Provider>,
     pub(super) query: Option<Entity<TextInput>>,
+    category: Option<String>,
+    categories_scroll: gpui::ScrollHandle,
     notice: bool,
     sources: HashMap<Provider, SourceState>,
     scroll: gpui::ScrollHandle,
@@ -129,6 +156,8 @@ impl Studio {
         let state = &mut self.personal_community;
         state.provider = None;
         state.query = None;
+        state.category = None;
+        state.categories_scroll.set_offset(point(px(0.), px(0.)));
         state.notice = false;
         state.window = 0..0;
         state.scroll.set_offset(point(px(0.), px(0.)));
@@ -343,13 +372,26 @@ impl Studio {
             self.load_personal_source(provider, cx);
             return;
         }
+        if let Action::SelectCategory(category) = action {
+            if self.personal_community.category == category {
+                return;
+            }
+            self.close_personal_thumbnails();
+            let state = &mut self.personal_community;
+            state.category = category;
+            state.window = 0..0;
+            state.scroll.set_offset(point(px(0.), px(0.)));
+            state.preview = None;
+            cx.notify();
+            return;
+        }
         let state = &mut self.personal_community;
         let Some(provider) = state.provider else {
             return;
         };
         let permitted = state.permitted();
         match action {
-            Action::Open(_) | Action::Sameera => {}
+            Action::Open(_) | Action::Sameera | Action::SelectCategory(_) => {}
             Action::Notice => {
                 state.notice = !state.notice;
                 cx.notify();
@@ -539,7 +581,7 @@ impl Studio {
             cx,
             id,
             title,
-            Cmd::PersonalCommunity(action),
+            Cmd::PersonalCommunity(action.clone()),
             style,
             enabled,
         )
@@ -549,7 +591,7 @@ impl Studio {
                     && !event.keystroke.modifiers.modified()
                     && matches!(event.keystroke.key.as_str(), "enter" | "space")
                 {
-                    this.command(Cmd::PersonalCommunity(action), w, cx);
+                    this.command(Cmd::PersonalCommunity(action.clone()), w, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -743,6 +785,59 @@ impl Studio {
             }
             return panel.child(self.hint("Opening the catalog…"));
         };
+        let categories = count_categories(catalog.items.iter().map(|item| item.category()));
+        let t = self.theme;
+        if categories.len() > 1 {
+            let max_cat_h = if self.viewport.1 < 640. { 65. } else { 100. };
+            let mut chips = row().w_full().flex_wrap().gap(px(5.)).child(
+                self.personal_control(
+                    cx,
+                    "personal-category-all",
+                    format!("All categories ({})", categories.len()),
+                    Action::SelectCategory(None),
+                    if state.category.is_none() {
+                        Style::Active
+                    } else {
+                        Style::Ghost
+                    },
+                    true,
+                )
+                .h(px(30.))
+                .aria_selected(state.category.is_none()),
+            );
+            for (idx, (name, count)) in categories.iter().enumerate() {
+                let active = state.category.as_deref() == Some(name.as_str());
+                let label = format!("{name} · {count}");
+                chips = chips.child(
+                    self.personal_control(
+                        cx,
+                        ("personal-category", idx),
+                        label.clone(),
+                        Action::SelectCategory(Some(name.clone())),
+                        if active { Style::Active } else { Style::Ghost },
+                        true,
+                    )
+                    .h(px(30.))
+                    .max_w(px(205.))
+                    .overflow_hidden()
+                    .tooltip(super::symbols_grid::caption(label, t))
+                    .aria_selected(active),
+                );
+            }
+            panel = panel.child(grid_scrollbar::capped_viewport(
+                div()
+                    .id("personal-categories-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&state.categories_scroll)
+                    .child(chips),
+                state.categories_scroll.clone(),
+                "personal-categories-scrollbar",
+                px(max_cat_h).into(),
+                t,
+            ));
+        }
         if let Some(field) = &state.query {
             panel = panel.child(field.clone());
         }
@@ -756,17 +851,32 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                filter.is_empty()
-                    || item.name().to_lowercase().contains(&filter)
-                    || item.category().to_lowercase().contains(&filter)
-                    || item
-                        .tags()
-                        .iter()
-                        .any(|tag| tag.to_lowercase().contains(&filter))
+                matches_category_and_query(
+                    state.category.as_deref(),
+                    item.name(),
+                    item.category(),
+                    item.tags(),
+                    &filter,
+                )
             })
             .collect::<Vec<_>>();
         if items.is_empty() {
-            return panel.child(self.hint("No matching icons. Try another name."));
+            return panel
+                .child(self.hint(if state.category.is_some() {
+                    "No matching icons. Try another name or category."
+                } else {
+                    "No matching icons. Try another name."
+                }))
+                .when(state.category.is_some(), |el| {
+                    el.child(self.personal_control(
+                        cx,
+                        "personal-category-reset",
+                        "Show all categories",
+                        Action::SelectCategory(None),
+                        Style::Normal,
+                        true,
+                    ))
+                });
         }
         let grid = self.community.grid;
         let total = items.len();
@@ -780,7 +890,6 @@ impl Studio {
         };
         let start_row = render_range.start / columns;
         panel = panel.child(self.hint(format!("{total} icons")));
-        let t = self.theme;
         let all_ids: Vec<TileId> = items.iter().map(|&(index, _)| (provider, index)).collect();
         let lookahead = access.nearby_previews;
         let revision = state.revision;
@@ -1143,5 +1252,33 @@ mod tests {
         state.update_visibility(vec![], vec![]);
         state.update_visibility(vec![id], vec![]);
         assert_eq!(permit.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn folder11_category_counts_sort_alphabetically_and_filter_exact_category() {
+        let cats = ["Work", "Design", "Work", "Audio"];
+        let counts = count_categories(cats);
+        assert_eq!(
+            counts,
+            vec![
+                ("Audio".to_owned(), 1),
+                ("Design".to_owned(), 1),
+                ("Work".to_owned(), 2),
+            ]
+        );
+        assert!(matches_category_and_query(
+            Some("Design"),
+            "Figma",
+            "Design",
+            &["ui".to_owned()],
+            "fig"
+        ));
+        assert!(!matches_category_and_query(
+            Some("Work"),
+            "Figma",
+            "Design",
+            &["ui".to_owned()],
+            ""
+        ));
     }
 }

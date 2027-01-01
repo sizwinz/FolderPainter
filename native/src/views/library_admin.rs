@@ -258,6 +258,7 @@ impl Studio {
             });
         row()
             .flex_none()
+            .flex_wrap()
             .gap(px(6.))
             .when_some(
                 selected_icon.filter(|icon| !a.selecting && icon.design_json.is_some()),
@@ -779,14 +780,19 @@ impl Studio {
                     )
                     .when(!icons.is_empty(), |el| el.child(thumbs))
                     .when(available.len() > 6, |el| el.child(query.clone()))
-                    .child(
+                    .child(grid_scrollbar::capped_viewport(
                         div()
                             .id("collection-modal-list")
-                            .w_full()
-                            .max_h(px(220.))
+                            .flex_1()
+                            .min_w_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.ui_scrolls.collection_modal)
                             .child(collection_rows),
-                    )
+                        self.ui_scrolls.collection_modal.clone(),
+                        "collection-modal-scrollbar",
+                        px(220.).into(),
+                        t,
+                    ))
                     .when(from.is_none(), |el| {
                         el.child(
                             row()
@@ -850,14 +856,19 @@ impl Studio {
             .border_1()
             .border_color(rgb(t.edge))
             .shadow(vec![modal_shadow])
-            .child(
+            .child(grid_scrollbar::viewport(
                 div()
                     .id("library-modal-body")
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.ui_scrolls.library_modal)
                     .child(content),
-            )
+                self.ui_scrolls.library_modal.clone(),
+                "library-modal-scrollbar",
+                t,
+            ))
             .child(self.divider())
             .child(
                 row()

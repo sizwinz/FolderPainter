@@ -521,15 +521,20 @@ pub(super) fn sheet(
                                 ),
                         ),
                 )
-                .child(
+                .child(grid_scrollbar::capped_viewport(
                     body.id("modal-scrolling-body")
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .min_h_0()
-                        .max_h(px(if compact { 246. } else { 336. }))
                         .overflow_y_scroll()
-                        .px(px(gutter))
+                        .track_scroll(&studio.ui_scrolls.review_modal)
+                        .pl(px(gutter))
                         .pb(px(gutter)),
-                )
+                    studio.ui_scrolls.review_modal.clone(),
+                    "modal-body-scrollbar",
+                    px(if compact { 246. } else { 336. }).into(),
+                    t,
+                ))
                 .child(
                     buttons
                         .flex_none()

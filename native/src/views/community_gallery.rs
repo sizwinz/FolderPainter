@@ -186,13 +186,18 @@ impl Studio {
                 .overflow_hidden()
                 .p(px(20.))
                 .gap(px(12.))
-                .child(
+                .child(grid_scrollbar::viewport(
                     content
                         .id("community-non-grid")
                         .flex_1()
+                        .min_w_0()
                         .min_h_0()
-                        .overflow_y_scroll(),
-                )
+                        .overflow_y_scroll()
+                        .track_scroll(&self.ui_scrolls.community_non_grid),
+                    self.ui_scrolls.community_non_grid.clone(),
+                    "community-non-grid-scrollbar",
+                    t,
+                ))
         };
         let Some(page) = state.page.as_ref() else {
             return main_scroll(
@@ -729,12 +734,18 @@ impl Studio {
             .overflow_hidden()
             .p(px(20.))
             .gap(px(12.))
-            .child(
+            .child(grid_scrollbar::capped_viewport(
                 header
                     .id("community-controls")
-                    .max_h(gpui::relative(if short { 0.45 } else { 0.56 }))
-                    .overflow_y_scroll(),
-            )
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.ui_scrolls.community_controls),
+                self.ui_scrolls.community_controls.clone(),
+                "community-controls-scrollbar",
+                gpui::relative(if short { 0.45 } else { 0.56 }).into(),
+                t,
+            ))
             .child(self.divider())
             .child(grid_scrollbar::viewport(
                 grid,
